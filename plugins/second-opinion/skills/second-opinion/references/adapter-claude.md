@@ -23,8 +23,8 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor claude --operation text
 같은 실제 project cwd를 읽는 plan/review는 각각 `--mode plan|review`를 추가한다. 둘 다
 native plan workflow를 켜지 않고 `Read,Glob,Grep` + 셸(git 조회·`node` 실행)로 번역되며, receipt의
 `requestedMode`·`effectiveMode`는 각각 plan/review로 보존된다. mode 생략은 아래 full-access
-default 호출이며 자동으로 plan/review가 되지 않는다. 즉 읽기 전용은 명시적
-`--mode plan|review`뿐이고, 권한을 좁히려면 반드시 mode를 명시해야 한다.
+default 호출이며 자동으로 plan/review가 되지 않는다. 즉 제한된 내장 도구 구성은 명시적
+`--mode plan|review`뿐이고, 내장 도구를 좁히려면 반드시 mode를 명시해야 한다.
 
 PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내용은 dispatcher가
 바이트 그대로 stdin으로 전달하므로 `Get-Content | claude`를 조립하지 않는다.
@@ -79,8 +79,8 @@ exit를 `timeout`으로 기록한다. 중단된 리뷰는 resume하지 않고 �
 | 호출 | requested/effective | 권한 | cwd |
 |---|---|---|---|
 | mode 생략 | `default/default` | 모든 기본 도구 + 비대화형 실행 | caller가 준 실제 cwd |
-| `--mode plan` | `plan/plan` | `Read,Glob,Grep` + 셸(허용 규칙은 `node` 하나) | 같은 실제 cwd |
-| `--mode review` | `review/review` | `Read,Glob,Grep` + 셸(허용 규칙은 `node` 하나) | 같은 실제 cwd |
+| `--mode plan` | `plan/plan` | `Read,Glob,Grep` + git·시험 셸 | 같은 실제 cwd |
+| `--mode review` | `review/review` | `Read,Glob,Grep` + git·시험 셸 | 같은 실제 cwd |
 
 default Claude child는 `--safe-mode --disable-slash-commands
 --dangerously-skip-permissions --tools=default`인 **full-access 호출**이다. 기본 도구
@@ -89,76 +89,24 @@ default Claude child는 `--safe-mode --disable-slash-commands
 있으며, 결과를 출력 텍스트에 실어 나를 필요가 없다.
 
 제한된 도구 구성은 명시적 `--mode plan|review`뿐이다. 두 mode는
-`--tools=Read,Glob,Grep,Bash,PowerShell`로 실제 project cwd를 탐색한다. native plan workflow와
-`--dangerously-skip-permissions`는 사용하지 않고 `--permission-mode dontAsk`와
-`--allowed-tools "Bash(node *)" "PowerShell(node *)"`를 붙인다.
+`--tools=Read,Glob,Grep,Bash,PowerShell`로 실제 project cwd를 탐색한다. native plan workflow는 켜지 않고
+`--permission-mode bypassPermissions`를 붙여 셸 명령을 승인 대기 없이 실행한다.
 Write·Edit·Agent는 제공하지 않지만 셸은 파일을 쓸 수 있으므로 filesystem 읽기 전용은 아니다.
 
 ### 리뷰어의 git 조회
 
-리뷰어가 변경 이력을 못 읽으면 diff를 산문으로 떠먹여야 한다. 그래서 읽기 전용 mode에도 셸을
-연다. 무엇이 그 셸을 붙잡는지는 **재본 대로만** 적는다.
+리뷰어가 변경 이력과 시험 결과를 직접 확인하도록 plan/review에도 Bash/PowerShell을 제공한다.
+두 이름은 플랫폼별 셸 등록을 지원한다. `--permission-mode bypassPermissions`로 명령을 승인
+대기 없이 실행한다.
 
-| 넣은 것 | 결과 |
-|---|---|
-| `--tools`에 `Bash`만 | 자식 도구 목록에 셸이 **없다**. Windows에서 등록되는 셸은 `PowerShell`이다 |
-| `--tools`에 두 이름 다 | `SHELL=PowerShell` · `git status --short`가 돈다 |
-| `--permission-mode dontAsk` | 없으면 셸이 통째로 사라진다. 헤드리스에서 승인 주체가 없어서다 |
-| `--allowed-tools` 읽기용 git 규칙 | **안 묶는다.** 목록에 없는 `git remote -v`가 그대로 실행됐다 |
-
-⚠ **그래서 셸을 묶는 목록은 싣지 않는다.** allow는 도구를 안 묶고, deny는 이름을 채워도 증명이 되지
-않는다 — `checkout`을 막으면 `restore`·`switch`가 남고, 그 뒤로 `branch -D`·`worktree`·
-`update-ref`·별칭·`git -C`가 계속 남는다. 매번 옳게 채워도 다음이 항상 기다리는 모양이라,
-목록을 들고 있는 것 자체가 없는 보증을 있는 것처럼 읽히게 한다. 셸이 도는 이상 리뷰어는 파일도
-쓴다. 실제로 붙잡는 것은 **brief의 금지 지시**이며, 이는 codex adapter가 이미 문서화한 것과 같은
-자세다. 엄격한 읽기 전용이 필요하면 `--no-host-shell`로 셸을 **없앤다** — `--tools=Read,Glob,Grep`
-으로 돌아가고 아래 `node` 규칙도 함께 빠진다.
+Write·Edit·Agent 도구는 제공하지 않지만 셸은 파일을 쓸 수 있다. 리뷰어의 쓰기를 금지하는 것은
+brief의 지시다. 셸과 그 permission mode를 함께 없애려면 `--no-host-shell`을 쓴다. 기본 도구는
+`--tools=Read,Glob,Grep`이고, `--host-skills`도 명시했다면 `Skill`은 남는다.
 
 ### 리뷰어의 시험 실행
 
-셸이 열려 있어도 자식 정책 `dontAsk`는 이름만으로 `node`를 거부할 수 있다. 그래서 **허용 규칙
-하나** — `Bash(node *)`·`PowerShell(node *)` — 를 셸과 함께 싣는다. 이 규칙은
-**묶지 않고 연다.** 위 표의 「allow는 안 묶는다」는 그대로이며, 이 규칙은 자식이 거부하던 프로그램
-하나를 사전 승인하는 방향으로만 쓴다. 쓰기를 자동 승인하는 permission mode(`plan`·`acceptEdits`·
-`bypassPermissions`·`auto`)는 여전히 쓰지 않는다. `--allowed-tools`는 가변 인자라 argv 맨 끝에 둔다.
-
-⚠ `node`는 받은 스크립트를 무엇이든 실행하므로(`node -e`·시험 파일 자체) 셸이 이미 가진 쓰기 능력을
-넓힌다. 붙잡는 것은 여전히 brief의 금지 지시이고, `--no-host-shell`은 셸과 이 규칙을 함께 없앤다.
-mode 생략 호출은 원래 모든 도구를 가지므로 이 규칙을 받지 않는다.
-
-### 리뷰어 셸에서 거부되는 명령 모양
-
-셸이 열려 있어도 `dontAsk`는 명령을 **모양으로** 판정해 통과시킨다(claude 2.1.283 기준,
-`--mode review --model sonnet --effort medium`).
-
-| 명령 모양 | 예 | 결과 |
-|---|---|---|
-| 평범한 읽기 명령 | `git rev-parse --show-toplevel`·`git status --short`·`git diff --stat HEAD -- .`·`Get-FileHash t.test.mjs`·`Get-ChildItem -Name`·`Get-Content <파일>` | 실행 |
-| `;`로 이은 평범한 명령 | `git rev-parse HEAD; git status --short` | 실행 |
-| 파이프·리다이렉트 | `Get-ChildItem -Name \| Select-Object -First 3`·`git rev-parse --show-toplevel 2>&1` | 실행 |
-| cwd 밖 경로 | `Get-ChildItem -Name <다른 폴더>`·`Get-Content <다른 폴더의 파일>` | 실행 |
-| `node` | `node --version`·`node --test` | 실행 |
-| `git -C` | `git -C . rev-parse --show-toplevel` | **거부** |
-| 변수 대입 | `$h = (Get-FileHash t.test.mjs -Algorithm SHA256).Hash; $h` | **거부** |
-| `foreach` | `foreach ($f in 't.test.mjs') { $f }` | **거부** |
-| 괄호식 | `(Get-Content t.test.mjs).Count` | **거부** |
-| `$()` 치환 | `"$(git rev-parse HEAD)"` | **거부** |
-
-거부되는 조각이 **한 줄에 하나라도 섞이면 그 줄 전체가 거부된다.** 거부는 그 명령 하나에 대한
-것이지 셸이 닫힌 것이 아니다 — 평범한 형태로 다시 쓰면 돈다. 해시·줄 수 같은 계산은 `node -e`로 한다.
-
-⚠ **리뷰어는 이것을 모른 채 시작할 수 있다.** 거부는 그 명령 하나에 대한 것이고 다른 방법을 쓰면
-되지만, 리뷰어가 그 사실을 모르면 첫 거부 1건만으로 셸 전체가 막혔다고 보고 명령을 더 돌리지
-않을 수 있다. 디스패처는 이 안내를 자식에게 넣지 않는다 — **claude 리뷰어의 brief에 싣는 것은
-brief를 쓰는 쪽의 몫이다.** 실을 문장:
-
-> 셸에서 평범한 읽기 명령(`git rev-parse`·`git status`·`git diff`, `Get-FileHash`·`Get-ChildItem`·
-> `Get-Content`)과 `node`는 실행된다. `;`로 잇거나 파이프를 써도 된다. `git -C`와 PowerShell 스크립트
-> 문법(변수 대입, `foreach`, 괄호식, `$()` 치환)은 거부되고, 한 줄에 하나라도 섞이면 줄 전체가
-> 거부된다. 거부되면 셸이 막힌 것이 아니라 그 명령만 문제이니 평범한 형태로 다시 시도하고,
-> 해시·줄 수 같은 계산은 `node -e`로 한다.
-
-이 판정은 claude 자체 규칙이다. claude 버전이 바뀌면 달라질 수 있으므로 위 버전을 함께 읽는다.
+열린 셸에서는 `git -C`와 PowerShell 변수·반복문, `node --test`를 포함한 명령을 직접 실행한다.
+명령 모양별 거부를 피하기 위한 brief 안내는 필요하지 않다. 셸이 여는 쓰기 능력은 brief로 금지한다.
 
 `--safe-mode`는 **`--host-skills`를 주지 않은 모든 호출**에 남는다. 이것은 **구성 격리**
 (대상 프로젝트의 CLAUDE.md·hook·plugin·MCP 비활성)이지 filesystem sandbox가 아니며,
@@ -181,12 +129,12 @@ full-access와 공존한다 — `claude --help` 2.1.251은 customization 비활�
 `--safe-mode`가 사라진 뒤에는 호스트 설정을 막는 것이 그 레버들밖에 없기 때문이다. 켠 호출에는
 `--tools`에 `Skill`이 더해진다 — 스킬이 살아 있어도 그 도구가 없으면 부를 수단이 없다.
 
-⚠ **`--host-skills`는 네 번째 축도 연다 — 호출자의 권한 규칙이다.** `--safe-mode`가 빠지면서
-user settings가 로드되고, 거기 `permissions.allow`가 있으면 그 규칙이 리뷰어에도 적용된다(이
-머신 기준 117줄이며 `Bash(git *)`를 포함한다). 별도 deny 목록 없이 호스트의 allow 목록이
-들어오는 셈이다. `--setting-sources`로 설정 로드를 끊으면 플러그인 활성 목록이 같이 죽어 스킬 자체가
-사라지므로, 닫지 않고 공시한다. **이것은 enabledPlugins가 같은 경로로 살아나는 것을 프로브로
-확인한 데서 나온 추론이고, 권한 규칙이 실제로 상속되는지는 아직 직접 재지 않았다.**
+`--host-mcp`는 `--host-skills`와 함께 호출자의 MCP 도구를 연다. plan/review에서 셸이 열려 있으면
+들어온 MCP 도구도 승인 없이 실행된다. 셸을 닫으려면 `--no-host-shell`, MCP를 닫으려면
+`--no-host-mcp`를 쓴다.
+
+⚠ **`--host-skills`는 호출자의 권한 규칙도 열 수 있다.** `--safe-mode`가 빠지면 user settings의
+`permissions.allow`가 자식에게 전달될 수 있다. 이 플래그를 쓸 때는 호출자 설정을 확인한다.
 
 켤 때는 개인 스킬과 그 설명 텍스트도 함께 들어온다. 호출당 범위를 좁히는 스위치는 없다 —
 `strictPluginOnlyCustomization`은 machine 단위 `managed-settings.json` 키라 호출마다 지정할 수

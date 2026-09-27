@@ -14,7 +14,7 @@ description: >
 
 # second-opinion — 외부 AI 어댑터
 
-**버전 0.9.24** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
+**버전 0.9.25** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
 
 이 스킬은 **아무것도 차단하지 않는다** — 중개(relay)만 한다. 디스패처는 커맨드 정합성을 위한 도구일 뿐이다. "Claude가 디스패처를 반드시 거치게" 강제하는 것은 **부르는 쪽(caller)의 책임**이다 → [references/enforcement.md](references/enforcement.md).
 
@@ -44,17 +44,14 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 | 호출 | 의미 | provider translation |
 |---|---|---|
 | mode 생략 | 기존 범용 호출 | AGY·Codex argv 불변; Claude는 모든 기본 도구; Devin은 `dangerous`로 승인 대기 없는 전권 실행 |
-| `--mode plan` | 같은 실제 project cwd를 전체 탐색하는 제한된 계획 | AGY native plan; Claude는 `Read,Glob,Grep` + git 셸 + `node` 허용 규칙; Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex는 호출 전 실패 |
-| `--mode review` | 같은 실제 project cwd를 전체 탐색하는 리뷰 | AGY native plan; Claude review(plan과 같은 `Read,Glob,Grep` + git 셸 + `node` 허용 규칙); Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex native `exec review` — **권한 제한 없음(아래 주의)** |
+| `--mode plan` | 같은 실제 project cwd를 전체 탐색하는 제한된 계획 | AGY native plan; Claude는 `Read,Glob,Grep` + git·시험 셸; Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex는 호출 전 실패 |
+| `--mode review` | 같은 실제 project cwd를 전체 탐색하는 리뷰 | AGY native plan; Claude review(plan과 같은 `Read,Glob,Grep` + git·시험 셸); Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex native `exec review` — **권한 제한 없음(아래 주의)** |
 
 - 이번 mode는 text operation 전용이다.
-- Claude plan/review에는 `Bash,PowerShell`과 `--permission-mode dontAsk`가 있어 `git diff`와
-  변경 이력을 직접 읽고, 허용 규칙 `Bash(node *)`·`PowerShell(node *)` 하나가 있어 `node --test`를
-  직접 돌린다. 이 규칙은 `node`를 여는 것이지 셸을 묶는 것이 아니므로 셸은
-  filesystem sandbox가 아니며(`node`는 스크립트를 무엇이든 실행한다), 엄격히 닫아야 할 때만
-  `--no-host-shell`을 쓴다 — 셸과 규칙이 함께 빠진다. `git -C`와 PowerShell 스크립트 문법(변수 대입·
-  `foreach`·괄호식·`$()` 치환)은 자식이 거부한다 — claude 리뷰어 brief에 실을 안내는 아래 Claude 채널 절에
-  있다. 스킬·플러그인은 기본 제외되고
+- Claude plan/review에는 `Bash,PowerShell`과 `--permission-mode bypassPermissions`가 있어 `git diff`와
+  `node --test`를 승인 대기 없이 직접 돌린다. Write·Edit·Agent 도구는 제공하지 않지만 셸은
+  파일을 쓸 수 있으므로 brief의 쓰기 금지 지시가 경계다. 셸과 그 permission mode를 없애려면 `--no-host-shell`을 쓴다.
+  스킬·플러그인은 기본 제외되고
   `--host-skills`를 명시한 호출에서만 `Skill` 도구가 추가된다.
 - Grok·AGY의 explicit plan/review에는 git shell이 없다. linked worktree 리뷰는 호출자가
   **변경 파일 목록과 unified diff 전문, 인용할 정본 전문을 brief 본문에 인라인**하고,
@@ -389,8 +386,8 @@ raw `claude -p`를 직접 실행하지 않고 같은 디스패처를 쓴다. Cla
 **full-access**다 — 모든 기본 도구와 비대화형 실행을 갖고 caller가 준 실제 cwd에서 돈다.
 model·effort·out·err는 모두 명시해야 한다. `--mode plan|review`를
 명시하면 requested/effective identity를 plan 또는 review로 보존하고, native plan workflow를 켜지 않은 채
-`Read,Glob,Grep,Bash,PowerShell`과 `--permission-mode dontAsk`로 같은 project cwd를 읽고,
-허용 규칙 `Bash(node *)`·`PowerShell(node *)`로 `node`를 돌린다.
+`Read,Glob,Grep,Bash,PowerShell`과 `--permission-mode bypassPermissions`로 같은 project cwd를 읽고
+`node --test`를 포함한 git·시험 명령을 승인 대기 없이 돌린다.
 Write·Edit는 없지만 셸은 파일을 쓸 수 있으므로 filesystem sandbox나 엄격한 읽기 전용으로 계산하지 않는다.
 스킬·플러그인은 기본 제외되며 `--host-skills`를 명시해야 `Skill` 도구가 추가된다.
 
@@ -412,24 +409,15 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor claude --operation text
   raw 행은 실제 경로를 보존하고 portable 행은 dispatcher 소유 config 경로를 안정적인 bundled label로 바꾼다.
 - `--host-skills`(claude 전용)는 자식이 스킬·플러그인을 쓰게 한다. 구성을 통째로 닫던
   `--safe-mode`를 대신하므로, 그 경우 훅·MCP·CLAUDE.md는 각자의 스위치로 **모든 mode에서**
-  기본 차단된다. 켜지 않으면 지금까지와 똑같이 `--safe-mode`가 그대로 남는다.
+  기본 차단된다. 켜지 않으면 `--safe-mode`가 남는다.
   OAuth와 명시한 model·effort는 어느 쪽이든 유지된다. 이것은 **구성 격리이지 filesystem
   sandbox가 아니며** default의 full-access와 공존한다.
-- 읽기 전용 mode의 claude 리뷰어에게 **git 이력을 읽고 시험을 돌릴 셸**을 준다. ⚠ **셸을 묶는
-  목록은 붙이지 않는다.** 싣는 규칙은 허용 규칙
-  `Bash(node *)`·`PowerShell(node *)` 하나뿐이며, `node`를 **연다**. 셸이 도는 이상 리뷰어는
-  파일도 쓰고 `node`는 스크립트를 무엇이든 실행한다. 리뷰어를 붙잡는 것은 brief의 금지 지시다.
-  엄격한 읽기 전용이 필요하면 `--no-host-shell`로 셸을 **닫는다** — 좁히는 것이 아니라 없애며,
-  `node` 규칙도 함께 빠진다.
-- ⚠ **리뷰어 셸은 명령을 모양으로 거른다**(claude 2.1.283 기준). 평범한 읽기 명령은 `;`로
-  잇거나 파이프·`2>&1`을 붙이거나 cwd 밖 경로를 줘도 돌고 `node`도 돈다. `git -C`와 PowerShell 스크립트
-  문법(변수 대입 `$x = …`·`foreach`·괄호식 `(…).Count`·`$()` 치환)은 거부되며, 한 줄에 하나라도 섞이면
-  줄 전체가 거부된다. 디스패처는 이 안내를 넣지 않으므로 **claude 리뷰어 brief에 아래 문장을 싣는다**:
-  「셸에서 평범한 읽기 명령(`git rev-parse`·`git status`·`git diff`, `Get-FileHash`·`Get-ChildItem`·
-  `Get-Content`)과 `node`는 실행된다. `;`로 잇거나 파이프를 써도 된다. `git -C`와 PowerShell 스크립트
-  문법(변수 대입, `foreach`, 괄호식, `$()` 치환)은 거부되고, 한 줄에 하나라도 섞이면 줄 전체가 거부된다.
-  거부되면 셸이 막힌 것이 아니라 그 명령만 문제이니 평범한 형태로 다시 시도하고, 해시·줄 수 같은 계산은
-  `node -e`로 한다.」 표와 예시는 `references/adapter-claude.md` 「리뷰어 셸에서 거부되는 명령 모양」.
+- claude 리뷰어의 셸은 명령 모양별 승인 판정을 거치지 않는다. `git -C`, PowerShell 변수·반복문,
+  `node --test`를 포함한 명령을 직접 실행할 수 있다. Write·Edit·Agent 도구는 빠지지만 셸은 파일을
+  쓸 수 있다. 리뷰어의 쓰기는 brief로 금지한다. `--no-host-shell`은 Bash/PowerShell과 permission mode를 제거해
+  기본 `--tools=Read,Glob,Grep`만 남긴다. `--host-skills`도 켰다면 `Skill`은 남는다.
+- `--host-mcp`는 `--host-skills`와 함께 호출자의 MCP 도구를 연다. plan/review에서 셸이 열려 있으면
+  들어온 MCP 도구도 승인 없이 실행된다. MCP를 닫으려면 `--no-host-mcp`를 쓴다.
 - Claude Code 부모의 session marker인 `CLAUDECODE`는 child에 전달하지 않는다. 이는
   same-host 실행을 가능하게 하는 프로세스 격리이며 리뷰 독립성 판정이나 우회가 아니다.
 - exit 0이어도 result JSON이 비었거나 실제 모델명이 요청 별칭/정식명과 다르면 exit 4다.

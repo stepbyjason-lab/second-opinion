@@ -4,6 +4,15 @@
 > add `Planned release version: <plugin.json version>` under `## Unreleased`.
 > Replace it with the matching release heading when releasing.
 
+## 0.9.25 — 2026-09-27
+
+- Claude plan/review는 `--permission-mode bypassPermissions`로 셸을 열어 리뷰어가 `git -C`,
+  PowerShell 변수·반복문과 `node --test`를 승인 대기 없이 실행한다. Write·Edit·Agent 도구는
+  제공하지 않는다. `--allowed-tools`의 `node` 규칙은 싣지 않는다. 셸은 파일을 쓸 수 있으므로
+  brief의 금지 지시가 경계다. `--no-host-shell`은 셸과 permission mode를 함께 제거해
+  기본 `Read,Glob,Grep`만 남긴다(`--host-skills`를 켰다면 `Skill`은 남는다).
+  `--host-skills --host-mcp`와 열린 셸을 함께 쓰면 호출자의 MCP 도구도 승인 없이 실행된다.
+
 ## 0.9.24 — 2026-09-26
 
 - 공개 문서에서 이력을 뺐다(동작 변경 없음). `--help`·SKILL.md·`references/*.md`·README 2종에 섞여 있던

@@ -316,24 +316,16 @@ export function applyVendorHostIsolationEnv(env = {}, options = {}) {
 // permission model — the vendor runs in the caller's real --cwd, and this
 // allowlist is what narrows the built-in tools.
 //
-// No list that confines the shell is shipped. One was carried for several
-// passes and measurement (probe-pwsh.json, probe-norules.json) took it apart:
-// the allow rules did not confine the tool at all, and the denials attributed to
-// our list happen the same way without it, because the child's own policy sorts
-// read from mutating. A name list also cannot cover the effects it is named for
-// — `git checkout` needed `restore` and `switch`, and aliases and `git -C`
-// remained outside. A caller who needs the shell gone uses --no-host-shell,
-// which removes it rather than narrowing it.
+// No command allow rules are passed to a plan/review shell. The built-in tool
+// list selects Bash/PowerShell, and bypassPermissions lets those tools execute
+// commands without a command-shape approval check. --no-host-shell removes the
+// shell and its permission mode together.
 //
-// One allow rule is shipped, and it grants rather than confines. The child's own
-// policy refuses `node` under dontAsk. Measured twice: claude 2.1.25x
-// (2026-09-13) denied `node --test` and `node --version` while `git diff` ran,
-// and 2.1.283 (2026-09-26) denied both while `Get-ChildItem` ran — so a
-// reviewer could not run the suite it was judging.
-// The rule pre-approves that one program. Node runs any script it is given, so
-// this widens what a running shell can already write; the brief's prohibitions
-// stay the guard, and --no-host-shell drops the rule with the shell.
-const CLAUDE_REVIEW_ALLOWED_COMMANDS = Object.freeze(["Bash(node *)", "PowerShell(node *)"]);
+// The explicit tool list removes Write/Edit/Agent. When a shell is present,
+// bypassPermissions lets the reviewer run git and tests without command-shape
+// denials. A running shell can write; the brief's prohibition is the guard.
+// With host skills and MCP enabled, --tools still limits only built-in tools:
+// caller MCP tools can also execute without approval while the shell is open.
 export function claudeToolArgv(options) {
   if (!isReadOnlyMode(options)) return ["--dangerously-skip-permissions", "--tools=default"];
   const shell = options.hostShell ?? "open";
@@ -344,14 +336,9 @@ export function claudeToolArgv(options) {
   if (shell === "open") tools.push("Bash", "PowerShell");
   if (options.hostSkills === "enabled") tools.push("Skill");
   const argv = [`--tools=${tools.join(",")}`];
-  // Naming a shell tool is not enough on its own: without a permission mode the
-  // headless child silently drops it, because nothing there can approve its use.
-  // `dontAsk` never prompts. Measured: read-oriented git runs under it and mutating
-  // git is refused by the child itself.
-  if (shell === "open") argv.push("--permission-mode", "dontAsk");
-  // --allowed-tools takes a variadic list, so it goes last: nothing after it in
-  // the claude argv can be swallowed as another rule.
-  if (shell === "open") argv.push("--allowed-tools", ...CLAUDE_REVIEW_ALLOWED_COMMANDS);
+  // Naming a shell tool alone is insufficient in a headless child. The explicit
+  // tool list still controls which built-in tools are offered.
+  if (shell === "open") argv.push("--permission-mode", "bypassPermissions");
   return argv;
 }
 

@@ -2,7 +2,7 @@
 
 **English** | [한국어](./README.ko.md)
 
-![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.24-informational)
+![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.25-informational)
 
 **Use other AI vendors from inside Claude Code — in plain language.**
 Second opinions, task offloading, and vendor capabilities like image generation.
@@ -110,7 +110,7 @@ diagnostic cost.
 | An AGY call sets reasoning effort inside the model slug | on agy 1.1.26 or later, reasoning effort is its own `--effort low|medium|high` flag; the old `-high` suffix still resolves alone, but pairing it with `--effort` exits 1 instead of choosing, and a bare model name without `--effort` is rejected — the dispatcher forwards both spellings untouched so the receipt shows what the vendor actually received. Only a name with no version at all (`gemini`) is rewritten, to the newest slug without an effort tail, and it takes `--effort` the same way; none is filled in for you |
 | AGY's default model moves without any local change | it lives on the Antigravity account, not in a config file, so pin `--model` on any call whose result must be reproducible |
 | Grok review examples that omit reasoning effort silently use the vendor default | the standard review example explicitly uses `--effort medium` for cost/quality balance; dispatch forwards it unchanged and the receipt retains `effortRequested` |
-| A review must inspect the exact current diff, or run the suite, to judge | Claude plan/review includes Bash/PowerShell for `git diff` and history, plus one allow rule for `node` so the reviewer runs `node --test` itself; `--no-host-shell` removes both. `git -C` and PowerShell script syntax are refused, so the brief tells the reviewer to rewrite a refused command in plain form. Devin plan/review leaves `exec` open for the same commands. Grok/AGY explicit modes still have no git shell, so linked-worktree reviews must put the changed-file list and full unified diff in the brief and state any suite result the caller measured |
+| A review must inspect the exact current diff, or run the suite, to judge | Claude plan/review includes Bash/PowerShell with `--permission-mode bypassPermissions`, so the reviewer can run `git diff`, history commands and `node --test` itself; `--no-host-shell` removes the shell. Devin plan/review leaves `exec` open for the same commands. Grok/AGY explicit modes still have no git shell, so linked-worktree reviews must put the changed-file list and full unified diff in the brief and state any suite result the caller measured |
 | Devin can import the caller's agent/editor skills and MCP configuration | every Devin call receives a bundled config with all eight `read_config_from` sources disabled; default is unrestricted, while plan/review add a PreToolUse hook that blocks the write tools and returns the reason to the child so execution continues — `exec` stays open, so a running shell can still write and the brief's prohibitions are the guard |
 
 - **Execution receipts** — after every vendor call the skill states what was
@@ -203,19 +203,15 @@ diagnostic cost.
   lets the child run skills and plugins; it replaces the one switch that had been
   closing configuration wholesale, so hooks, MCP, and `CLAUDE.md` then block by
   default in every mode. A claude reviewer also gets a shell so it can read git
-  history and run tests. One allow rule rides with it, `Bash(node *)` /
-  `PowerShell(node *)`; that rule grants and does not confine. No rule list
-  confines the shell and `node` runs any script, so the
-  brief's own prohibitions are the guard, and `--no-host-shell` removes the shell
-  and the rule rather than narrowing them. The child's `dontAsk` policy sorts shell
-  commands by shape (claude 2.1.283): plain read commands run,
-  also chained with `;`, piped, with `2>&1`, or on paths outside cwd, and so does
-  `node`; `git -C` and PowerShell script syntax (variable assignment, `foreach`, a
-  parenthesized expression, `$()` substitution) are refused, and one such piece
-  refuses the whole line. Tell a claude reviewer this in the brief: a refusal covers
-  that command, not the shell; rewrite it in plain form and do sums such as hashes
-  and line counts with `node -e`. None of this is a
+  history and run `node --test`. With `--permission-mode bypassPermissions`, shell
+  commands run without approval or command-shape rewriting. Built-in Write/Edit/Agent
+  tools are absent, but the shell can write, so the brief's prohibitions are the guard.
+  `--no-host-shell` removes Bash/PowerShell and the permission mode, leaving `Read,Glob,Grep` by default;
+  `Skill` remains if `--host-skills` was also set. This is not a
   filesystem sandbox — it is configuration isolation and coexists with tool access.
+  `--host-mcp` requires `--host-skills` and enables the caller's MCP tools. In
+  plan/review with the shell open, those MCP tools also run without approval;
+  use `--no-host-mcp` to keep them blocked.
   The dispatcher operates as a neutral broker and does not
   hard-block same-vendor calls; it removes the parent-only `CLAUDECODE` marker
   from the child environment so an intentional nested invocation can start.
@@ -226,9 +222,9 @@ diagnostic cost.
   These modes keep the same real project cwd; they do not create a sandbox,
   worktree, snapshot, or reduced review packet. For Claude, plan/review identities
   remain distinct in the receipt and both use `Read,Glob,Grep,Bash,PowerShell` plus
-  `--permission-mode dontAsk` and the `node` allow rule by default, without native
+  `--permission-mode bypassPermissions` by default, without native
   plan workflow. Skills and plugins stay off unless `--host-skills` adds the `Skill`
-  tool; `--no-host-shell` removes Bash/PowerShell and the rule instead.
+  tool; `--no-host-shell` removes Bash/PowerShell and the permission mode instead.
 
   **How much a mode actually restricts depends on the vendor, and for Codex it
   restricts nothing.** Claude removes the built-in Write/Edit tools through its

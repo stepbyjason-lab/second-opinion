@@ -256,17 +256,14 @@ export function usageText() {
     "  --no-host-hooks / --no-host-docs block it in a call with no --mode too. A codex home AGENTS.md is NOT covered.",
     "  Skills and plugins stay off by default. --host-skills (claude only) enables them and drops the switch that was",
     "  closing configuration wholesale, so hooks/docs then block by default in every mode. A claude reviewer",
-    "  also gets a shell so it can read git history and run tests. One allow rule rides with it, node",
-    "  (Bash(node *), PowerShell(node *)); that rule grants and does not confine. No rule list confines the",
-    "  shell and node runs any script, so the brief's own prohibitions are the guard and a caller who needs the",
-    "  shell gone uses --no-host-shell, which removes it and the rule. The child's dontAsk policy sorts shell",
-    "  commands by shape (claude 2.1.283): plain read commands run, also chained with ; or piped or with 2>&1",
-    "  and on paths outside cwd, and so does node; git -C and PowerShell script syntax (variable assignment,",
-    "  foreach, a parenthesized expression, $() substitution) are refused, and one such piece refuses the whole",
-    "  line. Tell a claude reviewer this in the brief: a refusal covers that command, not the shell; rewrite it",
-    "  in plain form and do sums such as hashes and line counts with node -e. A claude child also",
-    "  gets none of the caller's MCP servers; --host-mcp (claude only, and only alongside --host-skills) puts them",
-    "  back and --no-host-mcp blocks them in a call with no --mode too. codex has no per-call equivalent.",
+    "  also gets a shell so it can read git history and run tests. Its permission mode is bypassPermissions,",
+    "  so shell commands do not require approval or command-shape rewriting. The built-in Write/Edit/Agent",
+    "  tools are absent, but the shell can write; the brief's own prohibitions are the guard.",
+    "  --no-host-shell removes Bash/PowerShell and the permission mode, leaving Read,Glob,Grep",
+    "  by default; Skill remains if --host-skills was also set.",
+    "  A claude child gets none of the caller's MCP servers by default. --host-mcp (claude only, alongside",
+    "  --host-skills) enables them. In plan/review with the shell open, caller MCP tools also run without",
+    "  approval. --no-host-mcp blocks them in a call with no --mode too. codex has no per-call equivalent.",
     "  Devin always receives the bundled config that disables imported agent/editor catalogs. Its default call",
     "  uses permission-mode dangerous so headless work never waits for approval. Plan/review add a PreToolUse hook",
     "  that blocks the write tools and returns the reason to the child while exec stays open, so the reviewer",
@@ -1079,10 +1076,9 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
     if (!out) throw new CliError("claude requires --out to preserve and validate the result JSON");
     if (!err) throw new CliError("claude requires --err to preserve vendor stderr");
   }
-  // Host isolation is two axes, and each has an explicit form in both directions
-  // so a caller can override the mode-derived default either way. Only codex and
-  // claude expose per-call switches for them — accepting the flags for agy or
-  // grok would promise something the argv does not deliver.
+  // Hooks and documents have per-call switches for codex and claude. Claude
+  // also has MCP, skills, and shell switches. The permission effect of opening
+  // MCP with --host-skills depends on the shell's mode assembled downstream.
   const hostHooks = hostIsolationSwitch(raw, "host-hooks", "no-host-hooks");
   const hostDocs = hostIsolationSwitch(raw, "host-docs", "no-host-docs");
   const hostMcp = hostIsolationSwitch(raw, "host-mcp", "no-host-mcp");

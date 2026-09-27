@@ -676,12 +676,12 @@ test("skill resolves the catalog path directly before declaring it missing", () 
   assert.match(skill, /검색 결과가 비었다는 이유만으로 설치 누락이나 카탈로그 오류라고 단정하지 않는다/);
 });
 
-test("0.9.24 public help and documentation describe cache-first ranked routing", () => {
+test("0.9.25 public help and documentation describe cache-first ranked routing", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const publicReadmeUrls = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)];
   const publicReadmes = publicReadmeUrls.filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
-  assert.equal(plugin.version, "0.9.24");
+  assert.equal(plugin.version, "0.9.25");
   assert.ok(publicReadmes.length === 0 || publicReadmes.length === 2, "public snapshot must carry both README files");
   // Derived from plugin.json rather than written out again: the literal was a
   // third place a release had to edit, and a bump that missed it failed here
@@ -826,14 +826,14 @@ const MODE_FIXTURES = [
     inputs: [], cwd: root,
     effectiveMode: "plan",
     inputProfile: "none",
-    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "dontAsk", "--allowed-tools", "Bash(node *)", "PowerShell(node *)"],
+    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
   },
   {
     vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high",
     inputs: [], cwd: root,
     effectiveMode: "review",
     inputProfile: "none",
-    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "dontAsk", "--allowed-tools", "Bash(node *)", "PowerShell(node *)"],
+    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
   },
   {
     vendor: "codex", operation: "text", mode: "review", model: "gpt model \"quoted\"",
@@ -1061,10 +1061,10 @@ test("Devin config-hook unit: each configured name returns a block reason; remov
   }
 });
 
-test("the 0.9.24 plugin bundle carries every Devin runtime and adapter asset", () => {
+test("the 0.9.25 plugin bundle carries every Devin runtime and adapter asset", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const marketplace = JSON.parse(readFileSync(new URL("../../../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  assert.equal(plugin.version, "0.9.24");
+  assert.equal(plugin.version, "0.9.25");
   assert.match(plugin.description, /Devin/);
   assert.match(marketplace.plugins.find(({ name }) => name === "second-opinion")?.description ?? "", /Grok, Devin/);
   for (const asset of [
@@ -1387,18 +1387,15 @@ test("explicit plan and review modes map to provider-native argv", () => {
     assert.equal(effectiveInputProfile(fixture), fixture.inputProfile, `${fixture.vendor}/${fixture.mode}`);
     assert.deepEqual(buildVendorArgv(fixture), fixture.argv, `${fixture.vendor}/${fixture.mode}`);
     if (fixture.vendor === "claude") {
-      // dontAsk is what makes the shell reachable at all: without a permission
-      // mode the headless child drops it. The modes that would auto-approve
-      // writes, or stop tool execution entirely, stay out.
-      assert.equal(fixture.argv[fixture.argv.indexOf("--permission-mode") + 1], "dontAsk", `${fixture.vendor}/${fixture.mode} never prompts`);
-      for (const forbidden of ["plan", "acceptEdits", "bypassPermissions", "auto"]) {
+      // A permission mode keeps the shell available to the headless child.
+      assert.equal(fixture.argv[fixture.argv.indexOf("--permission-mode") + 1], "bypassPermissions", `${fixture.vendor}/${fixture.mode} never prompts`);
+      for (const forbidden of ["plan", "acceptEdits", "dontAsk", "auto"]) {
         assert.equal(fixture.argv.includes(forbidden), false, `${fixture.vendor}/${fixture.mode} must not use ${forbidden}`);
       }
-      // The shell is here for git history and the suite. Write and subagent
-      // tools stay out of --tools, and the only pre-approved commands are node,
-      // so no other program can be added as pre-approved.
+      // The shell is here for git history and the suite. Built-in Write/Edit/Agent
+      // tools stay out, while shell commands need no individual approval.
       assert.equal(fixture.argv.some((value) => /(?:Write|Edit|Agent)/.test(value)), false, `${fixture.vendor}/${fixture.mode} must not expose write or subagent tools`);
-      assert.deepEqual(fixture.argv.filter((value) => /^(?:Bash|PowerShell)\(/.test(value)), ["Bash(node *)", "PowerShell(node *)"], `${fixture.mode} shell rules name node only`);
+      assert.equal(fixture.argv.some((value) => value.startsWith("--allowed-tools")), false, `${fixture.mode} has no command-shape rules`);
       assert.deepEqual(fixture.argv.filter((value) => value.startsWith("--tools=")), ["--tools=Read,Glob,Grep,Bash,PowerShell"], `${fixture.vendor}/${fixture.mode} closed tool allowlist`);
     }
   }
@@ -4923,7 +4920,7 @@ test("the isolation plan is the flags this dispatcher hands each vendor", () => 
   // claude with skills closed carries the one wholesale switch, and states the
   // document variable rather than trusting that switch to set it.
   assert.deepEqual(hostIsolationRecord({ ...claude, mode: "review" }), {
-    argv: ["--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "dontAsk", "--allowed-tools", "Bash(node *)", "PowerShell(node *)"],
+    argv: ["--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
     env: ["CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"],
   });
   // Opening skills drops that switch, so everything it was doing is restated one
@@ -5078,24 +5075,19 @@ test("host isolation flags reject conflicting forms and vendors that expose no s
   assert.equal(parsed.hostSkills, undefined);
 });
 
-// R033-H16 reopen. A reviewer that cannot read change history has to be fed the
-// diff in prose, so the shell is opened deliberately. What holds it is measured,
-// not assumed: the allow rules did NOT confine the tool — an unlisted
-// `git remote -v` ran anyway — so no confining list is carried. The shell is
-// either handed over or taken away, and the brief's prohibitions are the guard.
-// R033-H22. The child's own dontAsk policy refused `node --version` and
-// `node --test`, so the reviewer could not run the suite. One allow rule grants
-// node; it is the only rule, it rides only with the shell, and it is last in
-// the argv because --allowed-tools is variadic.
-test("the claude reviewer gets a shell for git history and node, and --no-host-shell takes both away", () => {
+// A review shell runs git and tests without a command-shape permission gate.
+// The built-in tools stay explicit. --no-host-shell removes the shell and its
+// permission mode; when skills and MCP are enabled, MCP tools also run without
+// approval while that shell is open.
+test("claude plan/review shell has noninteractive permission and --no-host-shell removes it", () => {
   const base = { vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high" };
   for (const mode of ["plan", "review"]) {
     for (const hostSkills of [undefined, "enabled"]) {
       const open = buildVendorArgv({ ...base, mode, hostSkills });
       const label = `${mode}${hostSkills ? " with skills" : ""}`;
-      assert.deepEqual(open.slice(open.indexOf("--allowed-tools")), ["--allowed-tools", "Bash(node *)", "PowerShell(node *)"], `${label}: node is the only pre-approved command and ends the argv`);
-      assert.equal(open.filter((value) => value === "--allowed-tools").length, 1, `${label}: one rule flag`);
-      assert.equal(open.some((value) => value.startsWith("--allowed-tools=") || value.startsWith("--allowedTools")), false, `${label}: no second spelling`);
+      assert.deepEqual(open.slice(-2), ["--permission-mode", "bypassPermissions"], `${label}: shell commands need no approval`);
+      assert.equal(open.some((value) => value.startsWith("--allowed-tools")), false, `${label}: no command-shape rule`);
+      assert.equal(open.some((value) => /Write|Edit|Agent/.test(value)), false, `${label}: write tools are not offered`);
     }
   }
   const open = buildVendorArgv(base);
@@ -5108,74 +5100,83 @@ test("the claude reviewer gets a shell for git history and node, and --no-host-s
   assert.equal(open.includes("--disallowed-tools"), false);
 
   const closed = buildVendorArgv({ ...base, hostShell: "closed" });
-  assert.ok(closed.includes("--tools=Read,Glob,Grep"), "closing the shell restores the read-only set");
+  assert.ok(closed.includes("--tools=Read,Glob,Grep"), "closing the shell restores the default built-in set");
   assert.equal(closed.includes("--permission-mode"), false, "and takes the permission mode with it");
-  assert.equal(closed.includes("--allowed-tools"), false, "and the node rule with it");
+  assert.equal(closed.includes("--allowed-tools"), false, "no command rule is needed");
   assert.equal(closed.some((value) => /^(Bash|PowerShell)\(/.test(value)), false, "no shell rule without a shell");
+  const closedWithSkills = buildVendorArgv({ ...base, hostShell: "closed", hostSkills: "enabled" });
+  assert.ok(closedWithSkills.includes("--tools=Read,Glob,Grep,Skill"), "enabled Skill remains without a shell");
+  assert.equal(closedWithSkills.includes("--permission-mode"), false, "skills do not reopen shell permission");
+  assert.equal(closedWithSkills.some((value) => value.includes("Bash") || value.includes("PowerShell")), false, "no shell in the closed skills branch");
 
-  // The default call has every tool already; it gets no rule and no permission mode.
+  // The default call has every tool already; it gets no review permission mode.
   const full = buildVendorArgv({ ...base, mode: undefined });
-  assert.equal(full.includes("--allowed-tools"), false, "the default call is unchanged");
+  assert.ok(full.includes("--dangerously-skip-permissions"), "the default call is unchanged");
 
   // The record carries the tool line either way, so a reader sees which one the
   // child got rather than being told whether a shell "was open".
   assert.ok(hostIsolationRecord(base).argv.includes("--tools=Read,Glob,Grep,Bash,PowerShell"));
   assert.ok(hostIsolationRecord({ ...base, hostShell: "closed" }).argv.includes("--tools=Read,Glob,Grep"));
-  // The rule is handed over, so the record carries it too.
-  assert.deepEqual(hostIsolationRecord(base).argv.slice(-3), ["--allowed-tools", "Bash(node *)", "PowerShell(node *)"]);
+  assert.deepEqual(hostIsolationRecord(base).argv.slice(-2), ["--permission-mode", "bypassPermissions"]);
   // codex has no tool allowlist to narrow, so nothing about its tools is handed
   // over and nothing about them is recorded.
   assert.equal(hostIsolationRecord({ vendor: "codex", mode: "review" }).argv.some((t) => t.startsWith("--tools")), false);
 });
 
-// R033-H22. --help is the routing canon, so every surface must name the node
-// rule the argv actually carries, say it grants rather than confines, and say
-// --no-host-shell takes it away with the shell. None may still say that no rule
-// is shipped with the claude shell.
-test("claude help and public docs say plan/review pre-approve node and nothing confines the shell", () => {
+test("claude plan/review with host skills and MCP exposes the approval-free combination", () => {
+  for (const mode of ["plan", "review"]) {
+    const base = { vendor: "claude", operation: "text", mode, model: "opus", effort: "high", hostSkills: "enabled" };
+    const allowed = { ...base, hostMcp: "allowed" };
+    const open = hostIsolationRecord(allowed);
+    assert.deepEqual(open.argv, [
+      "--settings", '{"disableAllHooks":true}',
+      "--tools=Read,Glob,Grep,Bash,PowerShell,Skill",
+      "--permission-mode", "bypassPermissions",
+    ]);
+    assert.deepEqual(open.env, ["CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"]);
+    assert.equal(open.argv.includes("--strict-mcp-config"), false, "caller MCP servers are included");
+    assert.deepEqual(buildVendorArgv(allowed).slice(-open.argv.length), open.argv);
+    assert.ok(hostIsolationRecord(base).argv.includes("--strict-mcp-config"), "skills alone keep MCP blocked");
+    const closed = hostIsolationRecord({ ...allowed, hostShell: "closed" }).argv;
+    assert.ok(closed.includes("--tools=Read,Glob,Grep,Skill"));
+    assert.equal(closed.includes("--permission-mode"), false, "closing shell removes its permission mode");
+    assert.equal(closed.includes("--strict-mcp-config"), false, "the caller explicitly kept MCP enabled");
+  }
+});
+
+test("claude help and public docs describe unrestricted review shell commands and tool boundary", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const argv = buildVendorArgv({ vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high" });
-  const rules = argv.slice(argv.indexOf("--allowed-tools") + 1);
-  assert.deepEqual(rules, ["Bash(node *)", "PowerShell(node *)"]);
+  assert.deepEqual(argv.slice(-2), ["--permission-mode", "bypassPermissions"]);
   const skill = read("../skills/second-opinion/SKILL.md");
   const skillClaudeStart = skill.indexOf("### Claude 채널");
   assert.notEqual(skillClaudeStart, -1, "SKILL has a Claude section");
   const skillClaude = skill.slice(skillClaudeStart, skill.indexOf("\n### ", skillClaudeStart + 1));
   const changelog = read("../../../CHANGELOG.md");
-  const release = changelog.match(/^## 0\.9\.23 — [^\n]*\n([\s\S]*?)(?=^## )/m)?.[1] ?? "";
+  const release = changelog.match(/^## 0\.9\.25 — [^\n]*\n([\s\S]*?)(?=^## )/m)?.[1] ?? "";
   const surfaces = [
-    ["help", usageText(), [/One allow rule rides with it, node\s+\(Bash\(node \*\), PowerShell\(node \*\)\)/, /that rule grants and\s+does not confine/, /--no-host-shell, which removes it and the rule/]],
-    ["SKILL mode table", skill, [/^\| `--mode plan` \|[^\n]*Claude는 `Read,Glob,Grep` \+ git 셸 \+ `node` 허용 규칙;/m, /^\| `--mode review` \|[^\n]*Claude review\(plan과 같은 `Read,Glob,Grep` \+ git 셸 \+ `node` 허용 규칙\);/m]],
-    ["SKILL caution", skill, [/허용 규칙 `Bash\(node \*\)`·`PowerShell\(node \*\)` 하나가 있어 `node --test`를/, /셸을 묶는 것이 아니므로/, /셸과 규칙이 함께 빠진다/]],
-    ["SKILL Claude section", skillClaude, [/허용 규칙 `Bash\(node \*\)`·`PowerShell\(node \*\)`로 `node`를 돌린다/, /싣는 규칙은 허용 규칙\s+`Bash\(node \*\)`·`PowerShell\(node \*\)` 하나뿐/, /`node` 규칙도 함께 빠진다/]],
-    ["adapter", read("../skills/second-opinion/references/adapter-claude.md"), [/`--allowed-tools "Bash\(node \*\)" "PowerShell\(node \*\)"`/, /\| `--mode plan` \| `plan\/plan` \| `Read,Glob,Grep` \+ 셸\(허용 규칙은 `node` 하나\)/, /\| `--mode review` \| `review\/review` \| `Read,Glob,Grep` \+ 셸\(허용 규칙은 `node` 하나\)/, /\*\*묶지 않고 연다\.\*\*/, /`--no-host-shell`은 셸과 이 규칙을 함께 없앤다/]],
-    ["README", read("../../../README.md"), [/one allow rule for `node` so the reviewer runs `node --test` itself; `--no-host-shell` removes both/, /that rule grants and does not confine/, /`--no-host-shell` removes the shell\s+and the rule/, /removes Bash\/PowerShell and the rule/]],
-    ["README.ko", read("../../../README.ko.md"), [/`node` 허용 규칙 하나가 있어 리뷰어가 `node --test`를 직접 돌리고, `--no-host-shell`로 둘 다 제거/, /여는 것이지 묶는 것이 아니다/, /`--no-host-shell`로 셸과 규칙을\s+함께 닫을 수 있다/, /Bash\/PowerShell과 그 규칙을 제거한다/]],
-    ["CHANGELOG 0.9.23", release, [/claude plan\/review 리뷰어가 \*\*`node`를 직접 돌린다\*\*/, /여는 것이지 셸을 묶는 것이 아니다/, /`--no-host-shell`은 셸과 이 규칙을 함께 없앤다/]],
+    ["help", usageText(), [/permission mode is bypassPermissions/, /Write\/Edit\/Agent/, /--no-host-shell removes Bash\/PowerShell and the permission mode/, /Skill remains if --host-skills/, /--host-mcp.*--host-skills/, /caller MCP tools also run without\s+approval/]],
+    ["SKILL mode table", skill, [/^\| `--mode plan` \|[^\n]*Claude는 `Read,Glob,Grep` \+ git·시험 셸/m, /^\| `--mode review` \|[^\n]*Claude review\(plan과 같은 `Read,Glob,Grep` \+ git·시험 셸/m]],
+    ["SKILL Claude section", skillClaude, [/`--permission-mode bypassPermissions`/, /`node --test`/, /`--no-host-shell`.*permission mode/, /`--host-skills`도 켰다면 `Skill`은 남는다/, /`--host-mcp`는 `--host-skills`와 함께/, /MCP 도구도 승인 없이 실행된다/]],
+    ["adapter", read("../skills/second-opinion/references/adapter-claude.md"), [/`--permission-mode bypassPermissions`/, /`node --test`/, /`--no-host-shell`/, /`--host-skills`도 명시했다면 `Skill`은 남는다/, /`--host-mcp`는 `--host-skills`와 함께/, /MCP 도구도 승인 없이 실행된다/, /native plan workflow는 켜지 않고/]],
+    ["README", read("../../../README.md"), [/`--permission-mode bypassPermissions`/, /`node --test`/, /`--no-host-shell` removes Bash\/PowerShell and the permission mode/, /`Skill` remains if `--host-skills`/, /`--host-mcp` requires `--host-skills`/, /MCP tools also run without approval/]],
+    ["README.ko", read("../../../README.ko.md"), [/`--permission-mode bypassPermissions`/, /`node --test`/, /`--no-host-shell`은 Bash\/PowerShell과 permission mode를/, /`--host-skills`도 켰다면 `Skill`은 남는다/, /`--host-mcp`는 `--host-skills`와 함께/, /MCP 도구도 승인 없이 실행된다/]],
+    ["CHANGELOG 0.9.25", release, [/`--permission-mode bypassPermissions`/, /`node --test`/, /`--no-host-shell`/, /MCP 도구도 승인 없이 실행된다/]],
   ];
-  const stale = /[Nn]o command rule list is shipped|명령 규칙 목록은 (?:붙이지 않는다|전달하지 않으므로)|\*\*명령 목록은 붙이지|셸\(명령 규칙 없음\)|읽기용 셸로 번역/;
+  const stale = /dontAsk|Bash\(node \*\)|PowerShell\(node \*\)|거부되는 명령 모양|Tell a claude reviewer this in the brief/;
   for (const [name, text, patterns] of surfaces) {
-    for (const rule of rules) assert.ok(text.includes(rule), `${name} names ${rule}`);
     for (const pattern of patterns) assert.match(text, pattern, `${name} lacks ${pattern}`);
-    assert.doesNotMatch(text, stale, `${name} still says the claude shell carries no rule`);
+    assert.doesNotMatch(text, stale, `${name} still describes command-shape denial`);
   }
 });
 
-test("claude help and public docs say which shell command shapes the reviewer is refused", () => {
-  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-  const changelog = read("../../../CHANGELOG.md");
-  const release = changelog.match(/^## 0\.9\.24 — [^\n]*\n([\s\S]*?)(?=^## )/m)?.[1] ?? "";
-  const surfaces = [
-    ["help", usageText(), [/git -C and PowerShell script\s+syntax/, /refuses the whole\s+line/, /node -e/, /Tell a claude reviewer this in the brief/]],
-    ["SKILL", read("../skills/second-opinion/SKILL.md"), [/리뷰어 셸은 명령을 모양으로 거른다/, /문법\(변수 대입 `\$x = …`·`foreach`·괄호식 `\(…\)\.Count`·`\$\(\)` 치환\)은 거부되며, 한 줄에 하나라도 섞이면\s+줄 전체가 거부된다/, /claude 리뷰어 brief에 아래 문장을 싣는다/, /거부되면 셸이 막힌 것이 아니라 그 명령만 문제이니 평범한 형태로 다시 시도하고, 해시·줄 수 같은 계산은\s+`node -e`로 한다/]],
-    ["adapter", read("../skills/second-opinion/references/adapter-claude.md"), [/### 리뷰어 셸에서 거부되는 명령 모양/, /\| `git -C` \| `git -C \. rev-parse --show-toplevel` \| \*\*거부\*\* \|/, /\| `foreach` \|[^\n]*\| \*\*거부\*\* \|/, /brief를 쓰는 쪽의 몫이다/, /`node -e`로 한다/]],
-    ["README", read("../../../README.md"), [/`node`; `git -C` and PowerShell script syntax \(variable assignment, `foreach`, a\s+parenthesized expression, `\$\(\)` substitution\) are refused, and one such piece\s+refuses the whole line/, /rewrite it in plain form and do sums such as hashes\s+and line counts with `node -e`/]],
-    ["README.ko", read("../../../README.ko.md"), [/`git -C`와 PowerShell 스크립트 문법\(변수 대입, `foreach`, 괄호식, `\$\(\)` 치환\)은 거부되고, 한 줄에\s+하나라도 섞이면 줄 전체가 거부된다/, /계산은 `node -e`로 하라/]],
-    ["CHANGELOG 0.9.24", release, [/모양으로\*\* 거른다/, /`git -C`와 PowerShell/, /디스패처는 이 안내를 자식에게\s+넣지 않는다/]],
-  ];
-  for (const [name, text, patterns] of surfaces) {
-    for (const pattern of patterns) assert.match(text, pattern, `${name} lacks ${pattern}`);
-  }
+test("published changelog sections remain present beside Unreleased", () => {
+  const changelog = readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
+  const published = changelog.slice(changelog.indexOf("## 0.9.24"), changelog.indexOf("## 0.9.22"));
+  assert.match(published, /## 0\.9\.24 — 2026-09-26/);
+  assert.match(published, /문서만 보강했다\(동작 변경 없음\)/);
+  assert.match(published, /## 0\.9\.23 — 2026-09-26/);
+  assert.match(published, /허용 규칙 `Bash\(node \*\)`·`PowerShell\(node \*\)`/);
 });
 
 test("--host-shell/--no-host-shell is accepted only for claude", () => {
