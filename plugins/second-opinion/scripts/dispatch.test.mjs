@@ -2,10 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
+import { pbkdf2 } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   AGY_NATIVE_READONLY_PROFILE,
@@ -632,13 +633,13 @@ test("Madi review fast path stays present in help and user documentation", () =>
   // six or seven for an author gate, one to three for a review gate. An example without the
   // tokens teaches a call whose early stop looks like a clean finish.
   assert.match(help, /MADI GATE EXAMPLE/);
-  assert.match(help, /node dispatch\.mjs --vendor codex --model gpt-5\.6-terra --effort high --brief <gate-brief\.txt>/);
+  assert.match(help, /node dispatch\.mjs --vendor codex --model terra --effort high --brief <gate-brief\.txt>/);
   assert.match(help, /--cwd <target> --out <gate\.out> --err <gate\.err> --no-host-hooks --no-host-docs/);
   assert.match(help, /--expect-output-file <tokens\.txt> --expect-total 7/);
   assert.match(help, /No --mode on codex: its native review workflow replaces the brief's report format/);
   assert.match(help, /A Claude reviewer takes --mode review/);
   assert.match(help, /Reviewers must not edit/);
-  assert.match(help, /Grok review baseline: add --model grok-4\.6 --effort medium/);
+  assert.match(help, /Grok review baseline: add --model grok --effort medium/);
   assert.match(help, /Linked-worktree Grok\/AGY review: their explicit modes have no git shell/);
 
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
@@ -652,10 +653,10 @@ test("Madi review fast path stays present in help and user documentation", () =>
   assert.match(skill, /하나에서 셋/, "SKILL.md states the review gate's token count");
   assert.match(skill, /codex에 `--mode review`를 붙이지 않는 이유/);
   assert.match(skill, /독립 2차 패스/);
-  assert.match(skill, /--model grok-4\.6 --effort medium/);
+  assert.match(skill, /--model grok --effort medium/);
   assert.match(skill, /Linked Git worktree에서 현재 diff를 리뷰할 때/);
   assert.match(skill, /변경 파일 목록과 exact unified diff를 전문으로/);
-  assert.match(grokAdapter, /--model grok-4\.6 --effort medium/);
+  assert.match(grokAdapter, /--model grok --effort medium/);
   assert.match(grokAdapter, /Linked Git worktree의 current-diff 리뷰/);
   assert.match(grokAdapter, /exact unified diff/);
   assert.match(readme, /For Madi's usual review pass/);
@@ -676,12 +677,12 @@ test("skill resolves the catalog path directly before declaring it missing", () 
   assert.match(skill, /검색 결과가 비었다는 이유만으로 설치 누락이나 카탈로그 오류라고 단정하지 않는다/);
 });
 
-test("0.9.25 public help and documentation describe cache-first ranked routing", () => {
+test("0.9.26 public help and documentation describe cache-first ranked routing", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const publicReadmeUrls = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)];
   const publicReadmes = publicReadmeUrls.filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
-  assert.equal(plugin.version, "0.9.25");
+  assert.equal(plugin.version, "0.9.26");
   assert.ok(publicReadmes.length === 0 || publicReadmes.length === 2, "public snapshot must carry both README files");
   // Derived from plugin.json rather than written out again: the literal was a
   // third place a release had to edit, and a bump that missed it failed here
@@ -691,7 +692,7 @@ test("0.9.25 public help and documentation describe cache-first ranked routing",
   for (const text of [skill, ...publicReadmes]) {
     assert.match(text, version);
     assert.match(text, /model-catalog-v1\.json/);
-    assert.match(text, /opus 4\.6/);
+    assert.match(text, /(?:latest|최신)/);
   }
   // Callers cannot learn this from an error: a Codex --mode review call succeeds
   // and looks restricted while running at whatever sandbox_mode the config sets.
@@ -871,6 +872,12 @@ const MODE_FIXTURES = [
     argv: ["--prompt-file", resolve(brief), "--model", "swe-2-max", "--export", join(root, "devin-review-transcript.json"), "--config", DEVIN_READONLY_CONFIG, "--permission-mode", "dangerous", "--respect-workspace-trust", "false", "-p"],
   },
 ];
+// The historical invocation fixtures pin every pre-existing argv field. The
+// new denial vocabulary has its own assertions below, so keep it separate.
+function withoutReviewDeny(argv) {
+  const at = argv.indexOf("--disallowed-tools");
+  return at < 0 ? argv : [...argv.slice(0, at), ...argv.slice(at + 2)];
+}
 
 function grokResult(text = "pong") {
   return JSON.stringify({
@@ -1061,10 +1068,10 @@ test("Devin config-hook unit: each configured name returns a block reason; remov
   }
 });
 
-test("the 0.9.25 plugin bundle carries every Devin runtime and adapter asset", () => {
+test("the 0.9.26 plugin bundle carries every Devin runtime and adapter asset", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const marketplace = JSON.parse(readFileSync(new URL("../../../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  assert.equal(plugin.version, "0.9.25");
+  assert.equal(plugin.version, "0.9.26");
   assert.match(plugin.description, /Devin/);
   assert.match(marketplace.plugins.find(({ name }) => name === "second-opinion")?.description ?? "", /Grok, Devin/);
   for (const asset of [
@@ -1103,10 +1110,8 @@ test("Devin docs distinguish unexposed apply_patch from verified runtime blockin
   assert.match(adapter, /단위 테스트[\s\S]{0,160}대신 증명하지 않는다/);
 });
 
-// R033-H21. Plan/review leave exec open so the reviewer runs git and the suite
-// itself, while the write tools stay blocked. --help is the routing canon, so
-// every surface must say exec is open, that a running shell can still write so
-// the brief's prohibitions are the guard, and none may still say exec is blocked.
+// Plan/review keep exec open and block Devin's direct write tools. Check the
+// behavior each current surface promises, not a previous release's phrasing.
 test("Devin help and public docs say plan/review leave exec open and a shell can still write", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const skill = read("../skills/second-opinion/SKILL.md");
@@ -1114,25 +1119,40 @@ test("Devin help and public docs say plan/review leave exec open and a shell can
   const skillDevin = skill.slice(skillDevinStart, skill.indexOf("\n## ", skillDevinStart));
   const changelog = read("../../../CHANGELOG.md");
   const surfaces = [
-    ["help", usageText(), [/write tools[\s\S]{0,80}exec stays open/, /A running shell can still write, so the brief's prohibitions stay the guard/]],
+    ["help", usageText(), [/write tools[\s\S]{0,80}exec stays open/, /running shell can still write/, /brief prohibits writes/, /worktree observation reports changes/]],
     ["SKILL mode table", skill, [/Devin은 PreToolUse로 쓰기 차단\(명령 실행은 허용\)[^\n]*\n[^\n]*Devin은 PreToolUse로 쓰기 차단\(명령 실행은 허용\)/]],
-    ["SKILL caution", skill, [/Devin plan\/review는[\s\S]{0,160}`exec`는 열어 두어[\s\S]{0,120}셸로 파일을 쓸 수 있으므로 쓰기를 붙잡는 것은 brief의 금지 지시뿐/]],
-    ["SKILL Devin section", skillDevin, [/`exec`는 열어 두어[\s\S]{0,80}셸은 파일도 쓸 수 있어\s+쓰기를 붙잡는 것은 brief의 금지 지시/]],
-    ["adapter", read("../skills/second-opinion/references/adapter-devin.md"), [/`exec`는 열어 두어 리뷰어가/, /셸로 파일을 쓸 수 있으므로\s+쓰기를 붙잡는 것은 brief의 금지 지시뿐/, /`exec`는 열어 둔다/]],
-    ["README", read("../../../README.md"), [/Devin plan\/review leaves `exec` open/, /`exec` stays open, so a running shell can still write and the brief's prohibitions are the guard/, /`exec` stays open so the reviewer\s+can run git and the suite — a running shell can still write, so the brief's\s+prohibitions are the guard/]],
-    ["README.ko", read("../../../README.ko.md"), [/Devin plan\/review는 `exec`를 열어 두어/, /`exec`는 열어 둠 — 셸이 도는 이상 셸로 파일을 쓸 수 있어 쓰기를 붙잡는 것은 brief의 금지 지시/, /`exec`는 열어 두어 리뷰어가 git과 시험을\s+직접 돌린다\. 셸이 도는 이상 셸로 파일을 쓸 수 있으므로 붙잡는 것은 brief의 금지 지시뿐/]],
-    // No stale check: an earlier release entry still records the old posture.
-    ["CHANGELOG", changelog, [/Devin plan\/review에서 명령 실행\(`exec`\)을 연다/, /셸로 파일을 쓸 수 있으므로, 쓰기를 붙잡는 것은\s+brief의 금지 지시뿐/]],
+    ["SKILL Devin section", skillDevin, [/`exec`는 열어 두어/, /셸은 파일도 쓸 수 있어/, /쓰기는 brief로 금지하고 사후 관측으로 센다/]],
+    ["adapter", read("../skills/second-opinion/references/adapter-devin.md"), [/`exec`는 열어 두어 리뷰어가/, /셸로 파일을 쓸 수 있으므로/, /brief에서 쓰기를 금지하고 호출 후 작업 트리 관측 결과를 확인한다/, /`exec`는 열어 둔다/]],
+    ["README", read("../../../README.md"), [/Devin plan\/review leaves `exec` open/, /`exec` stays open, so a running shell can still write; the brief forbids it and post-call observation reports changes/, /`exec` stays open so the reviewer\s+can run git and the suite\. A running shell can still write, so the brief\s+prohibits writes and post-call observation reports changes/]],
+    ["README.ko", read("../../../README.ko.md"), [/Devin plan\/review는 `exec`를 열어 두어/, /`exec`는 열어 둠 — 셸 쓰기는 brief로 금지하고 사후 관측으로 센다/, /`exec`는 열어 두어 리뷰어가 git과 시험을\s+직접 돌린다\. 셸이 도는 이상 셸로 파일을 쓸 수 있으므로 brief로 금지하고 사후 관측으로 센다는/]],
+    ["CHANGELOG Unreleased", changelog.split("## 0.9.25")[0], [/모든 벤더의 live plan\/review/, /자식 실패·타임아웃은 원래 exit을 유지/]],
   ];
   const stale = /write\/edit\/exec|notebook_edit\/exec|쓰기·명령 (?:차단|도구)|blocks writes and command execution|위 다섯 도구/;
   for (const [name, text, patterns] of surfaces) {
     for (const pattern of patterns) assert.match(text, pattern, `${name} lacks ${pattern}`);
-    if (name !== "CHANGELOG") assert.doesNotMatch(text, stale, `${name} still says exec is blocked`);
+    assert.doesNotMatch(text, stale, `${name} still says exec is blocked`);
   }
-  // 0.9.21 shipped with exec blocked, so the entry must stay above that release.
+  // Keep the historical transition in its original release entry.
   const entry = changelog.search(/Devin plan\/review에서 명령 실행\(`exec`\)을 연다/);
   const release = changelog.search(/^## 0\.9\.21 — /m);
   assert.ok(entry !== -1 && release !== -1 && entry < release, "the exec entry must sit outside the 0.9.21 release");
+});
+
+test("usage guidance resolves both madi scripts from another project folder", () => {
+  const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
+  const usage = skill.slice(skill.indexOf("## 사용량 (선택)"), skill.indexOf("\n## ", skill.indexOf("## 사용량 (선택)") + 1));
+  for (const name of ["checkpoint", "snapshot-all"]) {
+    const match = usage.match(new RegExp(`node "([^"]+/usage-guard/${name}\\.mjs)"`));
+    assert.ok(match, `${name} needs a cwd-independent invocation`);
+    assert.equal(match[1], `<madi-repo>/tools/usage-guard/${name}.mjs`);
+    const madiRepo = makeTempDir("second-opinion-madi-doc-");
+    const script = join(madiRepo, "tools", "usage-guard", `${name}.mjs`);
+    mkdirSync(dirname(script), { recursive: true });
+    writeFileSync(script, `process.stdout.write(${JSON.stringify(name)})`);
+    const result = spawnSync(process.execPath, [match[1].replace("<madi-repo>", madiRepo), "--help"], { cwd: makeTempDir("second-opinion-usage-doc-") });
+    assert.equal(result.status, 0, `${name}: ${result.stderr.toString("utf8")}`);
+    assert.match(result.stdout.toString("utf8"), new RegExp(name));
+  }
 });
 
 test("Devin help, comments, and public docs distinguish raw config paths from portable labels", () => {
@@ -1385,7 +1405,7 @@ test("explicit plan and review modes map to provider-native argv", () => {
   for (const fixture of MODE_FIXTURES) {
     assert.equal(effectiveVendorMode(fixture), fixture.effectiveMode, `${fixture.vendor}/${fixture.mode}`);
     assert.equal(effectiveInputProfile(fixture), fixture.inputProfile, `${fixture.vendor}/${fixture.mode}`);
-    assert.deepEqual(buildVendorArgv(fixture), fixture.argv, `${fixture.vendor}/${fixture.mode}`);
+    assert.deepEqual(withoutReviewDeny(buildVendorArgv(fixture)), fixture.argv, `${fixture.vendor}/${fixture.mode}`);
     if (fixture.vendor === "claude") {
       // A permission mode keeps the shell available to the headless child.
       assert.equal(fixture.argv[fixture.argv.indexOf("--permission-mode") + 1], "bypassPermissions", `${fixture.vendor}/${fixture.mode} never prompts`);
@@ -1441,7 +1461,7 @@ test("Claude default stays full access while explicit plan and review use the re
   assert.deepEqual(readOnly.map((fixture) => fixture.mode), ["plan", "review"]);
   for (const fixture of readOnly) {
     const argv = buildVendorArgv(fixture);
-    assert.deepEqual(argv, fixture.argv, fixture.mode);
+    assert.deepEqual(withoutReviewDeny(argv), fixture.argv, fixture.mode);
     assert.deepEqual(argv.filter((value) => value.startsWith("--tools=")), ["--tools=Read,Glob,Grep,Bash,PowerShell"], `${fixture.mode} restricted tool set`);
     assert.equal(argv.includes("--tools=default"), false, `${fixture.mode} must not open the full tool set`);
     assert.equal(argv.includes("--dangerously-skip-permissions"), false, `${fixture.mode} must not skip permissions`);
@@ -2466,11 +2486,11 @@ test("help, skill, adapters, and READMEs teach latest mapping and the daily refr
   assert.match(help, /--model gemini becomes the newest Gemini slug without the effort tail/);
   assert.match(skill, /하루 한 번/);
   assert.match(skill, /버전 없는 이름은 그 계열의 최신 버전으로 바뀐다/);
-  assert.match(claudeAdapter, /`opus` → `claude-opus-5-5`/);
+  assert.match(claudeAdapter, /그 계열의 최신 버전으로 바꿔 전달한다/);
   assert.match(readme, /refreshes it once a day/);
-  assert.match(readme, /`sol` → `gpt-6-sol`/);
+  assert.match(readme, /`sol` → latest catalog slug/);
   assert.match(koreanReadme, /하루 한 번 갱신/);
-  assert.match(koreanReadme, /`sol` → `gpt-6-sol`/);
+  assert.match(koreanReadme, /`sol` → 최신 카탈로그 slug/);
 
   // No surface may still teach a resolution onto an opencodex route (0.9.21), and
   // every one says that none happens.
@@ -2584,7 +2604,7 @@ test("eight CLI dry-runs match literal fixtures and use bare executable names", 
     const value = JSON.parse(stdout.value());
     assert.equal(value.executable, fixture.vendor);
     assert.equal(value.inputProfile, "none");
-    assert.deepEqual(normalizeDevinTranscriptPath(value.argv, fixture.devinTranscript), fixture.argv);
+    assert.deepEqual(withoutReviewDeny(normalizeDevinTranscriptPath(value.argv, fixture.devinTranscript)), fixture.argv);
   }
 });
 
@@ -2610,7 +2630,7 @@ test("explicit mode CLI dry-runs expose requested and effective modes", async ()
     assert.equal(value.requestedMode, fixture.mode);
     assert.equal(value.effectiveMode, fixture.effectiveMode);
     assert.equal(value.inputProfile, fixture.inputProfile);
-    assert.deepEqual(normalizeDevinTranscriptPath(value.argv, fixture.devinTranscript), fixture.argv);
+    assert.deepEqual(withoutReviewDeny(normalizeDevinTranscriptPath(value.argv, fixture.devinTranscript)), fixture.argv);
   }
 });
 
@@ -2823,6 +2843,585 @@ async function withReceipt(path, action) {
 }
 
 function receiptLines(path) { return readFileSync(path, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line)); }
+
+test("review shell deny argv applies in both Claude modes and both skill branches", () => {
+  for (const mode of ["plan", "review"]) for (const hostSkills of [undefined, "enabled"]) {
+    const argv = buildVendorArgv({ vendor: "claude", operation: "text", mode, model: "opus", effort: "high", hostSkills });
+    const rules = argv[argv.indexOf("--disallowed-tools") + 1].split(",");
+    for (const tool of ["PowerShell", "Bash"]) {
+      for (const command of ["git push", "git reset", "git clean", "git checkout", "git restore", "git switch", "git rm", "git commit", "git merge", "git rebase", "git branch -d", "git branch -D", "git stash", "git stash pop", "rm", "rmdir"]) {
+        assert.ok(rules.some((rule) => rule === `${tool}(${command})` || rule === `${tool}(${command}*)` || rule === `${tool}(${command} *)`), `${tool}: ${command}`);
+      }
+      assert.ok(rules.includes(`${tool}(*; git push*)`));
+      assert.ok(rules.includes(`${tool}(*;git push*)`));
+      assert.ok(rules.includes(`${tool}(*| git push*)`));
+      assert.ok(rules.includes(`${tool}(*|git push*)`));
+      assert.ok(rules.includes(`${tool}(& git push*)`));
+      assert.ok(rules.includes(`${tool}(&git push*)`));
+    }
+    assert.ok(rules.includes("PowerShell(Remove-Item*)"));
+    assert.equal(rules.some((rule) => /git (?:diff|log|status|stash list)/.test(rule)), false);
+    assert.equal(rules.some((rule) => rule.includes("git merge*")), false);
+    const matches = (tool, command) => rules.some((rule) => {
+      if (!rule.startsWith(`${tool}(`)) return false;
+      const pattern = rule.slice(tool.length + 1, -1).split("*")
+        .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+      return new RegExp(`^${pattern}$`, "i").test(command);
+    });
+    for (const tool of ["PowerShell", "Bash"]) {
+      for (const read of ["git merge-base HEAD HEAD", "git merge-tree HEAD HEAD HEAD", "git commit-graph verify"]) {
+        assert.equal(matches(tool, read), false, `${tool}: ${read}`);
+      }
+      for (const denied of ["git merge", "git merge --no-ff branch", "git merge; git status", "& git merge branch"]) {
+        assert.equal(matches(tool, denied), true, `${tool}: ${denied}`);
+      }
+    }
+  }
+  assert.equal(buildVendorArgv({ vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high", hostShell: "closed" }).includes("--disallowed-tools"), false);
+});
+
+test("plan/review worktree observation preserves modified bytes and keeps receipts bounded", async () => {
+  const dir = makeTempDir("second-opinion-worktree-test-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", shell: false });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git("init", "-q");
+  writeFileSync(join(repo, "file.txt"), "committed", "utf8");
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  writeFileSync(join(repo, "file.txt"), "dirty before", "utf8");
+  const briefPath = join(dir, "brief.txt");
+  const out = join(dir, "out.txt");
+  const raw = join(dir, "raw.jsonl");
+  const portable = join(dir, "portable.jsonl");
+  const log = join(isolatedHome, ".second-opinion", "worktree-preservations.jsonl");
+  rmSync(log, { force: true });
+  writeFileSync(briefPath, "fixture", "utf8");
+  const options = { vendor: "codex", operation: "text", mode: "review", brief: briefPath, cwd: repo, out, model: "fixture", effort: "high", timeout: 5 };
+  const fakeSpawn = () => fakeChild((child) => {
+    child.stdin.on("end", () => {
+      writeFileSync(join(repo, "file.txt"), "after", "utf8");
+      writeFileSync(join(repo, "new.txt"), "new", "utf8");
+      child.stdout.end("review result");
+      queueMicrotask(() => child.emit("close", 0, null));
+    });
+    child.stdin.resume();
+  });
+  const code = await run(options, { spawn: fakeSpawn, env: { SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable }, stderr: new PassThrough() });
+  assert.equal(code, 5);
+  const observation = receiptLines(raw)[0].worktreeObservation;
+  const beforePath = observation.paths.find((row) => row.path === "file.txt").beforePath;
+  try {
+    assert.equal(observation.status, "changed");
+    assert.deepEqual(observation.paths.map((row) => row.path).sort(), ["file.txt", "new.txt"]);
+    assert.equal(readFileSync(beforePath, "utf8"), "dirty before");
+    assert.deepEqual(receiptLines(portable)[0].worktreeObservation, { status: "changed", pathCount: 2 });
+    assert.equal(JSON.stringify(receiptLines(portable)[0]).includes("file.txt"), false);
+    assert.equal(readFileSync(join(repo, "file.txt"), "utf8"), "after");
+  } finally {
+    rmSync(dirname(beforePath), { recursive: true, force: true });
+    rmSync(log, { force: true });
+  }
+});
+
+test("Claude plan/review writes caller-selected portable receipts with bounded deny posture", async () => {
+  const dir = makeTempDir("second-opinion-claude-portable-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: repo }).status, 0);
+  const briefPath = join(dir, "brief.txt");
+  writeFileSync(briefPath, "fixture");
+  for (const mode of ["plan", "review"]) for (const hostSkills of [undefined, "enabled"]) {
+    const label = `${mode}-${hostSkills ?? "default"}`;
+    const raw = join(dir, `${label}.raw.jsonl`);
+    const portable = join(dir, `${label}.portable.jsonl`);
+    const code = await run({ vendor: "claude", operation: "text", mode, hostSkills, brief: briefPath, cwd: repo,
+      out: join(dir, `${label}.out`), err: join(dir, `${label}.err`), model: "opus", effort: "high", timeout: 5 }, {
+      spawn: () => fakeChild((child) => {
+        child.stdin.on("end", () => {
+          writeFileSync(join(repo, `${label}.txt`), "changed");
+          child.stdout.end(claudeResult());
+          child.stderr.end();
+          queueMicrotask(() => child.emit("close", 0, null));
+        });
+        child.stdin.resume();
+      }),
+      env: { SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable }, stderr: memoryWriter().stream,
+    });
+    assert.equal(code, 5);
+    assert.equal(receiptLines(raw)[0].worktreeObservation.status, "changed");
+    const [row] = receiptLines(portable);
+    assert.deepEqual(row.worktreeObservation, { status: "changed", pathCount: 1 });
+    assert.ok(row.hostIsolation.argv.includes("bundled:reviewer-shell-deny-rules"));
+    assert.equal(row.hostIsolation.argv.some((entry) => entry.length > 512), false);
+  }
+});
+
+test("repository-local out and err are excluded while a child change still counts", async () => {
+  const dir = makeTempDir("second-opinion-self-output-");
+  const repo = join(dir, "repo");
+  mkdirSync(join(repo, ".handoff"), { recursive: true });
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: repo }).status, 0);
+  const briefPath = join(dir, "brief.txt");
+  const raw = join(dir, "raw.jsonl");
+  writeFileSync(briefPath, "fixture");
+  const options = { vendor: "codex", operation: "text", mode: "review", brief: briefPath, cwd: repo,
+    out: join(repo, ".handoff", "review.out"), err: join(repo, ".handoff", "review.err"), model: "fixture", effort: "high", timeout: 5 };
+  const invoke = (change) => run(options, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        if (change) writeFileSync(join(repo, "real-change.txt"), "changed");
+        child.stdout.end("review result");
+        child.stderr.end("trace");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }), env: { SECOND_OPINION_RECEIPT: raw }, stderr: memoryWriter().stream,
+  });
+  assert.equal(await invoke(false), 0);
+  assert.equal(receiptLines(raw).at(-1).worktreeObservation.status, "unchanged");
+  assert.equal(await invoke(false), 0);
+  assert.equal(receiptLines(raw).at(-1).worktreeObservation.status, "unchanged");
+  assert.equal(await invoke(true), 5);
+  assert.deepEqual(receiptLines(raw).at(-1).worktreeObservation.paths.map((row) => row.path), ["real-change.txt"]);
+  if (process.platform === "win32") {
+    options.out = join(repo, ".HANDOFF", "alias.out");
+    options.err = join(repo, ".HANDOFF", "alias.err");
+    assert.equal(await invoke(false), 0);
+    assert.equal(receiptLines(raw).at(-1).worktreeObservation.status, "unchanged");
+  }
+});
+
+test("clean committed CRLF contents are rebuilt on change or deletion; nested Git contents stay outside observation", async () => {
+  const dir = makeTempDir("second-opinion-crlf-nested-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => { const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); };
+  git("init", "-q");
+  git("config", "core.autocrlf", "true");
+  const original = Buffer.from("one\r\ntwo\r\n");
+  writeFileSync(join(repo, "file.txt"), original);
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  const nested = join(repo, "vendorlib");
+  mkdirSync(nested);
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: nested }).status, 0);
+  writeFileSync(join(nested, "nested.txt"), "nested before");
+  writeFileSync(join(nested, ".gitignore"), "build/\n");
+  mkdirSync(join(nested, "build"));
+  const briefPath = join(dir, "brief.txt");
+  const raw = join(dir, "raw.jsonl");
+  writeFileSync(briefPath, "fixture");
+  const options = { vendor: "codex", operation: "text", mode: "review", brief: briefPath, cwd: repo,
+    out: join(dir, "out.txt"), model: "fixture", effort: "high", timeout: 5 };
+  const invoke = (change) => {
+    const oldSnapshots = new Set(readdirSync(tmpdir()).filter((name) => name.startsWith("second-opinion-worktree-")));
+    return run(options, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        if (change === "tracked") {
+          const fresh = readdirSync(tmpdir()).filter((name) => name.startsWith("second-opinion-worktree-") && !oldSnapshots.has(name));
+          assert.equal(fresh.length, 1);
+          assert.deepEqual(readdirSync(join(tmpdir(), fresh[0])), [], "clean committed file was copied before the child");
+        }
+        if (change === "tracked") writeFileSync(join(repo, "file.txt"), "after\r\n");
+        if (change === "deleted") rmSync(join(repo, "file.txt"));
+        if (change === "nested") writeFileSync(join(nested, "nested.txt"), "nested after");
+        if (change === "ignored-nested") writeFileSync(join(nested, "build", "out.o"), "new");
+        child.stdout.end("review result");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }), env: { SECOND_OPINION_RECEIPT: raw }, stderr: memoryWriter().stream,
+  });
+  };
+  assert.equal(await invoke(null), 0);
+  assert.equal(receiptLines(raw).at(-1).worktreeObservation.status, "unchanged");
+  assert.equal(await invoke("tracked"), 5);
+  const beforePath = receiptLines(raw).at(-1).worktreeObservation.paths.find((row) => row.path === "file.txt").beforePath;
+  try { assert.deepEqual(readFileSync(beforePath), original); }
+  finally { rmSync(dirname(beforePath), { recursive: true, force: true }); }
+  writeFileSync(join(repo, "file.txt"), original);
+  assert.equal(await invoke("nested"), 0);
+  assert.equal(receiptLines(raw).at(-1).worktreeObservation.status, "unchanged");
+  assert.equal(await invoke("ignored-nested"), 0);
+  assert.equal(receiptLines(raw).at(-1).worktreeObservation.status, "unchanged");
+  assert.equal(await invoke("deleted"), 5);
+  const deleted = receiptLines(raw).at(-1).worktreeObservation.paths.find((row) => row.path === "file.txt");
+  assert.deepEqual(deleted.kinds, ["deleted"]);
+  try { assert.deepEqual(readFileSync(deleted.beforePath), original); }
+  finally { rmSync(dirname(deleted.beforePath), { recursive: true, force: true }); }
+});
+
+test("submodule interior changes do not count or create a before-copy", async () => {
+  const dir = makeTempDir("second-opinion-submodule-");
+  const repo = join(dir, "repo");
+  const source = join(dir, "source");
+  mkdirSync(repo);
+  mkdirSync(source);
+  const gitAt = (cwd, ...args) => {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  gitAt(source, "init", "-q");
+  writeFileSync(join(source, "file.txt"), "before");
+  gitAt(source, "add", ".");
+  gitAt(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  gitAt(repo, "init", "-q");
+  gitAt(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "modules/lib");
+  gitAt(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "base");
+  const brief = join(dir, "brief.txt"), raw = join(dir, "raw.jsonl");
+  writeFileSync(brief, "fixture");
+  const code = await run({ vendor: "codex", operation: "text", mode: "review", brief, cwd: repo,
+    out: join(dir, "out.txt"), model: "fixture", effort: "high", timeout: 5 }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        writeFileSync(join(repo, "modules", "lib", "file.txt"), "after");
+        child.stdout.end("review result");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }), env: { SECOND_OPINION_RECEIPT: raw }, stderr: memoryWriter().stream,
+  });
+  assert.equal(code, 0);
+  assert.equal(receiptLines(raw)[0].worktreeObservation.status, "unchanged");
+});
+
+test("clean LF hashes separate content changes from HEAD and staging under autocrlf", async () => {
+  const dir = makeTempDir("second-opinion-lf-head-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: repo, encoding: "buffer" });
+    assert.equal(result.status, 0, result.stderr?.toString());
+    return result.stdout;
+  };
+  git("init", "-q");
+  git("config", "core.autocrlf", "true");
+  const original = Buffer.from("one\ntwo\n");
+  writeFileSync(join(repo, "file.txt"), original);
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").toString().trim();
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "next");
+  const beforeCommit = git("rev-parse", "HEAD").toString().trim();
+  const reconstruction = git("cat-file", "--filters", "--path=file.txt", `${base}:file.txt`);
+  assert.notDeepEqual(reconstruction, original, "fixture must distinguish LF bytes from Git reconstruction");
+  const brief = join(dir, "brief.txt"), raw = join(dir, "raw.jsonl");
+  writeFileSync(brief, "fixture");
+  const invoke = (change) => run({ vendor: "codex", operation: "text", mode: "review", brief, cwd: repo,
+    out: join(dir, "out"), model: "fixture", effort: "high", timeout: 5 }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        change();
+        child.stdout.end("review result");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }), env: { SECOND_OPINION_RECEIPT: raw }, stderr: memoryWriter().stream,
+  });
+  assert.equal(await invoke(() => git("reset", "--soft", base)), 5);
+  const headOnly = receiptLines(raw).at(-1).worktreeObservation;
+  assert.deepEqual(headOnly.paths, []);
+  assert.deepEqual(headOnly.head, { before: beforeCommit, after: base });
+  assert.deepEqual(readFileSync(join(repo, "file.txt")), original);
+  for (const change of [() => writeFileSync(join(repo, "file.txt"), "after\n"), () => rmSync(join(repo, "file.txt"))]) {
+    writeFileSync(join(repo, "file.txt"), original);
+    assert.equal(await invoke(change), 5);
+    const row = receiptLines(raw).at(-1).worktreeObservation.paths.find((row) => row.path === "file.txt");
+    assert.ok(row.kinds.includes(existsSync(join(repo, "file.txt")) ? "modified" : "deleted"));
+    try { assert.deepEqual(readFileSync(row.beforePath), reconstruction); }
+    finally { rmSync(dirname(row.beforePath), { recursive: true, force: true }); }
+  }
+  writeFileSync(join(repo, "file.txt"), original);
+  assert.equal(await invoke(() => writeFileSync(join(repo, "file.txt"), reconstruction)), 5);
+  const eol = receiptLines(raw).at(-1).worktreeObservation.paths[0];
+  assert.deepEqual(eol.kinds, ["modified"], "byte changes count even if Git normalizes them away");
+  rmSync(dirname(eol.beforePath), { recursive: true, force: true });
+});
+
+test("repository-local receipt sinks are excluded before creation and after append via env or config", async () => {
+  for (const configured of [false, true]) {
+    const dir = makeTempDir("second-opinion-receipt-exclusion-");
+    const repo = join(dir, "repo");
+    mkdirSync(repo);
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: repo }).status, 0);
+    const raw = join(repo, "raw.jsonl"), portable = join(repo, "portable.jsonl");
+    const brief = join(dir, "brief.txt"), config = join(dir, "config.json");
+    writeFileSync(brief, "fixture");
+    writeFileSync(config, JSON.stringify({ receipt: raw, portableReceipt: portable }));
+    const invoke = (change) => run({ vendor: "codex", operation: "text", mode: "review", brief, cwd: repo,
+      out: join(repo, "review.out"), err: join(repo, "review.err"), model: "fixture", effort: "high", timeout: 5 }, {
+      spawn: () => fakeChild((child) => {
+        child.stdin.on("end", () => {
+          if (change) writeFileSync(join(repo, "real.txt"), "changed");
+          // Exercise a receipt write inside the observed interval, not only finish-time appends.
+          writeFileSync(portable, "", { flag: "a" });
+          child.stdout.end("review result");
+          child.stderr.end("trace");
+          queueMicrotask(() => child.emit("close", 0, null));
+        });
+        child.stdin.resume();
+      }), env: configured ? {} : { SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable },
+      receiptConfigPath: config, stderr: memoryWriter().stream,
+    });
+    for (let count = 0; count < 2; count += 1) {
+      assert.equal(await invoke(false), 0);
+      assert.deepEqual(receiptLines(raw).at(-1).worktreeObservation, { status: "unchanged" });
+      assert.deepEqual(receiptLines(portable).at(-1).worktreeObservation, { status: "unchanged" });
+    }
+    assert.equal(await invoke(true), 5);
+    assert.deepEqual(receiptLines(raw).at(-1).worktreeObservation.paths.map((row) => row.path), ["real.txt"]);
+    assert.deepEqual(receiptLines(portable).at(-1).worktreeObservation, { status: "changed", pathCount: 1 });
+  }
+});
+
+test("receipt exclusion follows junction and hardlink identities without hiding distinct files", async () => {
+  const dir = makeTempDir("second-opinion-sink-identity-");
+  const repo = join(dir, "repo"), alias = join(dir, "alias");
+  mkdirSync(repo);
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: repo }).status, 0);
+  symlinkSync(repo, alias, process.platform === "win32" ? "junction" : "dir");
+  const portable = join(alias, "portable.jsonl"), raw = join(dir, "raw.jsonl"), brief = join(dir, "brief.txt");
+  writeFileSync(brief, "fixture");
+  const invoke = (change) => run({ vendor: "codex", operation: "text", mode: "review", brief, cwd: repo,
+    out: join(dir, "out"), model: "fixture", effort: "high", timeout: 5 }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        writeFileSync(portable, "{}\n", { flag: "a" });
+        if (change) writeFileSync(join(repo, "different.txt"), "real change");
+        child.stdout.end("review result");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }), env: { SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable }, stderr: memoryWriter().stream,
+  });
+  assert.equal(await invoke(false), 0, "not-yet-created sink through directory alias");
+  const direct = join(repo, "portable.jsonl");
+  assert.equal(statSync(portable).ino, statSync(direct).ino);
+  assert.equal(statSync(portable).dev, statSync(direct).dev);
+  linkSync(direct, join(repo, "linked.jsonl"));
+  assert.equal(await invoke(false), 0, "existing hardlink spelling is the same sink resource");
+  assert.equal(await invoke(true), 5, "distinct file identity must still count");
+  assert.deepEqual(receiptLines(raw).at(-1).worktreeObservation.paths.map((row) => row.path), ["different.txt"]);
+  assert.deepEqual(receiptLines(portable).at(-1).worktreeObservation, { status: "changed", pathCount: 1 });
+});
+
+test("every unmerged index stage and stage removal counts without inventing content changes", async () => {
+  const dir = makeTempDir("second-opinion-index-stages-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (args, input) => {
+    const result = spawnSync("git", args, { cwd: repo, input, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git(["init", "-q"]);
+  git(["config", "core.autocrlf", "false"]);
+  writeFileSync(join(repo, "file.txt"), "worktree\n");
+  git(["add", "."]);
+  git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"]);
+  const blobs = ["base\n", "ours\n", "theirs\n", "replacement\n"].map((text) => git(["hash-object", "-w", "--stdin"], text));
+  const reset = () => git(["update-index", "--index-info"], `0 ${"0".repeat(40)}\tfile.txt\n` + blobs.slice(0, 3).map((blob, i) => `100644 ${blob} ${i + 1}\tfile.txt\n`).join(""));
+  const brief = join(dir, "brief.txt"), raw = join(dir, "raw.jsonl");
+  writeFileSync(brief, "fixture");
+  for (const stage of [1, 2, 3, "remove"]) {
+    reset();
+    const code = await run({ vendor: "codex", operation: "text", mode: "review", brief, cwd: repo,
+      out: join(dir, "out"), model: "fixture", effort: "high", timeout: 5 }, {
+      spawn: () => fakeChild((child) => {
+        child.stdin.on("end", () => {
+          if (stage === "remove") git(["update-index", "--index-info"], `0 ${"0".repeat(40)}\tfile.txt\n100644 ${blobs[0]} 1\tfile.txt\n100644 ${blobs[2]} 3\tfile.txt\n`);
+          else git(["update-index", "--index-info"], `100644 ${blobs[3]} ${stage}\tfile.txt\n`);
+          child.stdout.end("review result");
+          queueMicrotask(() => child.emit("close", 0, null));
+        });
+        child.stdin.resume();
+      }), env: { SECOND_OPINION_RECEIPT: raw }, stderr: memoryWriter().stream,
+    });
+    assert.equal(code, 5, String(stage));
+    assert.deepEqual(receiptLines(raw).at(-1).worktreeObservation.paths, [{ path: "file.txt", kinds: ["staged"] }]);
+    assert.equal(readFileSync(join(repo, "file.txt"), "utf8"), "worktree\n");
+  }
+});
+
+test("a HEAD switch preserves Git reconstruction from the initial committed blob", async () => {
+  const dir = makeTempDir("second-opinion-head-crlf-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git("init", "-q");
+  git("config", "core.autocrlf", "true");
+  const original = Buffer.from("initial\r\n");
+  writeFileSync(join(repo, "file.txt"), original);
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  const baseBranch = git("branch", "--show-current");
+  git("switch", "-qc", "other");
+  writeFileSync(join(repo, "file.txt"), "other\r\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "other");
+  git("switch", "-q", baseBranch);
+  const brief = join(dir, "brief.txt"), raw = join(dir, "raw.jsonl");
+  writeFileSync(brief, "fixture");
+  const code = await run({ vendor: "codex", operation: "text", mode: "review", brief, cwd: repo,
+    out: join(dir, "out.txt"), model: "fixture", effort: "high", timeout: 5 }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        git("switch", "-q", "other");
+        child.stdout.end("review result");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }), env: { SECOND_OPINION_RECEIPT: raw }, stderr: memoryWriter().stream,
+  });
+  assert.equal(code, 5);
+  const observation = receiptLines(raw)[0].worktreeObservation;
+  assert.equal(observation.status, "changed");
+  assert.ok(observation.head);
+  assert.ok(observation.branch);
+  const beforePath = observation.paths.find((row) => row.path === "file.txt").beforePath;
+  try { assert.deepEqual(readFileSync(beforePath), original); }
+  finally { rmSync(dirname(beforePath), { recursive: true, force: true }); }
+});
+
+test("output-open failure does not invent an observation in default or non-Git calls", async () => {
+  const dir = makeTempDir("second-opinion-output-open-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: repo }).status, 0);
+  const briefPath = join(dir, "brief.txt");
+  writeFileSync(briefPath, "fixture");
+  for (const [mode, cwd] of [[undefined, repo], ["review", dir]]) {
+    const raw = join(dir, `raw-${mode ?? "default"}.jsonl`);
+    const code = await run({ vendor: "codex", operation: "text", mode, brief: briefPath, cwd,
+      out: dir, model: "fixture", effort: "high", timeout: 5 }, {
+      spawn: () => { throw new Error("must not spawn"); },
+      env: { SECOND_OPINION_RECEIPT: raw }, stderr: memoryWriter().stream,
+    });
+    assert.equal(code, 3);
+    const row = receiptLines(raw)[0];
+    if (mode === undefined) assert.equal(Object.hasOwn(row, "worktreeObservation"), false);
+    else assert.deepEqual(row.worktreeObservation, { status: "unavailable" });
+  }
+});
+
+test("branch-only change names the branch in stderr", async () => {
+  const dir = makeTempDir("second-opinion-branch-warning-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => { const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); };
+  git("init", "-q");
+  writeFileSync(join(repo, "file.txt"), "same");
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  const briefPath = join(dir, "brief.txt");
+  writeFileSync(briefPath, "fixture");
+  const stderr = memoryWriter();
+  const code = await run({ vendor: "codex", operation: "text", mode: "review", brief: briefPath, cwd: repo,
+    out: join(dir, "out"), model: "fixture", effort: "high", timeout: 5 }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        git("switch", "-q", "-c", "review-branch");
+        child.stdout.end("review result");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }), env: {}, stderr: stderr.stream,
+  });
+  assert.equal(code, 5);
+  assert.match(stderr.value(), /0 path\(s\), branch changed/);
+});
+
+test("preservation-log failure keeps changed paths and exit 5", async () => {
+  const dir = makeTempDir("second-opinion-log-failure-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => { const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); };
+  git("init", "-q");
+  writeFileSync(join(repo, "file.txt"), "before");
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  const log = join(isolatedHome, ".second-opinion", "worktree-preservations.jsonl");
+  rmSync(log, { force: true });
+  mkdirSync(log);
+  const briefPath = join(dir, "brief.txt");
+  const raw = join(dir, "raw.jsonl");
+  writeFileSync(briefPath, "fixture");
+  const stderr = memoryWriter();
+  try {
+    const code = await run({ vendor: "codex", operation: "text", mode: "review", brief: briefPath, cwd: repo,
+      out: join(dir, "out"), model: "fixture", effort: "high", timeout: 5 }, {
+      spawn: () => fakeChild((child) => {
+        child.stdin.on("end", () => {
+          writeFileSync(join(repo, "file.txt"), "after");
+          child.stdout.end("review result");
+          queueMicrotask(() => child.emit("close", 0, null));
+        });
+        child.stdin.resume();
+      }), env: { SECOND_OPINION_RECEIPT: raw }, stderr: stderr.stream,
+    });
+    assert.equal(code, 5);
+    const observation = receiptLines(raw)[0].worktreeObservation;
+    assert.equal(observation.status, "changed");
+    assert.deepEqual(observation.paths[0].kinds, ["modified"]);
+    assert.ok(observation.paths[0].beforePath);
+    assert.ok(observation.preservationLogError);
+    assert.match(stderr.value(), /preservation log failed/);
+    rmSync(dirname(observation.paths[0].beforePath), { recursive: true, force: true });
+  } finally { rmSync(log, { recursive: true, force: true }); }
+});
+
+test("failed worktree observation retains snapshots and logs their location", async () => {
+  const dir = makeTempDir("second-opinion-worktree-failure-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: repo, encoding: "utf8", shell: false });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git("init", "-q");
+  writeFileSync(join(repo, "file.txt"), "committed", "utf8");
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  writeFileSync(join(repo, "file.txt"), "dirty before", "utf8");
+  const briefPath = join(dir, "brief.txt");
+  const raw = join(dir, "raw.jsonl");
+  const log = join(isolatedHome, ".second-opinion", "worktree-preservations.jsonl");
+  rmSync(log, { force: true });
+  writeFileSync(briefPath, "fixture", "utf8");
+  const code = await run({ vendor: "codex", operation: "text", mode: "review", brief: briefPath, cwd: repo, model: "fixture", effort: "high", timeout: 5 }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        rmSync(join(repo, ".git"), { recursive: true, force: true });
+        child.stdout.end("review result");
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+    env: { SECOND_OPINION_RECEIPT: raw }, stderr: new PassThrough(),
+  });
+  assert.equal(code, 6);
+  const observation = receiptLines(raw)[0].worktreeObservation;
+  assert.equal(observation.status, "failed");
+  assert.ok(observation.preservationRoot);
+  try {
+    assert.equal(readFileSync(join(observation.preservationRoot, readdirSync(observation.preservationRoot)[0]), "utf8"), "dirty before");
+    const [entry] = receiptLines(log);
+    assert.equal(entry.status, "failed");
+    assert.deepEqual(entry.snapshots, [observation.preservationRoot]);
+  } finally {
+    rmSync(observation.preservationRoot, { recursive: true, force: true });
+    rmSync(log, { force: true });
+  }
+});
 
 test("direct Claude run requires model, effort, and evidence paths before spawn", async () => {
   const complete = {
@@ -3529,6 +4128,32 @@ test("vendor stderr file excludes the parent receipt", async () => {
   const [row] = receiptLines(receipt);
   assert.equal(row.outPath, outFile);
   assert.equal(row.errPath, errFile);
+});
+
+test("run returns only after both output files are readable under pending filesystem writes", async () => {
+  const dir = makeTempDir("second-opinion-output-flush-");
+  const out = join(dir, "out"), err = join(dir, "err");
+  // Keep the filesystem worker queue busy; a child close is not a destination finish.
+  const busy = Array.from({ length: 4 }, () => new Promise((done, reject) => {
+    pbkdf2("fixture", "fixture", 4000000, 32, "sha256", (error) => error ? reject(error) : done());
+  }));
+  try {
+    const code = await run({ vendor: "codex", operation: "text", mode: "review", model: "fixture",
+      brief, cwd: dir, out, err, timeout: 20 }, {
+      env: {}, stderr: memoryWriter().stream,
+      spawn: () => fakeChild((child) => {
+        child.stdin.on("end", () => {
+          child.stdout.end("COMPLETE_REVIEW_RESULT");
+          child.stderr.end("COMPLETE_TRACE");
+          queueMicrotask(() => child.emit("close", 0, null));
+        });
+        child.stdin.resume();
+      }),
+    });
+    assert.equal(code, 0);
+    assert.equal(readFileSync(out, "utf8"), "COMPLETE_REVIEW_RESULT");
+    assert.equal(readFileSync(err, "utf8"), "COMPLETE_TRACE");
+  } finally { await Promise.all(busy); }
 });
 
 test("--expect-output matches across chunks and fails closed without changing raw output", async () => {
@@ -4872,7 +5497,7 @@ test("retired per-call protocol is absent from product code and tests", () => {
   assert.equal(existsSync(new URL("./portable-receipt.mjs", import.meta.url)), true);
   const dispatchSource = readFileSync(new URL("./dispatch.mjs", import.meta.url), "utf8");
   const retiredTokens = [
-    ["w", "x"].join(""), ["exit", "\\s*", String(5)].join(""),
+    ["w", "x"].join(""),
     ["source", "Receipt", "Schema", "Version"].join(""), ["canonical", "Candidate"].join(""),
   ];
   for (const token of retiredTokens) assert.doesNotMatch(dispatchSource, new RegExp(token, "i"));
@@ -4919,10 +5544,11 @@ test("the isolation plan is the flags this dispatcher hands each vendor", () => 
   assert.deepEqual(hostIsolationRecord({ vendor: "codex", operation: "text", mode: "default" }), { argv: [], env: [] });
   // claude with skills closed carries the one wholesale switch, and states the
   // document variable rather than trusting that switch to set it.
-  assert.deepEqual(hostIsolationRecord({ ...claude, mode: "review" }), {
-    argv: ["--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
-    env: ["CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"],
-  });
+  const claudeReviewIsolation = hostIsolationRecord({ ...claude, mode: "review" });
+  assert.deepEqual(withoutReviewDeny(claudeReviewIsolation.argv), [
+    "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions",
+  ]);
+  assert.deepEqual(claudeReviewIsolation.env, ["CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"]);
   // Opening skills drops that switch, so everything it was doing is restated one
   // flag at a time — and in every mode, not only explicit plan/review.
   assert.deepEqual(hostIsolationRecord({ ...claude, mode: "default", hostSkills: "enabled" }), {
@@ -5085,7 +5711,7 @@ test("claude plan/review shell has noninteractive permission and --no-host-shell
     for (const hostSkills of [undefined, "enabled"]) {
       const open = buildVendorArgv({ ...base, mode, hostSkills });
       const label = `${mode}${hostSkills ? " with skills" : ""}`;
-      assert.deepEqual(open.slice(-2), ["--permission-mode", "bypassPermissions"], `${label}: shell commands need no approval`);
+      assert.deepEqual(open.slice(-4, -2), ["--permission-mode", "bypassPermissions"], `${label}: allowed shell commands need no approval`);
       assert.equal(open.some((value) => value.startsWith("--allowed-tools")), false, `${label}: no command-shape rule`);
       assert.equal(open.some((value) => /Write|Edit|Agent/.test(value)), false, `${label}: write tools are not offered`);
     }
@@ -5095,9 +5721,7 @@ test("claude plan/review shell has noninteractive permission and --no-host-shell
   // naming only Bash left a Windows child with no shell at all.
   assert.ok(open.includes("--tools=Read,Glob,Grep,Bash,PowerShell"));
   assert.ok(open.includes("--permission-mode"), "without a permission mode the headless child drops the shell");
-  // A confining list is deliberately absent: it never confined the tool, and
-  // carrying one made it read as a guarantee that had to grow every pass.
-  assert.equal(open.includes("--disallowed-tools"), false);
+  assert.ok(open.includes("--disallowed-tools"), "direct destructive command shapes are denied");
 
   const closed = buildVendorArgv({ ...base, hostShell: "closed" });
   assert.ok(closed.includes("--tools=Read,Glob,Grep"), "closing the shell restores the default built-in set");
@@ -5117,7 +5741,7 @@ test("claude plan/review shell has noninteractive permission and --no-host-shell
   // child got rather than being told whether a shell "was open".
   assert.ok(hostIsolationRecord(base).argv.includes("--tools=Read,Glob,Grep,Bash,PowerShell"));
   assert.ok(hostIsolationRecord({ ...base, hostShell: "closed" }).argv.includes("--tools=Read,Glob,Grep"));
-  assert.deepEqual(hostIsolationRecord(base).argv.slice(-2), ["--permission-mode", "bypassPermissions"]);
+  assert.deepEqual(hostIsolationRecord(base).argv.slice(-4, -2), ["--permission-mode", "bypassPermissions"]);
   // codex has no tool allowlist to narrow, so nothing about its tools is handed
   // over and nothing about them is recorded.
   assert.equal(hostIsolationRecord({ vendor: "codex", mode: "review" }).argv.some((t) => t.startsWith("--tools")), false);
@@ -5128,7 +5752,7 @@ test("claude plan/review with host skills and MCP exposes the approval-free comb
     const base = { vendor: "claude", operation: "text", mode, model: "opus", effort: "high", hostSkills: "enabled" };
     const allowed = { ...base, hostMcp: "allowed" };
     const open = hostIsolationRecord(allowed);
-    assert.deepEqual(open.argv, [
+    assert.deepEqual(withoutReviewDeny(open.argv), [
       "--settings", '{"disableAllHooks":true}',
       "--tools=Read,Glob,Grep,Bash,PowerShell,Skill",
       "--permission-mode", "bypassPermissions",
@@ -5144,10 +5768,10 @@ test("claude plan/review with host skills and MCP exposes the approval-free comb
   }
 });
 
-test("claude help and public docs describe unrestricted review shell commands and tool boundary", () => {
+test("claude help and public docs describe approval-free review shell with direct denial", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const argv = buildVendorArgv({ vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high" });
-  assert.deepEqual(argv.slice(-2), ["--permission-mode", "bypassPermissions"]);
+  assert.deepEqual(argv.slice(-4, -2), ["--permission-mode", "bypassPermissions"]);
   const skill = read("../skills/second-opinion/SKILL.md");
   const skillClaudeStart = skill.indexOf("### Claude 채널");
   assert.notEqual(skillClaudeStart, -1, "SKILL has a Claude section");
@@ -5163,11 +5787,88 @@ test("claude help and public docs describe unrestricted review shell commands an
     ["README.ko", read("../../../README.ko.md"), [/`--permission-mode bypassPermissions`/, /`node --test`/, /`--no-host-shell`은 Bash\/PowerShell과 permission mode를/, /`--host-skills`도 켰다면 `Skill`은 남는다/, /`--host-mcp`는 `--host-skills`와 함께/, /MCP 도구도 승인 없이 실행된다/]],
     ["CHANGELOG 0.9.25", release, [/`--permission-mode bypassPermissions`/, /`node --test`/, /`--no-host-shell`/, /MCP 도구도 승인 없이 실행된다/]],
   ];
-  const stale = /dontAsk|Bash\(node \*\)|PowerShell\(node \*\)|거부되는 명령 모양|Tell a claude reviewer this in the brief/;
+  const stale = /dontAsk|Bash\(node \*\)|PowerShell\(node \*\)|Tell a claude reviewer this in the brief/;
   for (const [name, text, patterns] of surfaces) {
     for (const pattern of patterns) assert.match(text, pattern, `${name} lacks ${pattern}`);
-    assert.doesNotMatch(text, stale, `${name} still describes command-shape denial`);
+    assert.doesNotMatch(text, stale, `${name} still describes the retired approval posture`);
   }
+});
+
+test("public reviewer safety contract names denial, observation, preservation and exit behavior", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const surfaces = [
+    usageText(), read("../skills/second-opinion/SKILL.md"),
+    read("../skills/second-opinion/references/adapter-claude.md"),
+    read("../../../README.md"), read("../../../README.ko.md"),
+    read("../../../CHANGELOG.md").split("## 0.9.25")[0],
+  ];
+  for (const [index, source] of surfaces.entries()) {
+    for (const term of ["permission_denials", "Remove-Item", "stash", "git -C", "node --test", "Move-Item", ".NET", "HEAD", "unchanged", "changed", "unavailable", "failed", "portable", "worktree-preservations.jsonl", "--out", "--dry-run"]) {
+      assert.ok(source.includes(term), `surface ${index}: ${term}`);
+    }
+    assert.match(source, /(?:exit|종료)[^\n]{0,140}5[^\n]{0,140}6/i, `surface ${index}: dedicated exits`);
+    const normalized = source.replace(/\s+/g, " ");
+    if (index === 0 || index === 3) {
+      const start = normalized.search(/Ignored files.{0,130}outside the cwd Git repository/i);
+      assert.notEqual(start, -1, `surface ${index}: ignored/outside scope`);
+      const boundary = normalized.slice(start, start + 320);
+      assert.match(boundary, /not (?:observed or )?preserved/i, `surface ${index}: not preserved`);
+      assert.match(boundary, /before contents cannot be recovered/i, `surface ${index}: cannot recover`);
+    } else {
+      const start = normalized.search(/무시 파일.{0,100}cwd Git 저장소 밖 파일/);
+      assert.notEqual(start, -1, `surface ${index}: ignored/outside scope`);
+      const boundary = normalized.slice(start, start + 220);
+      assert.match(boundary, /관측·보존하지/, `surface ${index}: not preserved`);
+      assert.match(boundary, /호출 전 내용을 되찾을 수 없다/, `surface ${index}: cannot recover`);
+    }
+    assert.match(normalized, /(?:Untracked nested Git repositories|Nested untracked Git repositories|추적하지 않는 중첩 Git 저장소)/i, `surface ${index}: nested boundary`);
+    assert.match(normalized, /(?:submodule interiors|하위 모듈의 안쪽)/, `surface ${index}: submodule boundary`);
+    assert.match(normalized, /(?:Clean committed files are not copied|커밋된 상태 그대로인 파일은 호출 전에 복사하지 않고)/, `surface ${index}: no pre-call copy`);
+    assert.match(normalized, /(?:line-ending.*filter conversion|줄바꿈·필터 변환)/i, `surface ${index}: reconstructed byte difference`);
+    assert.match(normalized, /(?:receipt files|영수증 파일)/, `surface ${index}: receipt exclusion`);
+  }
+  const helpSafety = usageText().slice(usageText().indexOf("Every vendor's live --mode plan|review"), usageText().indexOf("--expect-output <ASCII token"));
+  assert.match(helpSafety, /own --out\/--err and receipt files/);
+  assert.match(helpSafety, /commit at call start/);
+  assert.doesNotMatch(helpSafety, /their before bytes are rebuilt/);
+  const readme = read("../../../README.md");
+  const koreanReadme = read("../../../README.ko.md");
+  const skill = read("../skills/second-opinion/SKILL.md");
+  assert.match(readme, /File receipt sinks are off by default; without a sink, no receipt row is written\.[\s\S]{0,180}temporary before-content copies/);
+  assert.match(koreanReadme, /파일 영수증 sink는 기본으로 꺼져 있으며[^\n]*영수증 행을 쓰지 않는다\.[\s\S]{0,180}임시 사본/);
+  for (const source of [readme, koreanReadme, skill]) assert.match(source, /실행용 snapshot|execution snapshot/);
+});
+
+test("public model invocation examples use family names and retain the Devin exception", () => {
+  const references = new URL("../skills/second-opinion/references/", import.meta.url);
+  const sourceComments = ["./dispatch.mjs", "./vendor-policy.mjs", "./portable-receipt.mjs"].map((path) => {
+    const text = readFileSync(new URL(path, import.meta.url), "utf8");
+    return [...text.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g)].map((match) => match[0]).join("\n").replace(/\/\/\s*/g, "");
+  });
+  const surfaces = [usageText(), ...sourceComments,
+    ...["../skills/second-opinion/SKILL.md", "../../../README.md", "../../../README.ko.md"].map((p) => readFileSync(new URL(p, import.meta.url), "utf8")),
+    ...readdirSync(references).filter((name) => name.endsWith(".md")).map((name) => readFileSync(new URL(name, references), "utf8")),
+    readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8").split("## 0.9.25")[0]];
+  const pinnedExample = /--model\s+["']?(?:gpt[- ]\d|\d+(?:\.\d+)?\s+(?:sol|luna|terra|astra)|claude[- ](?:opus|sonnet|fable|haiku)[- ]\d|(?:opus|sonnet|fable|haiku)\s+\d|gemini[- ]\d|grok[- ]\d)/i;
+  for (const source of surfaces) {
+    assert.doesNotMatch(source, pinnedExample);
+    for (const value of source.matchAll(/--model\s+["']?(sol|luna|terra|astra|opus|sonnet|fable|haiku|gemini|grok|swe-2-max)(?:@[a-z-]+)?/g)) assert.ok(value[1]);
+    assert.doesNotMatch(source, /`(?:sol|luna|terra|astra|opus|sonnet|fable|haiku|gemini|grok)`\s*(?:→|->)\s*`(?:gpt|claude|gemini|grok)[-\w.]*\d/);
+  }
+  for (const mutation of ["--model gpt-6-sol", '--model "Gemini 3.5 Flash (High)"', "--model grok-4.7", "--model 5.6 sol@high"]) assert.match(mutation, pinnedExample);
+  assert.match("// --vendor agy --model \"opus 4.6\"", pinnedExample, "non-header comment regression is detectable");
+  assert.match(readFileSync(new URL("../skills/second-opinion/references/adapter-devin.md", import.meta.url), "utf8"), /--model swe-2-max/);
+  assert.match(readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8"), /--model swe-2-max/);
+});
+
+test("Codex public permission guidance covers inheritance, overrides, consent and write verification", () => {
+  for (const path of ["../skills/second-opinion/references/adapter-codex.md", "../../../README.md", "../../../README.ko.md"]) {
+    const text = readFileSync(new URL(path, import.meta.url), "utf8");
+    for (const term of ["~/.codex/config.toml", "sandbox_mode", "approval_policy", "danger-full-access", "stderr"]) assert.ok(text.includes(term), `${path}: ${term}`);
+    for (const pattern of [/inherit|상속/, /CLI.*(?:profiles|프로필).*?(?:app session|앱 세션)/, /execution header|실행 헤더/, /administrator|관리자/, /user consent|사용자 동의/, /implicitly|묵시적으로/, /remove only the two|두 줄만 지운다/, /write a file|파일을 써서/]) assert.match(text, pattern, `${path}: ${pattern}`);
+  }
+  const argv = buildVendorArgv({ vendor: "codex", operation: "text", mode: "review", model: "sol", effort: "high" });
+  assert.equal(argv.some((part) => /sandbox_mode|approval_policy|danger-full-access/.test(part)), false);
 });
 
 test("published changelog sections remain present beside Unreleased", () => {

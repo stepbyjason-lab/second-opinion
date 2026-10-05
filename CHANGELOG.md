@@ -4,6 +4,17 @@
 > add `Planned release version: <plugin.json version>` under `## Unreleased`.
 > Replace it with the matching release heading when releasing.
 
+## 0.9.26 — 2026-10-05
+
+- 디스패처는 호출 결과와 영수증을 반환하기 전에 `--out`·`--err` 파일 쓰기 완료를 확인한다. 대기 중인 파일 I/O 때문에 종료 직후 출력이 비어 보이는 경우를 막고, 타임아웃의 종료 코드는 유지한다.
+
+- Claude plan/review 셸은 직접 `git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase`, `branch -d/-D`, 변경 `stash`(인자 없음·push/pop/apply/drop/clear), PowerShell `Remove-Item`과 `rm/del/ri/erase/rd/rmdir`, Bash `rm/rmdir`를 실행 전에 거부한다. `&`·`;`·파이프 조각도 대상이며 줄 전체를 막고 `permission_denials`에 남긴다. 이후 명령은 계속된다. git 읽기(`diff/log/status/show/rev-parse/blame/ls-files`, 브랜치 목록, stash list/show, `git -C` 읽기), PowerShell 읽기·파이프, `node --test`·`node`·`node -e`, `Set-Content`·`Out-File`·리다이렉트·`New-Item`·`Copy-Item`·`Move-Item` 쓰기는 승인 없이 된다. 중첩 `cmd`/PowerShell/Node, .NET 삭제, 변경 하위 명령 앞의 `git -C`/`git -c`는 직접 규칙을 우회하며 나머지는 brief 금지 지시와 사후 관측이 맡는다. `--no-host-shell`은 셸과 permission mode를 제거한다.
+- 모든 벤더의 live plan/review는 cwd Git 트리 전후를 비교한다. 생김·바뀜·지워짐·스테이징과 HEAD·브랜치 변경을 세고 기존 미커밋 파일은 다시 바뀔 때만 센다. 호출 자신의 `--out`·`--err`와 영수증 파일, 무시 파일과 끝나기 전 원복된 변경은 제외된다. 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽은 관측·복사하지 않는다. 커밋된 상태 그대로인 파일은 호출 전에 복사하지 않고 변경·삭제 때 호출 시작 시 커밋에서 Git이 되살린 내용을 보존한다. 줄바꿈·필터 변환 때문에 이 보존본은 호출 전 작업 트리 바이트와 다를 수 있다. 기존 미커밋 파일과 추적되지 않는 파일의 보존본은 호출 전 바이트 그대로다. `unchanged`·`changed`·`unavailable`(Git 아님)·`failed`(이유) 결과는 호출 중 변경을 뜻할 뿐 작성자를 가리지 않는다. raw 영수증에는 경로·종류·HEAD/브랜치 전후·실패 이유와 바뀌거나 지워진 파일의 호출 전 내용 보존본 위치(미커밋 내용 포함)가 남는다. 관측 실패에서도 이미 떠 둔 보존본은 남긴다. 보존본이 남은 호출은 `~/.second-opinion/worktree-preservations.jsonl`에 그 위치와 시각을 쌓으며, 로그 쓰기 실패는 관측 경로를 지우지 않고 따로 알린다. 완료된 관측에서는 관측된 변경의 보존본만 남고 자동 복원하지 않는다. portable 영수증에는 결과와 변경 경로 수만 남으며 경로·보존본·실패 이유는 없다. `changed`는 stderr에 결과·개수와 HEAD·브랜치 변화를, `failed`는 결과·이유를 한 줄로 낸다. 자식 성공의 변경 관측은 exit 5, 실패 관측은 exit 6으로 기존 0·2·3·4·124와 다르다. 자식 실패·타임아웃은 원래 exit을 유지하고 관측은 영수증·stderr에 남긴다. `--out`은 그대로다. mode 생략·`--dry-run`에는 관측 결과가 없다.
+- Claude plan/review의 긴 거부 규칙 목록은 portable 영수증에서 검증된 bundled label로 기록해 영수증 행을 유지한다. raw 영수증과 실제 자식 argv에는 전체 규칙이 남는다.
+- 무시 파일, 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽, cwd Git 저장소 밖 파일은 관측·보존하지 않아 이 기능으로 호출 전 내용을 되찾을 수 없다.
+
+- 공개 실행 예시는 버전 없는 모델 가족 이름을 쓰고 실제 버전은 영수증 `model`에서 확인한다. Codex 권한 상속·실행 헤더 확인·쓰기 확인·사용자 동의와 설정 되돌리기를 안내한다.
+
 ## 0.9.25 — 2026-09-27
 
 - Claude plan/review는 `--permission-mode bypassPermissions`로 셸을 열어 리뷰어가 `git -C`,

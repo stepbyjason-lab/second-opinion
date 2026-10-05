@@ -40,7 +40,8 @@ Devin에는 effort 인자가 없다. **effort는 슬러그 끝으로 고른다**
 - `--mode plan|review`는 write/edit/notebook_edit/write_to_process를 막는 PreToolUse
   hook이 든 read-only config와 `dangerous`를 함께 쓴다. `exec`는 열어 두어 리뷰어가
   `git diff`·`git log`·시험을 직접 돌린다. 셸이 도는 이상 셸로 파일을 쓸 수 있으므로
-  쓰기를 붙잡는 것은 brief의 금지 지시뿐이다(claude 리뷰와 같은 자세). hook의 block 이유가
+  brief에서 쓰기를 금지하고 호출 후 작업 트리 관측 결과를 확인한다. 관측은 변경 주체를 가리지 않는다.
+  hook의 block 이유가
   자식에게 돌아가므로 세션은 계속된다. 두 mode의
   권한 자세는 같고 receipt identity만 plan/review로 보존한다.
 - image-analyze/image-generate와 `--effort`는 spawn 전에 거부한다.

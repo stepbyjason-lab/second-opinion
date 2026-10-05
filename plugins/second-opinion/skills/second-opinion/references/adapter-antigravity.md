@@ -34,23 +34,10 @@ dispatcher는 provider exit 0을 성공으로 승격하지 않고 exit 4로 닫�
 - ⚠️ argv로 줄 때(`-p "$(cat brief.txt)"`)만 적용되는 함정 둘: **`</dev/null` 필수**
   (stdin 안 닫으면 무한 hang) + **30,000자 한계** (Windows CreateProcess) — 특별한
   이유가 없으면 stdin 경로를 기본으로 쓸 것
-- ⚠️ **effort 축 분리 (agy 1.1.26 이상)** — `--effort low|medium|high`가 정식형이다. 조합별 결과:
-  `--model gemini-3.8-flash --effort medium` → **exit 0**(정식형) · `--model gemini-3.8-flash-low` → **exit 0**(옛 접미사, 아직 유효) ·
-  `--model gemini-3.8-flash`(effort 없음) → **exit 1** `requires --effort (available: low, medium, high)` ·
-  `--model gemini-3.8-flash-low --effort high` → **exit 1** `conflicts with --effort=high`.
-  **섞으면 한쪽이 이기는 게 아니라 거부된다.** dispatcher는 버전을 적은 slug의 effort 꼬리를 다시 쓰지 않고 caller가 준 것을 그대로 넘긴다 — 재작성하면 벤더가 실제로 무엇을 받았는지가 영수증에서 사라진다.
-  버전 없는 `--model gemini`만 예외다. agy는 `gemini`를 모르는 모델로 거절하므로(`model gemini is not recognized as a known model`), dispatcher가 `agy models` 목록에서 가장 높은 버전의 꼬리 없는 slug(`gemini-3.8-flash`)로 바꿔 넘기고 호출자의 `--effort`를 그대로 붙인다. effort를 안 주면 채우지 않는다 — agy가 `requires --effort`로 거절한다. flash와 pro처럼 라인이 둘이면 버전이 높은 쪽이 나간다.
-- ⚠️ **기본 모델은 계정 쪽에 있고 예고 없이 바뀐다.** **재현이 필요한 호출은 `--model`을 반드시 박는다.**
-- ⚠️ `--model` 형식 (agy 1.1.5 이상): **디스플레이 라벨**(`"Gemini 3.5 Flash (High)"`)과 **`agy models`가 출력하는 정규 slug**(`gemini-3.5-flash-medium`) **둘 다 그대로 받는다** — 어느 쪽을 복사해도 된다. `agy models`는 라벨이 아니라 slug를 출력한다(모델 피커 화면은 라벨을 보여줌 — 두 출처 형식이 다르다). 모르는·형식이 깨진 이름(예: `gemini-3-1-pro-high`처럼 버전에 하이픈, 또는 effort 빠진 `gemini-3.5-flash`)은 **exit 1로 거부**되고 available 목록을 stderr로 준다 — **조용히 강등하지 않는다.** 호출 후 exit code는 확인할 것.
-- 모델 메뉴 (`agy models` 출력 — 벤더가 바꿀 수 있으니 실행해 재확인).
-  slug / (라벨): `gemini-3.6-flash-{high,medium,low}` (Gemini 3.6 Flash) ·
-  `gemini-3.5-flash-{high,medium,low}` (Gemini 3.5 Flash) ·
-  `gemini-3.1-pro-{high,low}` (Gemini 3.1 Pro) · `claude-sonnet-4-6` ·
-  `claude-opus-4-6-thinking` · `gpt-oss-120b-medium`
-- 자동 라우팅에서 bare `opus 4.6`과 `sonnet 4.6`은 이 정확한 AGY 항목으로 정규화된다.
-  Claude Code의 같은 version family보다 exact catalog match가 우선하기 때문이다. Claude
-  Code를 지명하려면 `--vendor`를 생략한 `Claude Code opus 4.6`, 또는 명시적
-  `--vendor claude --model claude-opus-4-6`을 쓴다.
+- **effort 축 분리 (agy 1.1.26 이상)** — 예시는 `--model gemini --effort high`를 쓴다. 디스패처가 카탈로그의 최신 버전 slug로 해석하며 effort 꼬리는 붙이지 않는다. 별도 effort는 그대로 전달하고, 생략하면 대신 채우지 않는다.
+- 버전을 지정한 slug와 옛 effort 접미사도 그대로 전달한다. 옛 접미사와 별도 effort를 섞으면 벤더가 exit 1로 거부하고, effort 없는 꼬리 없는 slug도 거부한다. 모르는·깨진 이름은 available 목록과 exit code로 확인한다.
+- `agy models`는 정규 slug를, 피커는 디스플레이 라벨을 보여주며 둘 다 입력으로 받는다. 재현 시 가족 이름과 effort를 명시하고 영수증 `model`에서 실제 버전을 확인한다. 기본 모델은 계정 쪽에서 바뀔 수 있다.
+- 정확한 카탈로그 항목이 family/version 추론보다 우선한다. Claude Code를 지명하려면 `--vendor claude --model opus`로 벤더를 고정한다.
 - ⚠️ `antigravity chat`은 이 스킬의 headless 채널이 아니다 — IDE 채팅 디스패치이며
   `--model` 표면이 `agy`와 다르다. headless second-opinion에는 반드시 `agy`를 쓸 것
 - ⚠️ quota: 사용량이 여러 모델에서 **동일 %로 동반 상승**하는 것이 관측됨 —
@@ -71,31 +58,30 @@ dispatcher는 provider exit 0을 성공으로 승격하지 않고 exit 4로 닫�
 > SKILL.md fast-path의 Bash 예시는 Bash 문법이다. Codex Desktop의 `exec_command`에서는 `timeout`과
 > `< brief.txt` 리다이렉트를 그대로 쓸 수 없다.
 >
-> `agy`가 PATH에 없을 수 있다 — Codex 세션에서 `Get-Command agy`가 실패하면
-> 다음 fallback 경로를 사용:
+> `agy`가 PATH에 없을 수 있다 — Codex 세션에서 `Get-Command agy`가 실패해도
+> 디스패처는 다음 fallback 경로를 스스로 찾는다:
 > `$env:LOCALAPPDATA\agy\bin\agy.exe`
 > (예: `C:\Users\<user>\AppData\Local\agy\bin\agy.exe`)
 >
 > PowerShell 등가 패턴:
 >
 > ```powershell
-> $agy = if (Get-Command agy -ErrorAction SilentlyContinue) { "agy" } else { "$env:LOCALAPPDATA\agy\bin\agy.exe" }
-> Get-Content brief.txt | & $agy --model "Gemini 3.5 Flash (High)" > out.txt 2> err.txt
+> node "$env:CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --brief brief.txt --model gemini --effort high --out out.txt --err err.txt
 > ```
 >
 > `agy models` 출력으로 사용 가능한 모델 라벨을 확인할 수 있다 (Codex 세션에서도 통과).
 
 ## 파일 입력 과업 — 이미지·영상 분석
 
-이미지와 영상 모두 파일이 있는 디렉토리를 허용하고 짧은 경로 지시를 준다. argv 프롬프트를
-쓰므로 `</dev/null`을 유지한다. 임의 셸 `timeout` wrapper는 쓰지 않는다. **리뷰에 300초 같은
+이미지와 영상 모두 파일이 있는 디렉토리를 허용하고 짧은 경로 지시를 brief.txt에 적는다.
+디스패처가 brief를 stdin으로 보내고 닫는다. 임의 셸 `timeout` wrapper는 쓰지 않는다. **리뷰에 300초 같은
 짧은 `--timeout`을 주지 않는다** — 30분을 넘는 리뷰도 있다. 오래 걸리는 호출은
 dispatcher의 3600초 비용 백스톱 아래 백그라운드로 관찰하고, `exit 124`·빈 출력은 성공이나
 "리뷰 없음"으로 바꾸지 않는다.
 
 ```bash
 FILE="<이미지 또는 영상 파일의 절대경로>"
-"$AGY" --model "Gemini 3.5 Flash (High)" --add-dir "$(dirname "$FILE")" -p "Read and analyze this file: $FILE" </dev/null
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation image-analyze --brief brief.txt --cwd "$(dirname "$FILE")" --input "$FILE" --model gemini --effort high --out out.txt --err err.txt
 ```
 
 ## 파일 산출물 과업 — 이미지 생성
@@ -110,7 +96,7 @@ FILE="<이미지 또는 영상 파일의 절대경로>"
 Generate an image: <프롬프트>. Save it as <파일명>.png.
 ```
 
-**실행 (정본 — 디스패처)**: `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation image-generate --brief brief.txt --model "Gemini 3.5 Flash (High)" --out out.txt --err err.txt` — raw `echo … | "$AGY"`는 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
+**실행 (정본 — 디스패처)**: `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation image-generate --brief brief.txt --model gemini --effort high --out out.txt --err err.txt` — raw `echo … | "$AGY"`는 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
 
 - 사진급 생성모델을 지원한다. 단 **저장 위치 지시를 무시**하고 자기 scratch 디렉토리
   `~/.gemini/antigravity-cli/scratch/`에 저장한다 (파일명은 지시대로 따름) — 거기서

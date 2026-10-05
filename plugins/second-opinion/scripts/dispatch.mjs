@@ -26,9 +26,9 @@
 //   --operation is omitted below because omitting it means text; the two image
 //   operations are the ones that have to be named.)
 //     node <dispatch> --vendor codex  --brief b.txt --cwd <dir> --out o.txt --err e.txt
-//     node <dispatch> --vendor agy    --brief b.txt --cwd <dir> --model gemini-3.8-flash --effort medium --out o.txt --err e.txt
+//     node <dispatch> --vendor agy    --brief b.txt --cwd <dir> --model gemini --effort medium --out o.txt --err e.txt
 //     node <dispatch> --vendor claude --brief b.txt --cwd <dir> --model sonnet --effort low --out o.txt --err e.txt
-//     node <dispatch> --vendor grok   --brief b.txt --cwd <dir> --model grok-4.6 --effort medium --out o.txt --err e.txt
+//     node <dispatch> --vendor grok   --brief b.txt --cwd <dir> --model grok --effort medium --out o.txt --err e.txt
 //     node <dispatch> --vendor devin  --brief b.txt --cwd <dir> --model swe-2-max --out o.txt --err e.txt
 //
 //   RECEIPTS — SECOND_OPINION_RECEIPT remains private and keeps its raw v1
@@ -38,18 +38,22 @@
 //   content before public sharing. Environment variables win over the matching
 //   `receipt`/`portableReceipt` keys in ~/.second-opinion/config.json; malformed or
 //   absent config is ignored, and no default path is invented. Each sink is attempted independently
-//   after a dispatch; receipt I/O remains fail-open and the exit set stays
-//   0, 2, 3, 4, 124. `ts` is only a timestamp, not a correlation key. A dispatch
+//   after a dispatch; receipt I/O remains fail-open. The base exit set remains
+//   0, 2, 3, 4, 124; plan/review worktree observation additionally uses
+//   exits 5 (changed) and 6 (observation failed) after child success.
+//   `ts` is only a timestamp, not a correlation key. A dispatch
 //   is not guaranteed to write two rows.
 //
 //   Per-vendor requirements are not restated here or in --help. Validation
 //   reports them precisely when a call is wrong, and prose copies of those rules
 //   drift from the checks that enforce them.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, createWriteStream, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, createWriteStream, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { TextDecoder } from "node:util";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { DISPATCH_MODES, OPERATIONS, PolicyError, VENDORS, applyGrokHarnessIsolationEnv, applyVendorHostIsolationEnv, buildVendorInvocation, composeVendorInput, effectiveInputProfile, effectiveVendorMode, executableName, grokNeedsHarnessIsolation, hostIsolationRecord, normalizeVendor, resolveExecutable } from "./vendor-policy.mjs";
 import { appendPortableReceipt, buildPortableReceipt, MAX_EXPECT_OUTPUTS, MAX_EXPECT_TOTAL, MAX_FREE_STRING, preparePortableUsage } from "./portable-receipt.mjs";
@@ -144,7 +148,7 @@ export function usageText() {
     "",
     "  MADI GATE EXAMPLE — the author gate and the review gate send the same call. Only the brief",
     "    and the completion tokens differ, so this one shape covers both:",
-    "    node dispatch.mjs --vendor codex --model gpt-5.6-terra --effort high --brief <gate-brief.txt>",
+    "    node dispatch.mjs --vendor codex --model terra --effort high --brief <gate-brief.txt>",
     "      --cwd <target> --out <gate.out> --err <gate.err> --no-host-hooks --no-host-docs",
     "      --expect-output-file <tokens.txt> --expect-total 7",
     "  Tokens: an author gate registers one per stage — build, the artifact's own check, the two scope",
@@ -157,9 +161,9 @@ export function usageText() {
     "    instead. A Claude reviewer takes --mode review, which blocks host configuration by itself.",
     "  Independent second pass: keep the same brief and --cwd, change only --vendor, that vendor's",
     "    --model/--effort, its mode rule above, and the output paths. Reviewers must not edit.",
-    "  Grok review baseline: add --model grok-4.6 --effort medium; the dispatcher",
+    "  Grok review baseline: add --model grok --effort medium; the dispatcher",
     "    forwards --effort unchanged to the Grok CLI.",
-    "  On agy 1.1.26 or later, reasoning effort is its own axis: pass --model gemini-3.8-flash",
+    "  On agy 1.1.26 or later, reasoning effort is its own axis: pass --model gemini",
     "    --effort low|medium|high. The older -high suffix still resolves alone, but combining it with --effort",
     "    exits 1 rather than picking a winner, and a bare model name without --effort is rejected too.",
     "    --model gemini becomes the newest Gemini slug without the effort tail, so it takes --effort",
@@ -214,8 +218,8 @@ export function usageText() {
     "  trailing version or effort is a different model, never a match. With --vendor, a bare name",
     "  that has no candidate, and any other name short of exactly one model, is forwarded unchanged.",
     "  Nothing is ever resolved or routed to an opencodex entry. Codex's model cache also lists",
-    "  opencodex's proxy routes (a provider-namespaced slug such as anthropic/claude-opus-5-5 or",
-    "  xai/grok-4.7, described as \"Routed via opencodex\"); they are not Codex models and are left",
+    "  opencodex's proxy routes (a provider-namespaced slug such as anthropic/… or",
+    "  xai/…, described as \"Routed via opencodex\"); they are not Codex models and are left",
     "  out, pinned or not, bare or versioned. A name only they answered is forwarded as written with",
     "  --vendor codex (claude-opus-4-6 stays claude-opus-4-6, pro stays pro) and is not a Codex",
     "  candidate for automatic routing.",
@@ -235,6 +239,35 @@ export function usageText() {
     "  the liveness signal; nothing else will cut in. Long work is normal here, so judge by --err, not",
     "  elapsed time.",
     "  --dry-run prints the argv without running the vendor.",
+    "  Claude plan/review with a shell denies direct git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase,",
+    "  branch -d/-D, bare stash and stash push/pop/apply/drop/clear, plus PowerShell",
+    "  Remove-Item/rm/del/ri/erase/rd/rmdir or Bash rm/rmdir,",
+    "  including & and ;/pipe command pieces. The denied command reaches permission_denials; later commands run.",
+    "  Git reads (including merge-base/merge-tree), PowerShell reads, node --test/node/node -e,",
+    "  and file writes such as Set-Content,",
+    "  Out-File, redirection, New-Item, Copy-Item and Move-Item still run without approval. Nested programs, .NET",
+    "  deletion and git -C/-c before a mutating subcommand bypass this direct rule; the brief's prohibition",
+    "  and post-call observation cover the rest. --no-host-shell removes the shell and permission mode.",
+    "  Every vendor's live --mode plan|review compares the git worktree before/after the call. It counts",
+    "  created, modified, deleted and staged paths plus HEAD/branch changes; pre-existing dirty paths count",
+    "  only when they change again. This call's own --out/--err and receipt files, ignored files and changes undone",
+    "  before exit do not count. Nested untracked Git repositories and submodule interiors are not",
+    "  observed or copied. Ignored files, those interiors and files outside the cwd Git repository",
+    "  are not observed or preserved; their before contents cannot be recovered. Clean committed files",
+    "  are not copied before the call;",
+    "  Git rebuilds their contents from the commit at call start if changed or deleted. This says",
+    "  the tree changed during the call, not who changed it. Results: unchanged, changed, unavailable",
+    "  (cwd is not a git repo), or failed with a reason. Raw receipts carry paths, kinds, HEAD/branch values,",
+    "  failure reason and before-content paths for modified/deleted files. Failed observation retains copies",
+    "  already made. Clean-file preservation may differ from before working-tree bytes due to line-ending",
+    "  and filter conversion; dirty and untracked before-content is preserved byte for byte. Whenever copies remain, ~/.second-opinion/worktree-preservations.jsonl appends their",
+    "  location and timestamp. A log write error is reported separately without replacing changed paths.",
+    "  Portable receipts carry only status and changed path count. Changed/failed",
+    "  emit one stderr warning. Completed observation retains only observed modified/deleted before-content",
+    "  and never restores it automatically. Child success maps",
+    "  changed to exit 5 and failed to exit 6; child failure/timeout keeps its own exit (0/2/3/4/124)",
+    "  while receipts and stderr still report observation. --out remains intact. Default mode and dry-run",
+    "  carry no observation result.",
     `  --expect-output <ASCII token, max ${MAX_FREE_STRING} chars> may be repeated up to ${MAX_EXPECT_OUTPUTS} times with --out; every token`,
     "  must occur literally in stdout or the dispatcher exits 4 and names every missing token on stderr.",
     "  --expect-output-file <path> reads those tokens from a file instead — one per UTF-8 line (optional BOM;",
@@ -257,8 +290,9 @@ export function usageText() {
     "  Skills and plugins stay off by default. --host-skills (claude only) enables them and drops the switch that was",
     "  closing configuration wholesale, so hooks/docs then block by default in every mode. A claude reviewer",
     "  also gets a shell so it can read git history and run tests. Its permission mode is bypassPermissions,",
-    "  so shell commands do not require approval or command-shape rewriting. The built-in Write/Edit/Agent",
-    "  tools are absent, but the shell can write; the brief's own prohibitions are the guard.",
+    "  so ordinary shell commands do not require approval. Built-in Write/Edit/Agent tools are absent.",
+    "  Direct destructive shapes are denied by",
+    "  --disallowed-tools; the shell can still write, so the brief and observation cover other writes.",
     "  --no-host-shell removes Bash/PowerShell and the permission mode, leaving Read,Glob,Grep",
     "  by default; Skill remains if --host-skills was also set.",
     "  A claude child gets none of the caller's MCP servers by default. --host-mcp (claude only, alongside",
@@ -267,7 +301,8 @@ export function usageText() {
     "  Devin always receives the bundled config that disables imported agent/editor catalogs. Its default call",
     "  uses permission-mode dangerous so headless work never waits for approval. Plan/review add a PreToolUse hook",
     "  that blocks the write tools and returns the reason to the child while exec stays open, so the reviewer",
-    "  runs git and tests itself. A running shell can still write, so the brief's prohibitions stay the guard.",
+    "  runs git and tests itself. A running shell can still write; the brief prohibits writes and post-call",
+    "  worktree observation reports changes without identifying who made them.",
     "  Always-on instructions remain.",
     "  Both receipts record hostIsolation {argv, env}. Raw rows keep the exact invocation vector; portable",
     "  rows replace dispatcher-owned config paths with stable bundled labels. A valid dry-run records the",
@@ -283,7 +318,7 @@ export function usageText() {
     // succeeds and looks restricted while running at full access.
     "  --mode plan|review narrows permissions on Claude, AGY, and Grok. Codex has no",
     "  tool allowlist — its review runs at whatever sandbox_mode its own config",
-    "  sets, so the brief's no-edit prohibition is the only guard there. It also",
+    "  sets, so the brief forbids edits and post-call observation reports changes. It also",
     "  costs something: codex's native review workflow returns its own report shape,",
     "  so a brief that specifies the findings format loses to it. Give codex no --mode",
     "  when the brief owns the output, and pass --no-host-hooks/--no-host-docs directly.",
@@ -310,8 +345,9 @@ export function usageText() {
     "  Rows identify transport=cli|api; vendor is CLI-only and provider is API-only.",
     "  Its closed emitter excludes dispatcher-owned locator fields. Free-form vendor",
     "  vocabulary can still contain sensitive text, so review content before sharing.",
-    "  Raw and portable appends are independent and fail-open; the exit set remains",
-    "  0, 2, 3, 4, 124. A configured sink may have no row after an I/O failure, and one",
+    "  Raw and portable appends are independent and fail-open; the base exit set remains",
+    "  0, 2, 3, 4, 124, with 5 and 6 added for successful plan/review children when changed/failed.",
+    "  A configured sink may have no row after an I/O failure, and one",
     "  dispatch is not guaranteed to produce two rows. `ts` is only a timestamp,",
     "  not a correlation key. Keep raw receipts outside repositories.",
   ].join("\n");
@@ -328,7 +364,7 @@ export function splitModelEffort(model, effort) {
 }
 
 // A call that pins --vendor still gets its model name resolved through that
-// vendor's catalog, so `--vendor agy --model "opus 4.6"` reaches agy as the slug
+// vendor's catalog, so `--vendor agy --model opus` reaches agy as the slug
 // agy publishes instead of a string it will reject at the far end.
 //
 // A bare family name (`sol`, `opus`, `gemini`) is the one case that is renamed on
@@ -1561,6 +1597,7 @@ function writeReceipt(stderr, options, exit, startedAt, invoked, outputCheckStat
       outputChecks: options.outputChecks ?? null,
       expectedTotal: options.expectedTotal ?? null,
       hostIsolation: options.hostIsolation,
+      ...(options.worktreeObservation ? { worktreeObservation: options.worktreeObservation } : {}),
       attempts: invoked ? 1 : 0,
       attemptWaitsMs: invoked ? [0] : [],
       successfulAttempt: invoked && exit === 0 ? 1 : null,
@@ -1618,6 +1655,10 @@ function writePortableReceipt(stderr, options, exit, startedAt, invoked, outputC
       options.outputChecks ?? null,
       options.expectedTotal ?? null,
       options.hostIsolation,
+      options.worktreeObservation ? {
+        status: options.worktreeObservation.status,
+        ...(options.worktreeObservation.status === "changed" ? { pathCount: options.worktreeObservation.paths.length } : {}),
+      } : null,
     );
     appendPortableReceipt(target, record);
   } catch {
@@ -1846,6 +1887,208 @@ function cleanupVendorRun(options) {
   try { rmSync(options.devinTempRoot, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
+const WORKTREE_CHANGED_EXIT = 5;
+const WORKTREE_FAILED_EXIT = 6;
+const WORKTREE_PRESERVATION_LOG = "worktree-preservations.jsonl";
+function gitObservation(cwd, args, { optional = false } = {}) {
+  const result = spawnSync("git", args, { cwd, encoding: "buffer", shell: false, windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  if (result.error) throw new Error(`git ${args[0]}: ${result.error.message}`);
+  if (result.status !== 0 && !optional) throw new Error(`git ${args[0]}: ${result.stderr?.toString("utf8").trim() ?? result.status}`);
+  if (result.status !== 0 && args[1] === "--show-toplevel" && !/not a git repository/i.test(result.stderr?.toString("utf8") ?? "")) {
+    throw new Error(`git ${args[0]}: ${result.stderr?.toString("utf8").trim() ?? result.status}`);
+  }
+  return result.status === 0 ? result.stdout : null;
+}
+function observationError(error) {
+  return { status: "failed", reason: String(error?.message ?? error).replace(/[\r\n]+/g, " ") };
+}
+function retainObservationFailure(error, snapshots) {
+  return { ...observationError(error), ...(snapshots ? { preservationRoot: snapshots } : {}) };
+}
+function appendWorktreePreservationLog(options, observation) {
+  const snapshots = observation?.status === "changed"
+    ? observation.paths.filter((row) => row.beforePath).map((row) => row.beforePath)
+    : observation?.status === "failed" && observation.preservationRoot
+      ? [observation.preservationRoot]
+      : [];
+  if (!snapshots.length) return observation;
+  const logPath = join(homedir(), ".second-opinion", WORKTREE_PRESERVATION_LOG);
+  try {
+    mkdirSync(dirname(logPath), { recursive: true });
+    appendFileSync(logPath, `${JSON.stringify({ ts: new Date().toISOString(), cwd: options.cwd, status: observation.status, snapshots })}\n`);
+    return { ...observation, preservationLog: logPath };
+  } catch (error) {
+    return { ...observation, preservationLogError: String(error?.message ?? error).replace(/[\r\n]+/g, " ") };
+  }
+}
+function worktreeBytes(root, name) {
+  const path = resolve(root, name);
+  try {
+    const stat = lstatSync(path);
+    if (stat.isFile()) return readFileSync(path);
+    if (stat.isSymbolicLink()) return Buffer.from(readlinkSync(path));
+    // A directory is a nested repository or submodule boundary, not a file to preserve.
+    if (stat.isDirectory()) return null;
+    throw new Error(`unsupported worktree entry: ${name}`);
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+function observationPathKey(name) {
+  return process.platform === "win32" ? name.toLowerCase() : name;
+}
+function worktreeState(root, snapshots = null, excluded = () => false) {
+  const status = new Map();
+  for (const line of gitObservation(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"])
+    .toString("utf8").split("\0").filter(Boolean)) {
+    const name = line.slice(3);
+    if (!excluded(name) && !name.endsWith("/")) status.set(name, line.slice(0, 2));
+  }
+  const index = new Map();
+  for (const line of gitObservation(root, ["ls-files", "-s", "-z"]).toString("utf8").split("\0").filter(Boolean)) {
+    const separator = line.indexOf("\t");
+    const name = line.slice(separator + 1);
+    if (!excluded(name)) {
+      // A conflicted path has multiple index stages. Preserve all of them so a
+      // change to an earlier stage cannot disappear behind the last stage.
+      const entry = line.slice(0, separator);
+      index.set(name, index.has(name) ? `${index.get(name)}\0${entry}` : entry);
+    }
+  }
+  // Git can report a submodule's dirty interior as a status row. Its contents
+  // belong to another repository; only a changed gitlink in the index counts.
+  for (const name of status.keys()) {
+    const path = resolve(root, name);
+    try {
+      if (lstatSync(path).isDirectory() || index.get(name)?.startsWith("160000 ")) status.delete(name);
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+  const files = new Map();
+  if (snapshots) for (const name of new Set([...status.keys(), ...index.keys()])) {
+    const indexEntry = index.get(name);
+    if (!status.has(name) && indexEntry && !indexEntry.startsWith("160000 ")) {
+      // A clean tracked file can be rebuilt from its committed blob on demand.
+      // Do not copy thousands of unchanged files before the child starts.
+      const bytes = worktreeBytes(root, name);
+      files.set(name, bytes ? { blob: indexEntry.split(" ")[1], sha256: createHash("sha256").update(bytes).digest("hex") } : null);
+      continue;
+    }
+    if (indexEntry?.startsWith("160000 ")) continue;
+    const bytes = worktreeBytes(root, name);
+    if (!bytes) { files.set(name, null); continue; }
+    const snapshot = join(snapshots, `${files.size}.bin`);
+    writeFileSync(snapshot, bytes);
+    files.set(name, { sha256: createHash("sha256").update(bytes).digest("hex"), snapshot });
+  }
+  return {
+    files, index, status,
+    head: gitObservation(root, ["rev-parse", "HEAD"], { optional: true })?.toString("utf8").trim() ?? null,
+    branch: gitObservation(root, ["symbolic-ref", "--quiet", "--short", "HEAD"], { optional: true })?.toString("utf8").trim() ?? null,
+  };
+}
+function startWorktreeObservation(options, receiptSinks) {
+  if (options.dryRun || !["plan", "review"].includes(options.mode)) return null;
+  let snapshots;
+  try {
+    const rootBuffer = gitObservation(options.cwd, ["rev-parse", "--show-toplevel"], { optional: true });
+    if (!rootBuffer) return { result: { status: "unavailable" } };
+    const root = rootBuffer.toString("utf8").trim();
+    const sinkPaths = [options.out, options.err, receiptSinks?.receipt, receiptSinks?.portableReceipt].filter(Boolean);
+    const excludedNames = new Set();
+    const excludedIdentities = new Set();
+    for (const path of sinkPaths) {
+      const absolute = resolve(path);
+      // Resolve the nearest existing parent too: a not-yet-created output can
+      // still be reached through an existing junction or symlink directory.
+      let ancestor = absolute;
+      while (true) {
+        try {
+          const canonical = resolve(realpathSync(ancestor), relative(ancestor, absolute));
+          for (const candidate of [absolute, canonical]) {
+            const name = relative(root, candidate);
+            if (name && !name.startsWith("..") && !isAbsolute(name)) excludedNames.add(observationPathKey(name.replaceAll("\\", "/")));
+          }
+          break;
+        } catch (error) {
+          if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+          const parent = dirname(ancestor);
+          if (parent === ancestor) throw error;
+          ancestor = parent;
+        }
+      }
+      try {
+        const info = statSync(absolute);
+        excludedIdentities.add(`${info.dev}:${info.ino}`);
+      } catch (error) { if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error; }
+    }
+    const excluded = (name) => {
+      if (excludedNames.has(observationPathKey(name))) return true;
+      if (!excludedIdentities.size) return false;
+      try {
+        const info = statSync(resolve(root, name));
+        return excludedIdentities.has(`${info.dev}:${info.ino}`);
+      } catch (error) {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+        throw error;
+      }
+    };
+    snapshots = mkdtempSync(join(tmpdir(), "second-opinion-worktree-"));
+    return { root, snapshots, excluded, before: worktreeState(root, snapshots, excluded) };
+  } catch (error) {
+    return { result: retainObservationFailure(error, snapshots) };
+  }
+}
+function finishWorktreeObservation(observation) {
+  if (!observation) return null;
+  if (observation.result) return observation.result;
+  const { root, snapshots, excluded, before } = observation;
+  try {
+    const after = worktreeState(root, null, excluded);
+    const paths = [];
+    const candidates = new Set([...before.files.keys(), ...before.status.keys(), ...after.status.keys()]);
+    for (const name of new Set([...before.index.keys(), ...after.index.keys()])) {
+      if (before.index.get(name) !== after.index.get(name)) candidates.add(name);
+    }
+    if (before.head !== after.head && after.head) {
+      const delta = before.head
+        ? gitObservation(root, ["diff", "--name-only", "--no-renames", "-z", before.head, after.head, "--"])
+        : gitObservation(root, ["ls-tree", "-r", "--name-only", "-z", after.head]);
+      for (const name of delta.toString("utf8").split("\0").filter(Boolean)) if (!excluded(name)) candidates.add(name);
+    }
+    for (const name of candidates) {
+      let previous = before.files.get(name) ?? null;
+      const currentBytes = worktreeBytes(root, name);
+      const current = currentBytes ? { sha256: createHash("sha256").update(currentBytes).digest("hex") } : null;
+      const kinds = [];
+      if (!previous && current) kinds.push("created");
+      else if (previous && !current) kinds.push("deleted");
+      else if (previous && current && previous.sha256 !== current.sha256) kinds.push("modified");
+      if (before.index.get(name) !== after.index.get(name)) kinds.push("staged");
+      if (previous?.blob && kinds.some((kind) => kind === "modified" || kind === "deleted")) {
+        // Preservation is reconstructed from the initial committed blob; Git's
+        // filters may differ from the original working-tree bytes. Never use
+        // the reconstruction as the before-content comparison hash.
+        const bytes = gitObservation(root, ["cat-file", "--filters", `--path=${name}`, previous.blob]);
+        previous.snapshot = join(snapshots, `commit-${createHash("sha256").update(name).digest("hex")}.bin`);
+        writeFileSync(previous.snapshot, bytes);
+      }
+      if (kinds.length) paths.push({ path: name, kinds, ...(previous?.snapshot && kinds.some((kind) => kind === "modified" || kind === "deleted") ? { beforePath: previous.snapshot } : {}) });
+    }
+    const changed = paths.length || before.head !== after.head || before.branch !== after.branch;
+    const retained = new Set(paths.map((row) => row.beforePath).filter(Boolean));
+    if (!retained.size) rmSync(snapshots, { recursive: true, force: true });
+    else for (const file of before.files.values()) if (file?.snapshot && !retained.has(file.snapshot)) unlinkSync(file.snapshot);
+    return changed ? {
+      status: "changed", paths,
+      head: before.head === after.head ? null : { before: before.head, after: after.head },
+      branch: before.branch === after.branch ? null : { before: before.branch, after: after.branch },
+    } : { status: "unchanged" };
+  } catch (error) {
+    return retainObservationFailure(error, snapshots);
+  }
+}
+
 export async function run(options, deps = { spawn }) {
   const env = deps.env ?? process.env;
   const resolvedReceiptSinks = deps.receiptSinks ?? resolveReceiptSinks(env, deps.receiptConfigPath);
@@ -1988,12 +2231,16 @@ export async function run(options, deps = { spawn }) {
   options = { ...options, receiptExecutable: redactEvidenceValue(executable, env) };
   let stdoutStream;
   let stderrStream;
+  const worktreeObservation = startWorktreeObservation(options, resolvedReceiptSinks);
   try {
     stdoutStream = options.out ? openOutput(options.out) : null;
     stderrStream = options.err ? openOutput(options.err) : null;
   } catch (error) {
     stdoutStream?.destroy();
     stderrStream?.destroy();
+    if (worktreeObservation) options.worktreeObservation = appendWorktreePreservationLog(
+      options, worktreeObservation.result ?? retainObservationFailure(error, worktreeObservation.snapshots),
+    );
     parentStderr.write(`dispatch internal error: unable to open output file (${error.code ?? "open_failed"})\n`);
     writeDispatchReceipts(parentStderr, options, 3, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks);
     cleanupVendorRun(options);
@@ -2016,10 +2263,25 @@ export async function run(options, deps = { spawn }) {
     let claudeOutputTooLarge = false;
     const outputMatched = expectedOutputTokens.map(() => false);
     const clearTimers = () => { for (const t of [timer, silenceTimer, escalateTimer, reapTimer]) if (t) clearTimeout(t); };
-    const finish = (code) => {
+    const finish = async (code) => {
       if (settled) return;
       settled = true;
       clearTimers();
+      // Child close does not imply the destination files have finished writing.
+      // Detach and end our sinks even on forced timeout; waiting on the child's
+      // readable pipes would hang when a descendant keeps them open.
+      try {
+        await Promise.all([stdoutStream, stderrStream].filter(Boolean).map((stream) => {
+          child?.stdout?.unpipe(stream);
+          child?.stderr?.unpipe(stream);
+          const completion = finished(stream, { cleanup: true });
+          stream.end();
+          return completion;
+        }));
+      } catch (error) {
+        parentStderr.write(`dispatch internal error: output flush failed (${error.code ?? "flush_failed"})\n`);
+        if (code === 0) code = 3;
+      }
       // Individual checks describe the bytes actually observed even when the
       // vendor itself exits unsuccessfully. The aggregate status keeps its
       // established not-evaluated meaning outside a successful vendor exit.
@@ -2030,9 +2292,15 @@ export async function run(options, deps = { spawn }) {
           tooLarge: claudeOutputTooLarge,
         });
       }
-      writeDispatchReceipts(parentStderr, options, code === 124 ? "timeout" : code, startedAt, invoked, outputCheckStatus, env, vendorObservation, receiptWriters, internalReceipt, resolvedReceiptSinks);
+      options.worktreeObservation = appendWorktreePreservationLog(options, finishWorktreeObservation(worktreeObservation));
+      if (options.worktreeObservation?.status === "changed") parentStderr.write(`dispatch worktree changed: ${options.worktreeObservation.paths.length} path(s)${options.worktreeObservation.head ? ", HEAD changed" : ""}${options.worktreeObservation.branch ? ", branch changed" : ""}\n`);
+      if (options.worktreeObservation?.preservationLogError) parentStderr.write(`dispatch worktree preservation log failed: ${options.worktreeObservation.preservationLogError}\n`);
+      if (options.worktreeObservation?.status === "failed") parentStderr.write(`dispatch worktree observation failed: ${options.worktreeObservation.reason}\n`);
+      const finalCode = code === 0 && options.worktreeObservation?.status === "changed" ? WORKTREE_CHANGED_EXIT
+        : code === 0 && options.worktreeObservation?.status === "failed" ? WORKTREE_FAILED_EXIT : code;
+      writeDispatchReceipts(parentStderr, options, finalCode === 124 ? "timeout" : finalCode, startedAt, invoked, outputCheckStatus, env, vendorObservation, receiptWriters, internalReceipt, resolvedReceiptSinks);
       cleanupVendorRun(options);
-      resolveRun(code);
+      resolveRun(finalCode);
     };
     try {
       const spawnOptions = { cwd: options.cwd, shell: false, stdio: ["pipe", captureStdout ? "pipe" : "inherit", stderrStream ? "pipe" : "inherit"], windowsHide: true };
@@ -2104,6 +2372,7 @@ export async function run(options, deps = { spawn }) {
     timer = setTimeout(triggerTimeout, Math.max(1, timeoutDeadlineMs - timerStartedAt));
     armSilenceTimer(options.silenceOriginMs ?? timerStartedAt, false);
     const streamError = (error) => {
+      if (settled) return; // finish() owns destination errors during its flush.
       parentStderr.write(`dispatch internal error: stdio failed (${error.code ?? "stdio_failed"})\n`);
       child.kill();
       finish(3);

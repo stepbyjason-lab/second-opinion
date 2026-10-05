@@ -14,7 +14,7 @@ description: >
 
 # second-opinion — 외부 AI 어댑터
 
-**버전 0.9.25** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
+**버전 0.9.26** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
 
 이 스킬은 **아무것도 차단하지 않는다** — 중개(relay)만 한다. 디스패처는 커맨드 정합성을 위한 도구일 뿐이다. "Claude가 디스패처를 반드시 거치게" 강제하는 것은 **부르는 쪽(caller)의 책임**이다 → [references/enforcement.md](references/enforcement.md).
 
@@ -50,7 +50,7 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 - 이번 mode는 text operation 전용이다.
 - Claude plan/review에는 `Bash,PowerShell`과 `--permission-mode bypassPermissions`가 있어 `git diff`와
   `node --test`를 승인 대기 없이 직접 돌린다. Write·Edit·Agent 도구는 제공하지 않지만 셸은
-  파일을 쓸 수 있으므로 brief의 쓰기 금지 지시가 경계다. 셸과 그 permission mode를 없애려면 `--no-host-shell`을 쓴다.
+  파일을 쓸 수 있으므로 직접 파괴 명령은 거부하고 그 밖의 쓰기는 brief와 사후 관측이 맡는다. 셸과 그 permission mode를 없애려면 `--no-host-shell`을 쓴다.
   스킬·플러그인은 기본 제외되고
   `--host-skills`를 명시한 호출에서만 `Skill` 도구가 추가된다.
 - Grok·AGY의 explicit plan/review에는 git shell이 없다. linked worktree 리뷰는 호출자가
@@ -59,8 +59,8 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
   그 실패는 산출물에 드러나지 않는다 — 「안 봤다」가 아니라 「지적할 것이 없다」로 돌아온다.
 - Devin plan/review는 read-only config의 PreToolUse hook이 write/edit/notebook_edit/
   write_to_process를 막고 이유를 자식에게 돌려준다. `exec`는 열어 두어 리뷰어가 `git diff`·`git log`·시험을
-  직접 돌린다 — 셸이 도는 이상 셸로 파일을 쓸 수 있으므로 쓰기를 붙잡는 것은 brief의 금지 지시뿐이다
-  (claude 리뷰와 같은 자세). 호출은 `dangerous`로 비대화형을 유지하므로 거절 뒤에도
+  직접 돌린다 — 셸이 도는 이상 셸로 파일을 쓸 수 있으므로 brief로 금지하고 사후 관측으로 센다
+  (Claude의 직접 명령 deny와는 별개다). 호출은 `dangerous`로 비대화형을 유지하므로 거절 뒤에도
   세션이 계속된다. `apply_patch`는 예방적 matcher에만 포함되며 Devin CLI 3000.10.31에서는
   미노출 도구라 실제 차단 성공으로 세지 않는다. mode 생략은 차단 hook 없는 config와 `dangerous`라 승인을 기다리지 않는다.
 - **제한된 도구 구성은 명시적 plan/review뿐이다.** mode 생략은 좁은 호출이 아니라 범용
@@ -74,8 +74,8 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
   권한 축소가 아니다(`codex exec review --help`의 옵션도 `--uncommitted`·`--base`처럼
   대상 지정뿐이다). `--mode review`로 부른 Codex 호출의 sandbox 값은 mode가 아니라
   `~/.codex/config.toml`의 `sandbox_mode`에서 온다. **Codex 리뷰에서 파일을 지키는 것은
-  brief의 금지 지시뿐이니, `--mode review`를 안전장치로 계산하지 말 것.**
-- sandbox·worktree·snapshot·packet·분리 cwd를 만들지 않는다. 권한은 mode별 flag 조합으로만
+  brief의 금지 지시와 사후 관측이 맡으니, `--mode review`를 사전 차단으로 계산하지 말 것.**
+- 실행용 sandbox·별도 worktree·실행용 snapshot·packet·분리 cwd를 만들지 않는다. 권한은 mode별 flag 조합으로만
   결정되고, 어느 mode든 caller가 준 실제 cwd에서 실행된다.
 - Madi 같은 caller가 review panel을 소집할 때만 `--mode review`를 붙인다.
 - reviewer는 파일 수정·stage·commit·설치·공개를 하지 않는다.
@@ -94,7 +94,7 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 **게이트가 아닌 일반 호출을 손으로 조립할 때**의 지침이다.
 
 ```bash
-node <dispatch> --vendor codex --model gpt-5.6-terra --effort high \
+node <dispatch> --vendor codex --model terra --effort high \
   --brief gate-brief.txt --cwd <target> --out gate.out --err gate.err \
   --no-host-hooks --no-host-docs \
   --expect-output-file tokens.txt --expect-total 7
@@ -112,12 +112,11 @@ review는 권한을 좁히지도 않으므로(아래 ⚠) mode로 얻을 게 없
 준다** — `--no-host-hooks --no-host-docs`. Claude 리뷰어는 반대로
 `--mode review`를 쓴다 — 그쪽은 mode가 실제로 권한을 좁히고 호스트 설정도 기본 차단한다.
 
-**모델·effort는 항상 박는다.** 모델이 지정돼 있다(codex `gpt-5.6-terra`·
-`gpt-5.6-sol`, Claude `opus`). codex는 `--model`이 필수가 아니지만 게이트 발주는 재현성 때문에 박는다.
+**모델·effort는 항상 박는다.** 모델은 가족 이름(codex `terra`·`sol`, Claude `opus`)으로 지정하고 실제 버전은 영수증 `model`에서 확인한다. codex는 `--model`이 필수가 아니지만 게이트 발주는 재현성 때문에 박는다.
 
 독립 2차 패스는 같은 brief·`--cwd`를 보존하고 `--vendor`, 그 벤더의 `--model`/`--effort`,
 위 mode 규칙, `--out`/`--err`만 바꿔 보낸다. Grok 2차 패스의 **표준 effort는 가성비 기준
-`medium`**이다(`--model grok-4.6 --effort medium`). 결과의 영수증에서 실제 `vendor`·`model`·
+`medium`**이다(`--model grok --effort medium`). 결과의 영수증에서 실제 `vendor`·`model`·
 `requestedMode`/`effectiveMode`를 확인한 뒤에만 Madi 패널 증거로 사용한다. Codex의 review는
 워크플로 선택일 뿐 권한 격리가 아니므로, 이 명령만으로 쓰기가 막힌다고 간주하지 않는다.
 
@@ -134,7 +133,7 @@ review는 권한을 좁히지도 않으므로(아래 ⚠) mode로 얻을 게 없
 | 상황 | 벤더 | 이유 |
 |---|---|---|
 | 코드 리뷰·기술 설계 점검·"놓친 것 찾기" | **Codex** (GPT) | 종합 감사에 강함, 신뢰 높음 |
-| 빠른 다각 점검·문서 검토·아이디어 브레인스토밍·볼륨 호출 | **Antigravity** (Gemini 3.1 Pro High) | 저비용·병렬 가능 |
+| 빠른 다각 점검·문서 검토·아이디어 브레인스토밍·볼륨 호출 | **Antigravity** (Gemini) | 저비용·병렬 가능 |
 | 최대 신뢰가 필요한 판단 | 둘 다 병렬 → 결과 대조 | 교차 확인 |
 | 이미지 생성 (사용자가 요청한 경우) | 둘 다 가능 | 아래 "파일 산출물 과업" — 채널별 조건 상이 |
 
@@ -254,7 +253,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/provider-probe.mjs" --targets-json providers.j
 fail-closed한다.
 
 `--vendor`를 명시하면 그 값이 항상 우선하며, 벤더는 절대 바뀌지 않는다. 다만 모델
-이름은 그 **한 벤더의 카탈로그로만** 해석한다 — `--vendor agy --model "opus 4.6"`은
+이름은 그 **한 벤더의 카탈로그로만** 해석한다 — `--vendor agy --model opus`은
 agy가 게시하는 slug로 바뀌어 전달된다. 버전을 적은 이름은 후보가 유일하지 않으면
 **호출자가 쓴 문자열을 그대로** 벤더에 넘긴다. 벤더의 loud reject를 숨기지 않고, 맞게 쓴
 이름을 다른 모델로 바꿔 부르지도 않는다. 영수증은 호출자가 준 이름(`modelRequested`)과
@@ -265,10 +264,10 @@ agy가 게시하는 slug로 바뀌어 전달된다. 버전을 적은 이름은 �
 박았든 생략했든 카탈로그에서 그 이름을 가진 후보 중 버전이 가장 높은 것이 나간다.
 벤더가 버전 없는 이름을 받지 않기 때문이다 — codex `-m sol`, agy `--model gemini`, grok
 `-m grok`은 셋 다 exit 1로 거절된다. 카탈로그에는 출시 순서가 없으므로 버전은 이름에서
-숫자로 읽는다(`3.10`이 `3.8`보다 높다, `claude-opus-5-5`는 5.5, `-20251001` 같은 8자리
+숫자로 읽는다(`3.10`이 `3.8`보다 높다, `-20251001` 같은 8자리
 날짜와 이름 끝의 `-0813` 같은 4자리 월일은 버전이 아니다). `-high`·`-fast` 같은
 effort·속도 꼬리는 새 버전이 아니고, 같은 버전에 변형 라인이 있으면 꼬리 없는 라인을
-고른다(`grok` → `grok-4.7`, `grok-4.7-build-fast` 아님). AGY는 effort를 따로 받으므로 `gemini`는 꼬리 없는 slug(`gemini-3.8-flash`)로 나가고
+고른다. AGY는 effort를 따로 받으므로 `gemini`는 최신 버전의 꼬리 없는 slug로 나가고
 호출자의 `--effort`가 그대로 붙는다 — effort를 안 주면 디스패처도 채우지 않고 agy가
 거절한다. 버전을 적은 이름(`gpt-5.6-sol`)은 더 새 버전이 있어도 바꾸지 않는다. 후보가
 없는 버전 없는 이름은 그대로 나간다. 버전 없는 이름이 이미 카탈로그 모델 하나의 제 이름이면
@@ -284,15 +283,7 @@ effort·속도 꼬리는 새 버전이 아니고, 같은 버전에 변형 라인
 `pro`는 `pro`), 자동 라우팅에서는 Codex 후보가 아니다. `--request-json` 경로의 Codex 이름 해석도 같은
 카탈로그를 읽으므로 이 항목으로 가지 않는다.
 
-대소문자와 공백·점·하이픈은 같은 이름으로 본다. 정확한 카탈로그 항목이 family/version
-추론보다 우선한다. 따라서 `opus`는 Claude 최신 slug(`claude-opus-5-5`), `opus 4.8`은
-Claude Code, `opus 4.6`·`sonnet 4.6`은 정확한 항목을 가진 AGY로 간다. Claude Code의 4.6을 원하면
-`--vendor`를 생략하고 `Claude Code opus 4.6`이라고 쓰거나, `--vendor claude --model
-claude-opus-4-6`으로 정규 ID를 박는다. `--vendor claude`가 박혀 있으면 AGY로 샐 일이
-없으므로 `opus 4.6`이라고만 써도 카탈로그가 캐시돼 있는 한 같은 곳으로 간다.
-`gpt 5.5`·`5.6 sol`은 Codex 정규 slug로 바뀌고, 버전 없는 `terra`·`sol`은 최신
-(`gpt-5.6-terra`·`gpt-6-sol`)으로 바뀐다. `opus terra`처럼 모델 둘을 한 값에 쓰면 추측하지
-않고 unknown으로 거부한다.
+대소문자와 공백·점·하이픈은 같은 이름으로 본다. 정확한 카탈로그 항목이 family/version 추론보다 우선한다. Claude를 지명하려면 `--vendor claude --model opus`처럼 벤더와 가족 이름을 준다. 박힌 `--vendor`는 다른 벤더로 바뀌지 않는다. 버전 없는 `terra`·`sol`은 Codex 카탈로그의 최신 모델로 바뀌고 실제 버전은 영수증 `model`에 남는다. `opus terra`처럼 모델 둘을 한 값에 쓰면 추측하지 않고 unknown으로 거부한다.
 
 `devin`은 모델 이름이 다른 벤더와 겹치므로 **자동 라우팅 후보가 아니다.** 반드시
 `--vendor devin`을 명시하며, 호출자가 준 model slug를 그대로 전달한다. `--effort`는 거부한다.
@@ -309,7 +300,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation text 
 ⚠ **Codex의 `--mode review`는 권한을 제한하지 않는다** — 리뷰 워크플로를 고를 뿐이다.
 Codex CLI가 제공하는 권한 축소 수단은 샌드박스(`-s read-only`)뿐인데 이 프로젝트는 그걸
 쓰지 않으므로, Codex 리뷰는 실제로는 `~/.codex/config.toml`의 `sandbox_mode` 그대로
-돈다. 쓰기를 막는 것은 brief의 금지 지시뿐이다.
+돈다. 쓰기는 brief로 금지하고 사후 관측으로 센다.
 Claude·AGY의 review와 강도가 다르니 같은 안전장치로 취급하지 말 것.
 
 이미지 과업은 `--operation image-analyze`(입력 `--input <파일>`)·`--operation image-generate` — 상세는 `references/adapter-codex.md`.
@@ -318,7 +309,7 @@ Claude·AGY의 review와 강도가 다르니 같은 안전장치로 취급하지
 timeout은 직접 자식에 `child.kill()`만 수행하므로 벤더가 만든 자손 프로세스가 남을 수 있다.
 
 - brief 내용은 stdin으로 전달된다(디스패처가 처리) — argv에 콘텐츠를 넣지 않는다.
-- `--model 5.6 sol@ultra`처럼 model과 effort를 함께 쓰면 dispatcher가 마지막 `@` 뒤의
+- `--model sol@ultra`처럼 model과 effort를 함께 쓰면 dispatcher가 마지막 `@` 뒤의
   승인된 effort를 분리한다. `light`→`low`, `very-high`→`xhigh`, `maximum`→`max`도
   정규화하며 Codex는 선택 모델이 광고한 `low, medium, high, xhigh, max, ultra` 중
   지원값만 허용한다. Codex 모델은
@@ -335,12 +326,13 @@ timeout은 직접 자식에 `child.kill()`만 수행하므로 벤더가 만든 �
 ### Antigravity (agy)
 
 ```bash
-node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation text --brief brief.txt --model "Gemini 3.5 Flash (High)" --out out.txt --err err.txt
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation text --brief brief.txt --model gemini --effort high --out out.txt --err err.txt
 ```
 
 읽기 전용 plan/review는 같은 repo cwd에서 각각 `--mode plan|review`를 추가한다.
 둘 다 AGY native `--mode plan`으로 번역되며 default 호출에만 쓰는
 `--dangerously-skip-permissions`는 붙지 않는다.
+
 AGY headless는 command permission을 물을 수 없으므로 dispatcher가 explicit mode 입력에
 `agy-native-readonly/v1` control envelope를 자동 결합한다. 이 profile은 native
 읽기·목록·검색 도구만 사용하고 terminal·command·shell·`git diff`를 실행하지 않게 한다.
@@ -373,8 +365,8 @@ AGY headless는 command permission을 물을 수 없으므로 dispatcher가 expl
   부분 등록이 항상 같아져 이 값이 가르려던 구별이 사라진다). 판정에 쓰지 않고 영수증 `expectedTotal`에만 남으며 exit code를 바꾸지 않는다. **읽는 법은 셋이다** —
   `expectedTotal`이 `null`이면 **미신고**라 부분 등록 여부를 알 수 없고, `outputChecks.length`와 **같으면 전건 등록**,
   **크면 부분 등록**이다. 신고가 없으면 `outputCheckStatus: matched`만으로는 전 구획이 돌았는지 알 수 없다.
-- `--model`은 디스플레이 라벨(`"Gemini 3.1 Pro (High)"`)이나 `agy models`가 출력하는 정규 slug(`gemini-3.1-pro-high`) 둘 다 유효하다. `agy models`는 slug를, 모델 피커 화면은 라벨을 보여준다. 형식이 깨졌거나 모르는 이름은 exit 1로 거부되니 호출 후 exit code를 확인할 것.
-- ⚠ **agy 1.1.26 이상에서는 reasoning effort가 별도 축이다.** `--model gemini-3.8-flash --effort low|medium|high`가 정식형이고, dispatcher가 `--effort`를 그대로 전달한다. 옛 접미사(`gemini-3.8-flash-low`)는 **단독으로는 아직 통한다.** 다만 **둘을 섞으면 exit 1**이고(`--model gemini-3.8-flash-low conflicts with --effort=high`), **접미사 없는 이름을 effort 없이 주면 그것도 exit 1**이다(`requires --effort`). 어느 쪽도 조용히 한쪽을 고르지 않는다 — 이긴 값을 추측하지 말고 exit code를 읽어라. 버전 없는 `--model gemini`는 디스패처가 최신 slug의 꼬리 없는 형태(`gemini-3.8-flash`)로 바꿔 넘기므로 같은 규칙을 따른다 — `--effort`를 함께 준다.
+- `--model`은 디스플레이 라벨이나 `agy models`의 정규 slug도 받지만 실행 예시는 가족 이름 `gemini`와 별도 `--effort`를 쓴다. 모르는 이름은 exit code로 확인한다.
+- ⚠ **agy 1.1.26 이상에서는 reasoning effort가 별도 축이다.** `--model gemini --effort high`처럼 쓴다. 디스패처는 최신 slug의 effort 꼬리 없는 형태로 해석하고 effort는 그대로 전달한다. 버전을 명시한 옛 effort 접미사는 그대로 전달하며 별도 effort와 섞으면 벤더가 exit 1로 거부한다. effort를 안 주면 대신 채우지 않는다.
 - **agy 영수증 한계**: 영수증의 `model`·`invoked`는 agy에도 기록되지만(요청 모델·실행 여부), 실측 토큰(`vendorUsage`)과 실제 응답 backend 확인은 **Codex 전용**이다. agy는 응답에 모델·session id를 안 실어(헤더 없음) 요청과 실제 실행 모델을 묶을 앵커가 없다. 대신 unknown 모델을 loud reject하므로 강등 위험은 낮다.
 → 호출 전 필수: `references/adapter-antigravity.md` 를 반드시 읽을 것 (Windows 호스트 주의·모델 라벨·이미지 생성·복구·기타 함정)
 
@@ -406,15 +398,15 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor claude --operation text
   `AGENTS.md`는 문서 스위치로 걷히지 않는다** — raw 영수증의 `hostIsolation`은 **실행 행에는 넘긴
   플래그·환경변수, 유효한 dry-run 행에는 계획, 그 밖의 spawn 전 실패 행에는 빈 배열**을 적으므로
   호출자 진술 대신 그 목록으로 판정한다. 자식이 그것을 어떻게 집행했는지까지는 적지 않는다.
-  raw 행은 실제 경로를 보존하고 portable 행은 dispatcher 소유 config 경로를 안정적인 bundled label로 바꾼다.
+  raw 행은 실제 경로를 보존하고 portable 행은 dispatcher 소유 config 경로와 검증된 Claude 거부 규칙 목록을 안정적인 bundled label로 바꾼다.
 - `--host-skills`(claude 전용)는 자식이 스킬·플러그인을 쓰게 한다. 구성을 통째로 닫던
   `--safe-mode`를 대신하므로, 그 경우 훅·MCP·CLAUDE.md는 각자의 스위치로 **모든 mode에서**
   기본 차단된다. 켜지 않으면 `--safe-mode`가 남는다.
   OAuth와 명시한 model·effort는 어느 쪽이든 유지된다. 이것은 **구성 격리이지 filesystem
   sandbox가 아니며** default의 full-access와 공존한다.
-- claude 리뷰어의 셸은 명령 모양별 승인 판정을 거치지 않는다. `git -C`, PowerShell 변수·반복문,
+- claude 리뷰어의 셸은 명령 모양별 직접 파괴 명령 거부를 적용한다. `git -C`, PowerShell 변수·반복문,
   `node --test`를 포함한 명령을 직접 실행할 수 있다. Write·Edit·Agent 도구는 빠지지만 셸은 파일을
-  쓸 수 있다. 리뷰어의 쓰기는 brief로 금지한다. `--no-host-shell`은 Bash/PowerShell과 permission mode를 제거해
+  쓸 수 있다. 직접 규칙 밖의 쓰기는 brief와 사후 관측이 맡는다. `--no-host-shell`은 Bash/PowerShell과 permission mode를 제거해
   기본 `--tools=Read,Glob,Grep`만 남긴다. `--host-skills`도 켰다면 `Skill`은 남는다.
 - `--host-mcp`는 `--host-skills`와 함께 호출자의 MCP 도구를 연다. plan/review에서 셸이 열려 있으면
   들어온 MCP 도구도 승인 없이 실행된다. MCP를 닫으려면 `--no-host-mcp`를 쓴다.
@@ -430,7 +422,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor claude --operation text
 
 ```bash
 node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation text \
-  --brief brief.txt --cwd <작업 repo> --model grok-4.6 --effort medium \
+  --brief brief.txt --cwd <작업 repo> --model grok --effort medium \
   --out grok-result.json --err grok-stderr.txt
 ```
 
@@ -462,7 +454,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor devin --operation text 
 
 읽기 전용 계획·리뷰는 `--mode plan|review`를 붙인다. 두 mode는 쓰기 도구를 PreToolUse에서 막는
 같은 read-only config를 쓰되 `exec`는 열어 두어 리뷰어가 git·시험을 직접 돌린다(셸은 파일도 쓸 수 있어
-쓰기를 붙잡는 것은 brief의 금지 지시다 — claude 리뷰와 같은 자세). mode 생략은 차단 hook 없는
+쓰기는 brief로 금지하고 사후 관측으로 센다). mode 생략은 차단 hook 없는
 config의 전권 자세다. 세 호출 모두 비대화형 `dangerous`를 써 승인 입력을 기다리지 않는다.
 
 - brief는 `--prompt-file` 경로로만 전달하며 stdin과 argv 본문에는 싣지 않는다.
@@ -543,13 +535,14 @@ ffmpeg로 프레임을 추출한 뒤 그 프레임들을 `-i`로 전달한다(�
 7. **portable 영수증** — raw 영수증은 재현용 locator를 보존하므로 저장소 밖에 둔다.
    `SECOND_OPINION_PORTABLE_RECEIPT`는 raw와 독립적으로 opt-in하는 누적 JSONL sink다. 닫힌
    typed emitter가 raw를 필터링하지 않고 조립해 **디스패처가 소유한 locator 필드**를 구조적으로
-   배제한다. `hostIsolation`의 dispatcher 소유 config 경로도 portable 행에서는 안정적인 bundled label이다.
+   배제한다. `hostIsolation`의 dispatcher 소유 config 경로와 검증된 Claude 거부 규칙 목록도 portable 행에서는 안정적인 bundled label이다.
    자유 형식 vendor 문자열에는 민감한 텍스트가 남을 수 있으므로 공개 공유 전 내용을
    검토해야 한다.
    완료된 dispatch는 설정된 각 sink에 append를 한 번씩 독립 시도한다. portable I/O 실패는
    경로 없는 고정 경고만 남기는 fail-open이며 다른 sink나 dispatch exit를 바꾸지 않는다.
    정규화 후 같은 경로 또는 이미 존재하는 같은 파일은 spawn 전 exit 2지만, 이는 보안 경계가
-   아닌 평범한 오설정 방지다. exit 집합은 `0`·`2`·`3`·`4`·`124` 그대로다. `ts`는
+    아닌 평범한 오설정 방지다. 기존 exit 집합은 `0`·`2`·`3`·`4`·`124`이고,
+    자식이 성공한 plan/review의 변경 관측·관측 실패에는 각각 `5`·`6`이 추가된다. `ts`는
    타임스탬프일 뿐 상관 키가 아니다. 원자성·동일 행수·순서·행별 짝짓기와 항상 두 행을 보증하지 않는다.
    sink 해석 순서는 환경변수 > `~/.second-opinion/config.json`의 `receipt`·`portableReceipt` >
    없음이다. config가 없거나 깨졌으면 fail-open으로 무시하고 기본 경로를 만들지 않는다. config의
@@ -559,8 +552,10 @@ ffmpeg로 프레임을 추출한 뒤 그 프레임들을 `-i`로 전달한다(�
 
 ## 사용량 (선택)
 
-**이 스킬은 quota를 재지 않는다.** 사용량 계측은 호출자 소관이다 — madi 호출자는 `tools/usage-guard/`를 쓴다:
-`node tools/usage-guard/checkpoint.mjs --provider <codex|claude|grok|antigravity>`, 전체는 `snapshot-all.mjs`.
+**이 스킬은 quota를 재지 않는다.** 사용량 계측은 호출자 소관이다 — madi 호출자는 어느 프로젝트 폴더에서든
+`node "<madi-repo>/tools/usage-guard/checkpoint.mjs" --provider <codex|claude|grok|antigravity>`로 재고,
+전체 스냅샷은 `node "<madi-repo>/tools/usage-guard/snapshot-all.mjs"`로 읽는다. `<madi-repo>`는
+호출자가 설치한 Madi 저장소의 절대 경로로 바꾼다.
 벤더 OAuth source를 그 자리에서 읽는 advisory scheduler이고 gate가 아니라, 조회 실패가 작업을 막지 않는다.
 
 ⛔ **캐시된 수치로 잔량을 판단하지 마라.** 스냅샷에 시각이 붙어 있으면 그것부터 읽는다 —
@@ -576,3 +571,11 @@ ffmpeg로 프레임을 추출한 뒤 그 프레임들을 `-i`로 전달한다(�
 `reasoningOutputTokens`는 `outputTokens`의 내역이므로 따로 더하지 않는다.
 API provider는 캐시 입력을 보고하지 않는다(raw에는 `cachedInputTokens`가 없고 portable에는
 `null`). 이 공식을 API에 그대로 옮기면 캐시 입력을 이중차감할 수 있다.
+
+## 리뷰 셸 안전과 사후 관측
+
+Claude plan/review의 셸은 직접 `git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase`, `branch -d/-D`, 변경하는 `stash`(인자 없음·push/pop/apply/drop/clear), PowerShell `Remove-Item`·`rm/del/ri/erase/rd/rmdir`, Bash `rm/rmdir`를 거부한다. `&`, `;`, 파이프 조각도 거부하고 그 줄 전체를 막으며 `permission_denials`에 남긴다. 같은 호출의 다음 명령은 계속된다. git 읽기(`diff/log/status/show/rev-parse/blame/ls-files`, 브랜치 목록, stash list/show, `git -C` 읽기), PowerShell 읽기와 파이프, `node --test`·`node`·`node -e`, `Set-Content`·`Out-File`·리다이렉트·`New-Item`·`Copy-Item`·`Move-Item` 쓰기는 승인 없이 된다. 중첩 `cmd`/PowerShell/Node, .NET 삭제, 변경 하위 명령 앞의 `git -C`/`git -c`는 직접 규칙을 우회한다. 나머지는 brief의 금지 지시와 사후 관측이 맡는다. `--no-host-shell`은 셸과 permission mode를 제거한다.
+
+모든 벤더의 live `--mode plan|review`는 cwd Git 트리의 시작과 끝을 비교한다. 생김·바뀜·지워짐·스테이징, HEAD·브랜치 변경을 세며 기존 미커밋 파일은 다시 바뀌어야 센다. 호출 자신의 `--out`·`--err`와 영수증 파일, 무시 파일과 종료 전에 원복된 변경은 제외된다. 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽은 관측·복사하지 않는다. 커밋된 상태 그대로인 파일은 호출 전에 복사하지 않고 변경·삭제 때 호출 시작 시 커밋에서 Git이 되살린 내용을 보존한다. 줄바꿈·필터 변환 때문에 이 보존본은 호출 전 작업 트리 바이트와 다를 수 있다. 기존 미커밋 파일과 추적되지 않는 파일의 보존본은 호출 전 바이트 그대로다. `unchanged`·`changed`·`unavailable`(Git 아님)·`failed`(이유) 중 하나이고, `changed`는 리뷰어가 바꿨다는 귀속 판단이 아니다. raw 영수증은 경로·종류·HEAD/브랜치 전후·실패 이유와 바뀌거나 지워진 파일의 호출 전 내용 보존본 위치(기존 미커밋 내용 포함)를 남긴다. 관측 실패에서도 이미 떠 둔 보존본은 남긴다. 보존본이 남은 호출은 `~/.second-opinion/worktree-preservations.jsonl`에 그 위치와 시각을 쌓으며, 완료된 관측에서는 관측된 변경의 보존본만 남기고 자동 복원하지 않는다. 로그 쓰기 실패는 관측 결과와 경로를 유지한 채 따로 알린다. portable 영수증에는 결과와 변경 경로 수만 남으며 경로·보존본·실패 이유는 없다. `changed`는 stderr에 결과·개수와 HEAD·브랜치 변화, `failed`는 결과·이유를 한 줄로 낸다. 성공한 자식의 `changed`는 exit 5, `failed`는 exit 6으로 기존 0·2·3·4·124와 구별된다. 자식 실패·타임아웃은 원래 exit을 유지하고 관측은 영수증·stderr에 남긴다. `--out`은 유지된다. mode 생략·`--dry-run`에는 관측 결과가 없다.
+
+무시 파일, 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽, cwd Git 저장소 밖 파일은 관측·보존하지 않아 이 기능으로 호출 전 내용을 되찾을 수 없다.

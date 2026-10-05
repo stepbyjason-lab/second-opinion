@@ -316,14 +316,41 @@ export function applyVendorHostIsolationEnv(env = {}, options = {}) {
 // permission model — the vendor runs in the caller's real --cwd, and this
 // allowlist is what narrows the built-in tools.
 //
-// No command allow rules are passed to a plan/review shell. The built-in tool
-// list selects Bash/PowerShell, and bypassPermissions lets those tools execute
-// commands without a command-shape approval check. --no-host-shell removes the
-// shell and its permission mode together.
+// Deny rules match only direct command shapes. They intentionally do not parse
+// nested programs, git options before the subcommand, or arbitrary shell code.
+const REVIEW_DENIED_GIT = ["push", "reset", "clean", "checkout", "restore", "switch", "rm", "commit", "merge", "rebase"];
+const REVIEW_DENIED_DELETE = ["Remove-Item", "rm", "del", "ri", "erase", "rd", "rmdir"];
+export function reviewerShellDenyRules() {
+  const rules = [];
+  const commands = [
+    ...REVIEW_DENIED_GIT.map((word) => `git ${word}`),
+    "git branch -d", "git branch -D", "git stash push", "git stash pop",
+    "git stash apply", "git stash drop", "git stash clear",
+  ];
+  // A bare stash and the named mutators are denied. List/show stay available.
+  const prefixes = ["", "& ", "&", "*; ", "*;", "*| ", "*|", "*; & ", "*;&", "*| & ", "*|&"];
+  for (const tool of ["PowerShell", "Bash"]) {
+    for (const command of commands) {
+      for (const prefix of prefixes) {
+        // A word boundary matters: merge-base/tree and commit-graph are reads.
+        if (command === "git merge" || command === "git commit") {
+          for (const suffix of ["", " *", ";*", "|*"]) rules.push(`${tool}(${prefix}${command}${suffix})`);
+        } else rules.push(`${tool}(${prefix}${command}*)`);
+      }
+    }
+    for (const prefix of prefixes) rules.push(`${tool}(${prefix}git stash)`);
+    for (const command of REVIEW_DENIED_DELETE) {
+      if (tool === "Bash" && !["rm", "rmdir"].includes(command)) continue;
+      for (const prefix of prefixes) rules.push(`${tool}(${prefix}${command}*)`);
+    }
+  }
+  return rules;
+}
 //
 // The explicit tool list removes Write/Edit/Agent. When a shell is present,
-// bypassPermissions lets the reviewer run git and tests without command-shape
-// denials. A running shell can write; the brief's prohibition is the guard.
+// bypassPermissions lets reads, tests and file writes run without approval.
+// The direct destructive shapes above are denied; the brief and worktree
+// observation cover the remaining shell capabilities.
 // With host skills and MCP enabled, --tools still limits only built-in tools:
 // caller MCP tools can also execute without approval while the shell is open.
 export function claudeToolArgv(options) {
@@ -339,6 +366,7 @@ export function claudeToolArgv(options) {
   // Naming a shell tool alone is insufficient in a headless child. The explicit
   // tool list still controls which built-in tools are offered.
   if (shell === "open") argv.push("--permission-mode", "bypassPermissions");
+  if (shell === "open") argv.push("--disallowed-tools", reviewerShellDenyRules().join(","));
   return argv;
 }
 
@@ -384,7 +412,7 @@ export function buildVendorInvocation(options) {
     // (`-s read-only`), which this project does not use, so a --mode review call
     // still runs at whatever `sandbox_mode` the user's config sets. Measured: a
     // review dispatch recorded `sandbox: danger-full-access`. Callers must treat
-    // the brief's own prohibitions as the only guard here.
+    // the brief and post-call worktree observation as the guards here.
     const before = effectiveMode === "review" ? ["exec", "review"] : ["exec"];
     const after = [];
     if (operation === "image-generate") after.push("-s", "workspace-write");
@@ -461,8 +489,8 @@ export function buildVendorInvocation(options) {
     after.push("--print-timeout", `${options.timeout}s`);
   }
   if (model) after.push("--model", model);
-  // agy 1.1.26 split reasoning effort out of the model name: a bare `--model
-  // gemini-3.8-flash` now exits 1 with `requires --effort (available: low,
+  // agy 1.1.26 split reasoning effort out of the model name: a resolved model
+  // without effort now exits 1 with `requires --effort (available: low,
   // medium, high)`, while the older `-high` suffix still resolves. Forward the
   // slug and effort exactly as they arrive and let agy reconcile the two spellings —
   // rewriting the slug here would hide which of them the vendor actually honoured.

@@ -44,23 +44,20 @@ status·소요시간·`failureClass`를 표로 낸다. 결과를 저장·캐시�
 
 ### 모델 입력 정규화
 
-dispatcher는 `--effort`가 따로 없을 때 `--model 5.6 sol@ultra`의 마지막 `@ultra`를
+dispatcher는 `--effort`가 따로 없을 때 `--model sol@ultra`의 마지막 `@ultra`를
 effort로 분리한다. `light`·`very-high`·`maximum`은 각각 `low`·`xhigh`·`max`로 바뀌며,
 현재 Codex 전체 표면은 `low | medium | high | xhigh | max | ultra`이며 자동 라우팅은
 선택 모델이 카탈로그에서 광고한 지원값만 허용한다. Codex 모델 값은
 `CODEX_HOME/models_cache.json` 또는 기본 `~/.codex/models_cache.json`의 slug,
 display name, 논리 별칭을 대소문자·구분자 차이 없이 대조한다.
 
-예: `gpt 5.5` 또는 `5.5` → `gpt-5.5`.
-버전 없는 이름은 그 이름을 가진 slug 중 **버전이 가장 높은 것**으로 바뀐다 — `sol` →
-`gpt-6-sol`, `luna` → `gpt-6-luna`, `terra` → `gpt-5.6-terra`, `astra` → `gpt-6-astra`.
-`gpt-5.6-sol`과 `gpt-6-sol`이 함께 있어도 `sol`은 항상 최신이다.
+버전 없는 `sol`·`luna`·`terra`·`astra`는 각 가족의 최신 slug로 바뀐다. 실제 버전은 영수증 `model`에서 확인한다.
 Codex는 `-m sol`을 exit 1(*"The 'sol' model is not supported when using Codex with a ChatGPT
 account."*)로 거절하므로 원문을 넘기지 않는다. 버전을 적은 `gpt-5.6-sol`은 그대로 나간다.
 그 밖의 이름은 동순위 후보가 복수면 추측하지 않는다. 명시적 `--vendor codex` 호출에서 로컬
 cache를 읽지 못하거나 일치하지 않으면 원문을 전달해 Codex의 loud reject에 맡긴다.
 
-Codex cache에는 opencodex가 넣은 프록시 항목(`anthropic/claude-opus-5-5`·`xai/grok-4.7`처럼
+Codex cache에는 opencodex가 넣은 프록시 항목(`anthropic/…`·`xai/…`처럼
 공급자 네임스페이스를 단 슬러그, 설명 「Routed via opencodex → <공급자>」)도 있다. 디스패처는
 **opencodex 경유 항목으로 어떤 이름도 해석·라우팅하지 않는다** — 슬러그의 `/`나 그 설명 문구로
 알아보고 대조 대상에서 뺀다. `--vendor codex --model opus`·`pro`·`claude-opus-4-6`은 쓴 그대로
@@ -84,10 +81,11 @@ plan + 읽기 전용 입력 프로필을 사용한다. Codex에는 그 층이 �
 뿐인데 이 프로젝트는 샌드박스를 쓰지 않는다(맥락 전달이 어렵고 결과 품질이 떨어진다).
 `codex exec review --help`가 내놓는 옵션도 `--uncommitted`·`--base`처럼 **무엇을 볼지**를
 고르는 것이지 권한이 아니다. `--mode review`로 부른 호출의 sandbox 값은 mode가 아니라
-`~/.codex/config.toml`의 `sandbox_mode`에서 온다.
-→ **Codex 리뷰에서 파일을 지키는 것은 brief의 금지 지시뿐이다.** `--mode review`를
-읽기 전용 보증으로 계산하지 말고, 쓰기 금지가 중요하면 brief에 명시하고 호출 후
-`git status`로 확인한다.
+`~/.codex/config.toml`의 설정에서 온다.
+
+Codex 텍스트 호출의 sandbox와 approval은 디스패처가 정하지 않고 사용자의 `~/.codex/config.toml`의 `sandbox_mode`·`approval_policy`에서 상속된다. 명시 CLI 옵션·프로필·앱 세션 정책에 따라 실제 호출은 달라질 수 있으므로 config 한 줄로 단정하지 않는다. 발주 전에 stderr 실행 헤더의 sandbox·approval 줄을 확인하고, 구현 루프 전에 작업 폴더에 짧게 파일을 써서 쓰기가 되는지 확인한다. `danger-full-access`는 파일 접근 제한을 푸는 설정이며 OS 관리자 권한과 다르다. 사용자 동의로만 켜며 디스패처나 설치가 묵시적으로 켜지 않는다. 이 설정을 되돌리려면 추가한 `sandbox_mode`·`approval_policy` 두 줄만 지운다.
+→ **Codex 리뷰에서는 brief에 쓰기 금지를 명시하고 호출 후 작업 트리 관측 결과를 확인한다.**
+관측 결과는 변경 주체를 가리지 않는다. `--mode review`를 읽기 전용 보증으로 계산하지 않는다.
 
 ### 호스트 설정 격리 — 훅과 지시 문서
 

@@ -33,14 +33,7 @@ PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내�
   사용한다. 이 요청은 추론을 실행하지 않으며, dispatcher는 응답 중 모델 필드만 24시간
   cache에 저장하고 계정·조직 정보는 버린다. `--help` 문구를 모델 카탈로그로 해석하지 않는다.
 - `opus`·`sonnet`·`fable`·`haiku`처럼 버전 없는 이름은 initialize metadata가 광고한 slug 중
-  그 계열의 최신 버전으로 바꿔 전달한다(`opus` → `claude-opus-5-5`, `haiku` →
-  `claude-haiku-4-5-20251001`). 영수증 `model`에 실제 버전이, `modelRequested`에 준 이름이
-  남는다. 현재 metadata에서 발견한 family를 바탕으로
-  `opus 5`·`opus 4.8` 같은 versioned 이름을 정규 ID로 만들며 고정 family 목록은 없다.
-  AGY에도 정확한 `opus 4.6`·`sonnet 4.6` 항목이 있으므로 bare 입력은 AGY가 우선한다.
-  Claude Code를 원하면 `--vendor`를 생략한 `Claude Code opus 4.6`, 또는
-  `--vendor claude --model claude-opus-4-6`처럼 벤더를 고정한다. `Claude Code` 접두사는
-  자동 라우팅 힌트이므로 명시적 `--vendor`의 `--model` 값에는 붙이지 않는다.
+  그 계열의 최신 버전으로 바꿔 전달한다. 영수증 `model`에 실제 버전이, `modelRequested`에 준 이름이 남는다. 버전을 명시한 이름은 그대로 전달하며 정확한 카탈로그 항목이 family/version 추론보다 우선한다. Claude를 고르려면 `--vendor claude --model opus`로 벤더와 가족 이름을 준다. `Claude Code` 접두사는 자동 라우팅 힌트라 명시적 `--vendor`의 값에 붙이지 않는다.
 - `--model`과 `--effort`는 필수다. Claude CLI 2.1.215 기준 effort는
   `low | medium | high | xhigh | max`다.
 - `--out`과 `--err`도 필수다. raw JSON·stderr가 증거 봉투의 backend output이 된다.
@@ -54,7 +47,8 @@ PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내�
   완료된 dispatch는 설정된 각 sink에 append를 한 번씩 독립 시도한다. portable I/O 실패는
   경로 없는 고정 경고만 남기는 fail-open이며 다른 sink나 dispatch exit를 바꾸지 않는다.
   정규화 후 같은 경로 또는 이미 존재하는 같은 파일은 spawn 전 exit 2로 거부하지만, 이는
-  보안 경계가 아닌 평범한 오설정 방지다. exit 집합은 `0`·`2`·`3`·`4`·`124` 그대로다.
+  보안 경계가 아닌 평범한 오설정 방지다. 기존 exit 집합은 `0`·`2`·`3`·`4`·`124`이고,
+  자식이 성공한 plan/review의 변경 관측·관측 실패에는 각각 `5`·`6`이 추가된다.
   `ts`는 타임스탬프일 뿐 상관 키가 아니다. 원자성·동일 행수·순서·행별 짝짓기와 항상 두 행을 보증하지 않는다.
 - Claude 결과가 exit 0이어도 빈 결과, 깨진 JSON, `is_error`, modelUsage 부재, 요청과 다른
   실제 model family는 exit 4로 fail-closed한다. raw output은 그대로 보존한다.
@@ -99,14 +93,14 @@ Write·Edit·Agent는 제공하지 않지만 셸은 파일을 쓸 수 있으므�
 두 이름은 플랫폼별 셸 등록을 지원한다. `--permission-mode bypassPermissions`로 명령을 승인
 대기 없이 실행한다.
 
-Write·Edit·Agent 도구는 제공하지 않지만 셸은 파일을 쓸 수 있다. 리뷰어의 쓰기를 금지하는 것은
-brief의 지시다. 셸과 그 permission mode를 함께 없애려면 `--no-host-shell`을 쓴다. 기본 도구는
+Write·Edit·Agent 도구는 제공하지 않지만 셸은 파일을 쓸 수 있다. 직접 파괴 명령 규칙은
+나열된 명령만 거부하며 다른 쓰기는 실행된다. brief의 금지 지시와 사후 관측이 나머지를 맡는다. 셸과 그 permission mode를 함께 없애려면 `--no-host-shell`을 쓴다. 기본 도구는
 `--tools=Read,Glob,Grep`이고, `--host-skills`도 명시했다면 `Skill`은 남는다.
 
 ### 리뷰어의 시험 실행
 
-열린 셸에서는 `git -C`와 PowerShell 변수·반복문, `node --test`를 포함한 명령을 직접 실행한다.
-명령 모양별 거부를 피하기 위한 brief 안내는 필요하지 않다. 셸이 여는 쓰기 능력은 brief로 금지한다.
+열린 셸에서는 `git -C` 읽기·`git merge-base`·`git merge-tree`, PowerShell 변수·반복문, `node --test`를 포함한 명령을 직접 실행한다.
+읽기·시험을 열기 위한 brief 안내는 필요하지 않다. 직접 파괴 명령은 거부되고 다른 쓰기는 brief와 사후 관측이 맡는다.
 
 `--safe-mode`는 **`--host-skills`를 주지 않은 모든 호출**에 남는다. 이것은 **구성 격리**
 (대상 프로젝트의 CLAUDE.md·hook·plugin·MCP 비활성)이지 filesystem sandbox가 아니며,
@@ -159,3 +153,11 @@ nested Claude 호출은 풀 세션이다. 모델과 effort를 생략하지 말�
 
 native·npm·winget을 섞지 않는다. Windows에서 `.cmd`/`.bat`만 발견되고 native
 `claude.exe`가 없으면 dispatcher는 channel mixing으로 거부한다.
+
+## 리뷰 셸 안전과 사후 관측
+
+Claude plan/review 셸은 직접 `git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase`, `branch -d/-D`, 변경 `stash`(인자 없음·push/pop/apply/drop/clear), PowerShell `Remove-Item`·`rm/del/ri/erase/rd/rmdir`, Bash `rm/rmdir`를 거부한다. `&`·`;`·파이프 조각도 거부하고 그 줄 전체를 막아 `permission_denials`에 남긴다. 다음 명령은 계속된다. git 읽기(`diff/log/status/show/rev-parse/blame/ls-files`, 브랜치 목록, stash list/show, `git -C` 읽기), PowerShell 읽기·파이프, `node --test`·`node`·`node -e`, `Set-Content`·`Out-File`·리다이렉트·`New-Item`·`Copy-Item`·`Move-Item` 쓰기는 승인 없이 된다. 중첩 `cmd`/PowerShell/Node, .NET 삭제, 변경 하위 명령 앞의 `git -C`/`git -c`는 직접 규칙을 우회한다. 나머지는 brief 금지 지시와 사후 관측이 맡는다. `--no-host-shell`은 셸과 permission mode를 제거한다.
+
+모든 벤더의 live plan/review는 cwd Git 작업 트리 전후를 비교한다. 생김·바뀜·지워짐·스테이징과 HEAD·브랜치 변경을 세며 기존 미커밋 파일은 다시 바뀔 때만 센다. 이 호출 자신의 `--out`·`--err`와 영수증 파일, 무시 파일, 끝나기 전 원복된 변경은 제외된다. 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽은 관측·복사하지 않는다. 커밋된 상태 그대로인 파일은 호출 전에 복사하지 않고 변경·삭제 때 호출 시작 시 커밋에서 Git이 되살린 내용을 보존한다. 줄바꿈·필터 변환 때문에 이 보존본은 호출 전 작업 트리 바이트와 다를 수 있다. 기존 미커밋 파일과 추적되지 않는 파일의 보존본은 호출 전 바이트 그대로다. 결과는 `unchanged`·`changed`·`unavailable`(Git 아님)·`failed`(이유)이고, 변경 관측은 누가 바꿨는지 판정하지 않는다. raw 영수증에는 경로·종류·HEAD/브랜치 전후·실패 이유·바뀌거나 지워진 파일의 호출 전 내용 보존본 위치(기존 미커밋 내용 포함)가 남는다. 관측 실패에서도 이미 떠 둔 보존본은 남긴다. 보존본이 남은 호출은 `~/.second-opinion/worktree-preservations.jsonl`에 그 위치와 시각을 쌓는다. 로그 쓰기 실패는 관측 결과와 경로를 지우지 않고 따로 알린다. 완료된 관측에서는 변경 관측으로 센 보존본만 남고 자동 복원하지 않는다. portable 영수증에는 결과와 변경 경로 수만 남으며 경로·보존본·실패 이유는 없다. `changed`는 stderr 한 줄에 결과·개수와 HEAD·브랜치 변화를, `failed`는 결과·이유를 알린다. 자식 성공이면 exit 5/6으로 기존 0·2·3·4·124와 구별되고, 자식 실패·타임아웃이면 자식 exit을 유지한 채 영수증·stderr에 관측 결과가 남는다. `--out`은 그대로다. mode 생략·`--dry-run`에는 관측 결과가 없다.
+
+무시 파일, 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽, cwd Git 저장소 밖 파일은 관측·보존하지 않아 이 기능으로 호출 전 내용을 되찾을 수 없다.

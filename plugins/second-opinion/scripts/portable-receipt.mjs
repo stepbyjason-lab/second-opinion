@@ -1,12 +1,12 @@
 // Portable receipts are assembled only from the closed, typed arguments below.
 // They are not derived by copying or filtering the private receipt. Dispatcher-
 // owned locator fields therefore have no input seam here. hostIsolation keeps
-// typed posture flags while replacing dispatcher-owned config paths with stable
-// bundled labels. Free-form vendor vocabulary can still contain sensitive text
+// typed posture flags while replacing dispatcher-owned config paths and the
+// validated Claude deny-rule vector with stable bundled labels. Free-form vendor vocabulary can still contain sensitive text
 // and needs review before sharing.
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { AGY_NATIVE_READONLY_PROFILE, DISPATCH_MODES, OPERATIONS, VENDORS } from "./vendor-policy.mjs";
+import { AGY_NATIVE_READONLY_PROFILE, DISPATCH_MODES, OPERATIONS, VENDORS, reviewerShellDenyRules } from "./vendor-policy.mjs";
 
 // Shared parser/help/portable boundary prevents divergent acceptance. The token
 // length limit is exported for the same reason the count is: the parser rejects
@@ -56,7 +56,8 @@ function expectedTotalValue(value) {
 }
 // The invocation vector used to keep caller configuration out or to select the
 // vendor's permission/tool posture. Portable rows retain the flags and env but
-// replace dispatcher-owned config paths with stable bundled labels. A valid
+// replace dispatcher-owned config paths and the validated Claude deny vector
+// with stable bundled labels. A valid
 // dry-run carries its planned vector. Other pre-spawn failures carry two empty
 // arrays. This records dispatcher inputs, not claims about child enforcement.
 const MAX_HOST_ISOLATION_ENTRIES = 32;
@@ -65,7 +66,17 @@ function hostIsolationValue(value, vendor) {
   if (value === null || value === undefined) return { argv: [], env: [] };
   if (typeof value !== "object" || Array.isArray(value)) invalid();
   for (const key of Object.keys(value)) if (key !== "argv" && key !== "env") invalid();
-  const argv = hostIsolationList(value.argv);
+  const rawArgv = value.argv;
+  if (!Array.isArray(rawArgv)) invalid();
+  const projectedArgv = [...rawArgv];
+  if (vendor === "claude") {
+    const flag = projectedArgv.indexOf("--disallowed-tools");
+    if (flag !== -1) {
+      if (projectedArgv[flag + 1] !== reviewerShellDenyRules().join(",")) invalid();
+      projectedArgv[flag + 1] = "bundled:reviewer-shell-deny-rules";
+    }
+  }
+  const argv = hostIsolationList(projectedArgv);
   if (vendor === "devin") {
     const labels = new Map([
       ["devin-isolated-config.json", "bundled:devin-isolated-config.json"],
@@ -227,6 +238,7 @@ export function buildPortableReceipt(
   outputChecksValue = null,
   expectedTotal = null,
   hostIsolation = null,
+  worktreeObservation = null,
 ) {
   const timestamp = string(ts, { max: 32 });
   try { if (new Date(timestamp).toISOString() !== timestamp) invalid(); } catch { invalid(); }
@@ -269,6 +281,10 @@ export function buildPortableReceipt(
     outputChecks: outputChecks(outputChecksValue),
     expectedTotal: expectedTotalValue(expectedTotal),
     hostIsolation: hostIsolationValue(hostIsolation, vendorValue),
+    ...(worktreeObservation ? { worktreeObservation: {
+      status: label(worktreeObservation.status, new Set(["unchanged", "changed", "unavailable", "failed"])),
+      ...(worktreeObservation.status === "changed" ? { pathCount: integer(worktreeObservation.pathCount) } : {}),
+    } } : {}),
     attempts: attemptsValue,
     attemptWaitsMs: waitValues,
     successfulAttempt: successfulAttemptValue,

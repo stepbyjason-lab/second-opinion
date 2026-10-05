@@ -4,7 +4,7 @@
 
 ```bash
 node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation text \
-  --brief brief.txt --cwd <작업 repo> --model grok-4.6 --effort medium \
+  --brief brief.txt --cwd <작업 repo> --model grok --effort medium \
   --out grok-result.json --err grok-stderr.txt
 ```
 
@@ -110,10 +110,7 @@ Harness Compatibility
 
 ## 모델
 
-`grok models` 결과: `grok-4.7`(default) · `grok-4.7-build-fast` · `grok-4.6` · `grok-4.5`.
-버전 없는 `--model grok`은 grok이 `unknown model id`로 거절하므로, dispatcher가 이 목록에서
-가장 높은 버전의 꼬리 없는 라인(`grok-4.7`, `grok-4.7-build-fast` 아님)으로 바꿔 넘긴다.
-요청 모델과 `modelUsage` 키가 접두로 맞으면 통과한다 (`grok-4.6` ↔ `grok-4.6-build`).
+예시는 `--model grok --effort medium`을 쓴다. 디스패처가 `grok models` 카탈로그에서 그 가족의 가장 높은 버전 중 effort·속도 꼬리 없는 라인을 선택하며, 실제 버전은 영수증 `model`에서 확인한다. 요청 모델과 `modelUsage` 키의 실행 접미사는 같은 모델 귀속으로 처리한다.
 모르는 모델은 fail-closed. 조용한 강등 없음.
 
 ## 복구
