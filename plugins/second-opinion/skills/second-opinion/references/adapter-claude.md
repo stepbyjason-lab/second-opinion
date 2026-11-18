@@ -20,6 +20,8 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor claude --operation text
   --out claude-result.json --err claude-stderr.txt
 ```
 
+예시의 `--model opus`는 이 판의 카탈로그에서 `claude-opus-5-5`로 풀린다. 다른 가족은 `sonnet`→`claude-sonnet-5-5`, `fable`→`claude-fable-5-2`, `haiku`→`claude-haiku-5-5`이고, 카탈로그에는 `claude-opus-4-8`·`claude-opus-4-7`·`claude-opus-4-6`·`claude-sonnet-4-6`·`claude-haiku-4-5-20251001` 같은 이전 판도 있다. 실제로 나간 ID는 영수증 `model`에서 확인한다.
+
 같은 실제 project cwd를 읽는 plan/review는 각각 `--mode plan|review`를 추가한다. 둘 다
 native plan workflow를 켜지 않고 `Read,Glob,Grep` + 셸(git 조회·`node` 실행)로 번역되며, receipt의
 `requestedMode`·`effectiveMode`는 각각 plan/review로 보존된다. mode 생략은 아래 full-access
@@ -47,8 +49,9 @@ PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내�
   완료된 dispatch는 설정된 각 sink에 append를 한 번씩 독립 시도한다. portable I/O 실패는
   경로 없는 고정 경고만 남기는 fail-open이며 다른 sink나 dispatch exit를 바꾸지 않는다.
   정규화 후 같은 경로 또는 이미 존재하는 같은 파일은 spawn 전 exit 2로 거부하지만, 이는
-  보안 경계가 아닌 평범한 오설정 방지다. 기존 exit 집합은 `0`·`2`·`3`·`4`·`124`이고,
-  자식이 성공한 plan/review의 변경 관측·관측 실패에는 각각 `5`·`6`이 추가된다.
+  보안 경계가 아닌 평범한 오설정 방지다. 디스패처 자체의 exit 집합은 `0`·`2`·`3`·`4`·`124`(실패한 벤더 자식은 자기 코드, 예: `1`)이고,
+  자식이 성공한 plan/review의 변경 관측·관측 실패에는 각각 `5`·`6`이, `bypassPermissions`를 요청한
+  claude 호출의 실제 권한 모드가 다르거나 확인되지 않으면 `7`이 추가된다.
   `ts`는 타임스탬프일 뿐 상관 키가 아니다. 원자성·동일 행수·순서·행별 짝짓기와 항상 두 행을 보증하지 않는다.
 - Claude 결과가 exit 0이어도 빈 결과, 깨진 JSON, `is_error`, modelUsage 부재, 요청과 다른
   실제 model family는 exit 4로 fail-closed한다. raw output은 그대로 보존한다.
@@ -104,11 +107,11 @@ Write·Edit·Agent 도구는 제공하지 않지만 셸은 파일을 쓸 수 있
 
 `--safe-mode`는 **`--host-skills`를 주지 않은 모든 호출**에 남는다. 이것은 **구성 격리**
 (대상 프로젝트의 CLAUDE.md·hook·plugin·MCP 비활성)이지 filesystem sandbox가 아니며,
-full-access와 공존한다 — `claude --help` 2.1.251은 customization 비활성만 설명하고 내장
+full-access와 공존한다 — `claude --help`는 customization 비활성만 설명하고 내장
 도구에는 아무 말도 하지 않는다.
 
 `--host-skills`를 주면 그 스위치 하나가 빠진다. 스킬을 열려면 다른 길이 없다 —
-`--disable-slash-commands`의 정의문이 `claude --help` 2.1.251에서 **"Disable all skills"**
+`--disable-slash-commands`의 정의문이 `claude --help`에서 **"Disable all skills"**
 이고, `--safe-mode`도 skills를 따로 끄기 때문에 **둘 다** 빠져야 스킬이 산다. 그래서 그
 스위치가 하던 일이 각각의 좁은 레버로 다시 세워진다.
 
@@ -127,8 +130,36 @@ full-access와 공존한다 — `claude --help` 2.1.251은 customization 비활�
 들어온 MCP 도구도 승인 없이 실행된다. 셸을 닫으려면 `--no-host-shell`, MCP를 닫으려면
 `--no-host-mcp`를 쓴다.
 
-⚠ **`--host-skills`는 호출자의 권한 규칙도 열 수 있다.** `--safe-mode`가 빠지면 user settings의
-`permissions.allow`가 자식에게 전달될 수 있다. 이 플래그를 쓸 때는 호출자 설정을 확인한다.
+⚠ **`--host-skills`는 호출자의 권한 규칙도 열 수 있다.** `--safe-mode`가 빠지면 호스트 설정의 권한 키가
+자식에게 전달될 수 있다. `permissions.allow`도 전달될 수 있으며, bypass가 막혀 다른 모드로 돌 때
+승인 없이 실행되는 범위에 영향을 줄 수 있다. `permissions.deny`는 리뷰어 셸에도 적용되어 디스패처의 직접 파괴 명령 거부 규칙과 합쳐진다.
+`permissions.disableBypassPermissionsMode`와 `defaultMode`는 아래 절처럼 요청한 권한 모드를 바꾼다.
+이 플래그를 쓸 때는 호출자 설정을 확인한다. 호스트 설정이 막지 않는 한 디스패처의 거부 규칙과
+`bypassPermissions`는 `--host-skills`에서도 기본 갈래와 같게 동작한다.
+
+### 호스트 설정이 권한 모드를 바꿀 때
+
+호스트 Claude 설정에 `permissions.disableBypassPermissionsMode: "disable"`이 있으면 디스패처가 넘긴
+`--permission-mode bypassPermissions`(또는 `--dangerously-skip-permissions`)는 적용되지 않는다. 자식은
+병합된 설정의 `defaultMode`로 돌기 때문에 셸 명령이 거부되는데도 호출은 exit 0으로 끝날 수 있다.
+
+디스패처는 설정 파일을 읽어 추측하지 않는다. `bypassPermissions`를 요청한 모든 호출(셸을 연 plan/review,
+`--mode`를 생략한 호출)에서 claude를 `--output-format stream-json --verbose`로 부르고, 시작 이벤트
+(`system/init`)의 `permissionMode`를 요청한 값과 비교한다.
+
+- 같다 — 호출자에게 달라지는 것이 없다. `--out`은 결과 줄 한 줄과 줄바꿈으로 지금과 같은 형식이고,
+  `--expect-output`은 그 결과 줄에서만 찾는다. exit·stderr·영수증 필드도 그대로다(raw 영수증의 `argv`와
+  dry-run에는 바뀐 출력 형식 인자가 그대로 보인다).
+- 다르다 — exit 7. stderr에 `dispatch permission mode differs: requested bypassPermissions, the child reported <실제 모드>`가 나온다.
+- 확인 못 한다(시작 이벤트나 `permissionMode`가 없음) — 같은 exit 7. stderr는
+  `dispatch permission mode unconfirmed`로 「다름」과 구별해 적는다.
+
+다르거나 확인 못 했을 때 raw·portable 영수증에 `permissionMode {requested, actual, status}`가 더해진다
+(`status`는 `different`·`unconfirmed`이고 확인 못 하면 `actual`은 `null`). 자식이 실패했거나 결과 검증·
+`--expect-output` 검사로 exit 4가 됐으면 그 exit를 유지하고, 그 밖에는 7이 작업 트리 관측의 5·6보다
+앞선다. 관측 결과는 영수증·stderr에 그대로 남는다. `--no-host-shell` 호출은 bypass를 요청하지 않아 이
+확인을 받지 않는다. 시작 이벤트의 나머지(계정·경로 정보)는 `--out`·영수증·stderr 어디에도 저장하지 않고,
+결과 줄이 없으면 `--out`에 이벤트 흐름을 대신 쓰지 않는다.
 
 켤 때는 개인 스킬과 그 설명 텍스트도 함께 들어온다. 호출당 범위를 좁히는 스위치는 없다 —
 `strictPluginOnlyCustomization`은 machine 단위 `managed-settings.json` 키라 호출마다 지정할 수
@@ -156,8 +187,8 @@ native·npm·winget을 섞지 않는다. Windows에서 `.cmd`/`.bat`만 발견�
 
 ## 리뷰 셸 안전과 사후 관측
 
-Claude plan/review 셸은 직접 `git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase`, `branch -d/-D`, 변경 `stash`(인자 없음·push/pop/apply/drop/clear), PowerShell `Remove-Item`·`rm/del/ri/erase/rd/rmdir`, Bash `rm/rmdir`를 거부한다. `&`·`;`·파이프 조각도 거부하고 그 줄 전체를 막아 `permission_denials`에 남긴다. 다음 명령은 계속된다. git 읽기(`diff/log/status/show/rev-parse/blame/ls-files`, 브랜치 목록, stash list/show, `git -C` 읽기), PowerShell 읽기·파이프, `node --test`·`node`·`node -e`, `Set-Content`·`Out-File`·리다이렉트·`New-Item`·`Copy-Item`·`Move-Item` 쓰기는 승인 없이 된다. 중첩 `cmd`/PowerShell/Node, .NET 삭제, 변경 하위 명령 앞의 `git -C`/`git -c`는 직접 규칙을 우회한다. 나머지는 brief 금지 지시와 사후 관측이 맡는다. `--no-host-shell`은 셸과 permission mode를 제거한다.
+Claude plan/review 셸은 직접 `git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase`, `branch -d/-D/--delete`, 변경 `stash`(인자 없음·옵션으로 시작하는 형태·push/save/pop/apply/drop/clear/branch), PowerShell `Remove-Item`·`rm/del/ri/erase/rd/rmdir`, Bash `rm/rmdir`를 거부한다. `git stash`의 help·version 형태(`-h`·`--help`·`--version`)도 거부된다 — argv 여유를 지키려는 의도된 대가이며, 도움말은 `git help stash`로 본다. `&`·`;`·파이프 조각도 거부하고 그 줄 전체를 막아 `permission_denials`에 남긴다. 다음 명령은 계속된다. git 읽기(`diff/log/status/show/rev-parse/blame/ls-files`, 브랜치 목록, stash list/show, `git -C` 읽기), PowerShell 읽기·파이프, `node --test`·`node`·`node -e`, `Set-Content`·`Out-File`·리다이렉트·`New-Item`·`Copy-Item`·`Move-Item` 쓰기는 승인 없이 된다. 중첩 `cmd`/PowerShell/Node, .NET 삭제, 변경 하위 명령 앞의 `git -C`/`git -c`는 직접 규칙을 우회한다. 나머지는 brief 금지 지시와 사후 관측이 맡는다. `--no-host-shell`은 셸과 permission mode를 제거한다.
 
-모든 벤더의 live plan/review는 cwd Git 작업 트리 전후를 비교한다. 생김·바뀜·지워짐·스테이징과 HEAD·브랜치 변경을 세며 기존 미커밋 파일은 다시 바뀔 때만 센다. 이 호출 자신의 `--out`·`--err`와 영수증 파일, 무시 파일, 끝나기 전 원복된 변경은 제외된다. 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽은 관측·복사하지 않는다. 커밋된 상태 그대로인 파일은 호출 전에 복사하지 않고 변경·삭제 때 호출 시작 시 커밋에서 Git이 되살린 내용을 보존한다. 줄바꿈·필터 변환 때문에 이 보존본은 호출 전 작업 트리 바이트와 다를 수 있다. 기존 미커밋 파일과 추적되지 않는 파일의 보존본은 호출 전 바이트 그대로다. 결과는 `unchanged`·`changed`·`unavailable`(Git 아님)·`failed`(이유)이고, 변경 관측은 누가 바꿨는지 판정하지 않는다. raw 영수증에는 경로·종류·HEAD/브랜치 전후·실패 이유·바뀌거나 지워진 파일의 호출 전 내용 보존본 위치(기존 미커밋 내용 포함)가 남는다. 관측 실패에서도 이미 떠 둔 보존본은 남긴다. 보존본이 남은 호출은 `~/.second-opinion/worktree-preservations.jsonl`에 그 위치와 시각을 쌓는다. 로그 쓰기 실패는 관측 결과와 경로를 지우지 않고 따로 알린다. 완료된 관측에서는 변경 관측으로 센 보존본만 남고 자동 복원하지 않는다. portable 영수증에는 결과와 변경 경로 수만 남으며 경로·보존본·실패 이유는 없다. `changed`는 stderr 한 줄에 결과·개수와 HEAD·브랜치 변화를, `failed`는 결과·이유를 알린다. 자식 성공이면 exit 5/6으로 기존 0·2·3·4·124와 구별되고, 자식 실패·타임아웃이면 자식 exit을 유지한 채 영수증·stderr에 관측 결과가 남는다. `--out`은 그대로다. mode 생략·`--dry-run`에는 관측 결과가 없다.
+모든 벤더의 live plan/review는 cwd Git 작업 트리 전후를 비교한다. 생김·바뀜·지워짐·스테이징과 HEAD·브랜치 변경을 세며 기존 미커밋 파일은 다시 바뀔 때만 센다. 이 호출 자신의 `--out`·`--err`와 영수증 파일, 무시 파일, 끝나기 전 원복된 변경은 제외된다. 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽은 관측·복사하지 않는다. 커밋된 상태 그대로인 파일은 호출 전에 복사하지 않고 변경·삭제 때 호출 시작 시 커밋에서 Git이 되살린 내용을 보존한다. 줄바꿈·필터 변환 때문에 이 보존본은 호출 전 작업 트리 바이트와 다를 수 있다. 기존 미커밋 파일과 추적되지 않는 파일의 보존본은 호출 전 바이트 그대로다. 결과는 `unchanged`·`changed`·`unavailable`(Git 아님)·`failed`(이유)이고, 변경 관측은 누가 바꿨는지 판정하지 않는다. raw 영수증에는 경로·종류·HEAD/브랜치 전후·실패 이유·바뀌거나 지워진 파일의 호출 전 내용 보존본 위치(기존 미커밋 내용 포함)가 남는다. 관측 실패에서도 이미 떠 둔 보존본은 남긴다. 보존본이 남은 호출은 `~/.second-opinion/worktree-preservations.jsonl`에 그 위치와 시각을 쌓는다. 로그 쓰기 실패는 관측 결과와 경로를 지우지 않고 따로 알린다. 완료된 관측에서는 변경 관측으로 센 보존본만 남고 자동 복원하지 않는다. portable 영수증에는 결과와 변경 경로 수만 남으며 경로·보존본·실패 이유는 없다. `changed`는 stderr 한 줄에 결과·개수와 HEAD·브랜치 변화를, `failed`는 결과·이유를 알린다. 자식 성공이면 exit 5/6으로 기존 0·2·3·4·124와 구별되고(실제 권한 모드가 다르거나 확인되지 않아 exit 7이 되면 7이 앞선다), 자식 실패·타임아웃이면 자식 exit을 유지한 채 영수증·stderr에 관측 결과가 남는다. `--out`은 그대로다. mode 생략·`--dry-run`에는 관측 결과가 없다.
 
 무시 파일, 추적하지 않는 중첩 Git 저장소·하위 모듈의 안쪽, cwd Git 저장소 밖 파일은 관측·보존하지 않아 이 기능으로 호출 전 내용을 되찾을 수 없다.

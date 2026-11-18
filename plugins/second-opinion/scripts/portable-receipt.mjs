@@ -93,8 +93,8 @@ function hostIsolationValue(value, vendor) {
 }
 function hostIsolationList(value) {
   if (!Array.isArray(value) || value.length > MAX_HOST_ISOLATION_ENTRIES) invalid();
-  // Flags and NAME=value pairs are short. The cap is here so this field cannot
-  // become a place free-form vendor text ends up in a portable row.
+  // Flags and NAME=value pairs are short. The cap only bounds each entry; the
+  // dispatcher builds these vectors itself, and nothing here checks their shape.
   return value.map((entry) => string(entry, { max: MAX_HOST_ISOLATION_ENTRY_BYTES }));
 }
 function string(value, { nullable = false, max = MAX_FREE_STRING } = {}) {
@@ -134,6 +134,31 @@ function completionLimit(value) {
     status: label(value.status, COMPLETION_STATUSES),
   };
 }
+// Requested and reported permission mode of a call whose child did not confirm the
+// requested one (different, or unconfirmed when no valid mode was reported). The
+// reported value is a short mode name or null (none reported, or one that failed the name check);
+// nothing else from the child's start event has a place here.
+function permissionModeRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
+  if (Object.keys(value).some((key) => !["requested", "actual", "status"].includes(key))) invalid();
+  const actual = string(value.actual, { nullable: true, max: 32 });
+  if (actual !== null && !/^[A-Za-z][A-Za-z0-9_-]*$/.test(actual)) invalid();
+  return {
+    requested: string(value.requested, { max: 32 }),
+    actual,
+    status: label(value.status, new Set(["different", "unconfirmed"])),
+  };
+}
+// A tool the vendor auto-denied in headless mode before ending without output.
+// Only the tool name is kept; the vendor never reports the target.
+function vendorDenialRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
+  if (Object.keys(value).some((key) => !["tool", "source"].includes(key))) invalid();
+  const tool = string(value.tool, { nullable: true, max: 64 });
+  if (tool !== null && !/^[a-z][a-z0-9_]*$/.test(tool)) invalid();
+  return { tool, source: label(value.source, new Set(["agy-stderr"])) };
+}
+
 function usageRecord(value) {
   if (value === null) return null;
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
@@ -239,6 +264,8 @@ export function buildPortableReceipt(
   expectedTotal = null,
   hostIsolation = null,
   worktreeObservation = null,
+  permissionMode = null,
+  vendorDenial = null,
 ) {
   const timestamp = string(ts, { max: 32 });
   try { if (new Date(timestamp).toISOString() !== timestamp) invalid(); } catch { invalid(); }
@@ -285,6 +312,8 @@ export function buildPortableReceipt(
       status: label(worktreeObservation.status, new Set(["unchanged", "changed", "unavailable", "failed"])),
       ...(worktreeObservation.status === "changed" ? { pathCount: integer(worktreeObservation.pathCount) } : {}),
     } } : {}),
+    ...(permissionMode ? { permissionMode: permissionModeRecord(permissionMode) } : {}),
+    ...(vendorDenial ? { vendorDenial: vendorDenialRecord(vendorDenial) } : {}),
     attempts: attemptsValue,
     attemptWaitsMs: waitValues,
     successfulAttempt: successfulAttemptValue,

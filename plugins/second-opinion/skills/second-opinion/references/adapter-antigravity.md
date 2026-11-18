@@ -2,8 +2,6 @@
 
 기본 커맨드는 SKILL.md fast-path 참조.
 
-금지(하지마) 규칙에는 근본원인(버전·버그·환경)을 함께 적는다 — 원인이 바뀌면 우회 해제 여부를 판단할 수 있다.
-
 ## 텍스트 과업 세부
 
 ### 명시적 plan/review mode
@@ -20,6 +18,14 @@ native 파일 읽기·목록·검색만 사용하고 terminal·command·shell·`
 receipt의 `inputProfile`에서 확인한다. 그래도 auto-denial 뒤 0바이트가 반환되면
 dispatcher는 provider exit 0을 성공으로 승격하지 않고 exit 4로 닫는다.
 
+**plan/review는 `--cwd` 안만 읽는다.** 작업 폴더 밖 파일을 `read_file`로 읽으려 하면 agy가 헤드리스에서
+자동 거부하고, 그때까지의 작업을 버린 채 출력 없이
+끝낸다. stderr 원문은 `jetski: no output produced — a tool required the "read_file" permission that headless
+mode cannot prompt for, so it was auto-denied.`이다. `--err`를 준 호출이면 dispatcher가 이 문장에서 도구
+이름을 뽑아 `dispatch agy permission denied` 줄과 영수증 `vendorDenial`로 남긴다. 리뷰에 필요한 파일은
+`--cwd` 안에 두거나 brief에 싣는다. 밖 읽기를 여는 플래그(`--add-dir` 추가)는 쓰기 범위까지 넓힐 수 있어
+제공하지 않는다.
+
 - **brief는 무-플래그 stdin으로** (파일 리다이렉트) — 대용량 입력도 통과하고, argv 경로의
   30,000자 한계가 없다. 파일 리다이렉트가 stdin을 닫아주므로 hang 걱정도 없다. stdin은
   미문서화(#525/#542)라 자동업데이트로 다시 깨질 수 있으므로, 대형 입력이나 재파손 시
@@ -34,13 +40,16 @@ dispatcher는 provider exit 0을 성공으로 승격하지 않고 exit 4로 닫�
 - ⚠️ argv로 줄 때(`-p "$(cat brief.txt)"`)만 적용되는 함정 둘: **`</dev/null` 필수**
   (stdin 안 닫으면 무한 hang) + **30,000자 한계** (Windows CreateProcess) — 특별한
   이유가 없으면 stdin 경로를 기본으로 쓸 것
-- **effort 축 분리 (agy 1.1.26 이상)** — 예시는 `--model gemini --effort high`를 쓴다. 디스패처가 카탈로그의 최신 버전 slug로 해석하며 effort 꼬리는 붙이지 않는다. 별도 effort는 그대로 전달하고, 생략하면 대신 채우지 않는다.
-- 버전을 지정한 slug와 옛 effort 접미사도 그대로 전달한다. 옛 접미사와 별도 effort를 섞으면 벤더가 exit 1로 거부하고, effort 없는 꼬리 없는 slug도 거부한다. 모르는·깨진 이름은 available 목록과 exit code로 확인한다.
-- `agy models`는 정규 slug를, 피커는 디스플레이 라벨을 보여주며 둘 다 입력으로 받는다. 재현 시 가족 이름과 effort를 명시하고 영수증 `model`에서 실제 버전을 확인한다. 기본 모델은 계정 쪽에서 바뀔 수 있다.
+- AGY의 모델 생략과 버전 없는 `gemini`는 Gemini 4 Hydrogen으로 고정한다. 이 기본 선택에서 effort를 생략하면 `gemini-4-hydrogen-high`를 전달한다. 이름으로 명시한 Gemini 4 모델(`argon`·`hydrogen`·`carbon`, `gemini-4-argon` 같은 기본 ID)도 이름에도 `--effort`에도 effort가 없으면 카탈로그와 상관없이 `-high`를 붙인다. 모델명 없는 Gemini 4(`gemini-4`·`Gemini 4`·`gemini-4-high`)는 exit 2로 거부하고, 메시지에 세 ID를 보인다. 이름에 Gemini 4나 Argon·Hydrogen·Carbon이 들어가면(자리와 상관없이) 허용 목록으로 판정한다. 이름을 소문자로 바꾸고 문자·숫자가 아닌 것을 모두 뺀 뒤, 「(선택) agy·antigravity 접두어 + (선택) gemini 또는 gemini 4 + Argon·Hydrogen·Carbon 중 하나 + (선택) effort 낱말 하나(low·medium·high, Hydrogen·Carbon은 xhigh까지)」 꼴이어야 받는다. 그 밖(`gemini4`·`gemini-4.0-hydrogen`·`hydrogen-max`)은 모두 거부한다. 4 없이 모델 이름만 쓴 꼴(`hydrogen`·`gemini-hydrogen`)도 그 Gemini 4 모델로 본다. Gemini 4 Carbon은 계정·카탈로그에 따라 없을 수 있고, 없으면 agy에서 실패한다. Orchestrator는 정식 ID `gemini-pro-orchestrator-g1-pro`로 부른다 — 표시 이름 「Orchestrator (Argon)」은 Argon이 들어 있어 거부된다.
+- Gemini 4는 세 모델이다 — Gemini 4 Argon(초기 프리미엄), Gemini 4 Hydrogen(후기 실속), Gemini 4 Carbon(후기 프리미엄). 이름 없이(`gemini`만, 또는 모델 생략) 부르면 Hydrogen만 불리고, Argon·Carbon은 `argon`·`carbon`이나 정확한 ID(`gemini-4-argon`·`gemini-4-carbon`)를 명시해야만 불린다. 카탈로그에 둘이 있어도 `gemini`는 그쪽으로 가지 않는다. 어떤 모델과 effort 변형이 카탈로그에 실리는지는 계정·카탈로그에 따라 다르다. 예를 들어 Argon은 low·medium·high, Hydrogen은 low·medium·high·xhigh까지 실린 계정이 있고, Carbon이 없는 계정이 있다.
+- AGY 모델 목록은 계정·카탈로그에 따라 다르다(`agy models`로 확인한다). 한 계정의 예: `gemini-4-hydrogen-{low,medium,high,xhigh}`, `gemini-4-argon-{low,medium,high}`, `gemini-3.8-flash-{low,medium,high}`, `claude-opus-5-5-{low,medium,high}`, `claude-sonnet-5-5-{low,medium,high}`, `gpt-oss-120b-medium`, `gemini-pro-orchestrator-g1-pro`. 예시의 `--model gemini --effort high`는 `gemini-4-hydrogen`에 effort `high`로 나간다. 이 예처럼 Carbon이 없는 계정이 있다.
+- 기본 ID와 `--effort low|medium|high`를 함께 쓸 수 있다. `--effort xhigh`는 Gemini 4 Hydrogen 또는 Gemini 4 Carbon의 정확한 XHigh ID가 현재 카탈로그에 있을 때만 그 ID로 바꾼다. Gemini 4 Carbon의 카탈로그 등재는 별도이며, 이 동작이 구독 권한을 부여하지 않는다.
+- effort 표기는 두 가지가 함께 쓰인다. 꼬리 없는 기본 ID(`gemini-4-hydrogen`)는 `--effort low|medium|high`를 받고, 꼬리가 붙은 ID(`gemini-4-hydrogen-high`, `gemini-3.8-flash-medium`, `claude-opus-5-5-high`)는 이름에 effort가 있어 `--effort`를 받지 않는다. 꼬리 ID에 `--effort`를 함께 주면 디스패처가 exit 2로 거절한다. Gemini 4가 아닌 꼬리 없는 ID에 `--effort`를 빼면 agy가 effort를 요구하며 거절한다. 디스패처가 꼬리를 붙이는 곳은 두 곳이다: effort 없는 Gemini 4 기본 ID(`gemini`·모델 생략·이름으로 명시한 Argon·Hydrogen·Carbon)는 `-high`, `--effort xhigh`는 카탈로그의 `-xhigh` ID(Hydrogen·Carbon만, 이미 꼬리가 붙은 ID에 xhigh를 주면 exit 2).
+- `agy models`는 정규 slug를 보여준다. 접미사가 있는 ID를 직접 지정할 때는 `--effort`를 생략한다. 영수증 `model`은 전달한 ID이며 백엔드 모델의 별도 확인은 아니다.
 - 정확한 카탈로그 항목이 family/version 추론보다 우선한다. Claude Code를 지명하려면 `--vendor claude --model opus`로 벤더를 고정한다.
 - ⚠️ `antigravity chat`은 이 스킬의 headless 채널이 아니다 — IDE 채팅 디스패치이며
   `--model` 표면이 `agy`와 다르다. headless second-opinion에는 반드시 `agy`를 쓸 것
-- ⚠️ quota: 사용량이 여러 모델에서 **동일 %로 동반 상승**하는 것이 관측됨 —
+- ⚠️ quota: 사용량이 여러 모델에서 **동일 %로 동반 상승**한다 —
   **모델을 바꾸면 quota를 아낀다고 가정하지 말 것** (풀 구조 미확정)
 - ⚠️ Antigravity가 제공하는 Claude 모델(Opus/Sonnet)은 Claude Code 결과를 독립
   벤더로 교차 검증했다는 증거가 아니다. 사용자가 Claude-family 고추론 렌즈를 명시하면
@@ -108,7 +117,8 @@ Generate an image: <프롬프트>. Save it as <파일명>.png.
 - **설치·업데이트(같은 명령, 공식 installer)** — Windows PowerShell:
   `irm https://antigravity.google/cli/install.ps1 | iex`
   / macOS·Linux: `curl -fsSL https://antigravity.google/cli/install.sh | bash`
-  (v1.0.15 미만은 Windows 비-TTY 출력 유실 버그 — 이상이면 위 명령 재실행으로 업데이트).
+  (v1.0.15 이상이 필요하다 — 미만이면 위 명령을 다시 실행해 업데이트한다. 기본 모델 ID에 `--effort`를
+  따로 주는 호출은 agy가 effort를 별도 축으로 받기 시작한 1.1.26 이상이 필요하다).
   **검증**: `agy --version` + 실제 스모크(파일 존재 ≠ 동작). Antigravity IDE가 깔려 있어도
   headless CLI `agy`는 별개다 — IDE 존재를 설치됨으로 오인하지 말 것. 채널 혼용 시 stale
   PATH로 낡은 본이 잡힐 수 있으니 설치 후 호스트 앱 재시작으로 배제.

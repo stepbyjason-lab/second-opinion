@@ -2,8 +2,6 @@
 
 기본 커맨드는 SKILL.md fast-path 참조.
 
-금지(하지마) 규칙에는 근본원인(버전·버그·환경)을 함께 적는다 — 원인이 바뀌면 우회 해제 여부를 판단할 수 있다.
-
 ## 텍스트 과업 세부
 
 ### 통합 생성 adapter 계약
@@ -44,14 +42,14 @@ status·소요시간·`failureClass`를 표로 낸다. 결과를 저장·캐시�
 
 ### 모델 입력 정규화
 
-dispatcher는 `--effort`가 따로 없을 때 `--model sol@ultra`의 마지막 `@ultra`를
+dispatcher는 `--effort`가 따로 없을 때 `--model sol@ultra`(`gpt-6.1-sol`에 effort `ultra`)의 마지막 `@ultra`를
 effort로 분리한다. `light`·`very-high`·`maximum`은 각각 `low`·`xhigh`·`max`로 바뀌며,
 현재 Codex 전체 표면은 `low | medium | high | xhigh | max | ultra`이며 자동 라우팅은
 선택 모델이 카탈로그에서 광고한 지원값만 허용한다. Codex 모델 값은
 `CODEX_HOME/models_cache.json` 또는 기본 `~/.codex/models_cache.json`의 slug,
 display name, 논리 별칭을 대소문자·구분자 차이 없이 대조한다.
 
-버전 없는 `sol`·`luna`·`terra`·`astra`는 각 가족의 최신 slug로 바뀐다. 실제 버전은 영수증 `model`에서 확인한다.
+버전 없는 `sol`·`luna`·`terra`·`astra`는 각 가족의 최신 slug로 바뀐다. 이 판의 카탈로그에서는 `gpt-6.1-sol`·`gpt-6-luna`·`gpt-6.1-terra`·`gpt-6-astra`다. 카탈로그에는 그 밖에 `gpt-6-sol`·`gpt-5.6-sol`·`gpt-5.6-terra`·`gpt-5.6-luna`·`gpt-5.5`·`codex-auto-review`가 있다. 실제로 나간 ID는 영수증 `model`에서 확인한다.
 Codex는 `-m sol`을 exit 1(*"The 'sol' model is not supported when using Codex with a ChatGPT
 account."*)로 거절하므로 원문을 넘기지 않는다. 버전을 적은 `gpt-5.6-sol`은 그대로 나간다.
 그 밖의 이름은 동순위 후보가 복수면 추측하지 않는다. 명시적 `--vendor codex` 호출에서 로컬
@@ -94,8 +92,8 @@ codex CLI가 스스로 읽어 프롬프트에 붙이는 `AGENTS.md`다. `--mode 
 argv에 `--disable hooks`와 `-c project_doc_max_bytes=0`이 붙는다.
 
 - **훅** — `hooks`는 codex의 정식 feature 이름이고 `--disable hooks`는 `-c features.hooks=false`와
-  같다. codex-cli 0.153.4 기준 `codex features list --disable hooks`에서 `hooks`가 `false`로
-  뒤집히는 동안 `plugins`와 `skill_search`는 `true`로 남는다. **플러그인·스킬·MCP 도구를 끄는
+  같다. `codex features list --disable hooks`에서 `hooks`만 `false`로
+  뒤집히고 `plugins`와 `skill_search`는 `true`로 남는다. **플러그인·스킬·MCP 도구를 끄는
   스위치가 아니다** — 다만 그 플러그인이 훅으로만 제공하던 부가 동작은 함께 멈춘다.
 - **문서** — `project_doc_max_bytes`는 프로젝트 `AGENTS.md`의 바이트 상한이라 0이면 안 붙는다.
   ⚠ **`CODEX_HOME`의 `AGENTS.md`는 이 키로 걷히지 않는다.** 다른 경로로 실려 그대로 남는다.

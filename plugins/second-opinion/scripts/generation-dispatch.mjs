@@ -610,8 +610,10 @@ function geminiEvent(event) {
   const candidate = event?.candidates?.[0];
   const parts = candidate?.content?.parts;
   return {
+    // Parts marked `thought: true` carry the model's reasoning, not the answer.
+    // `thoughtSignature` is not that mark.
     text: Array.isArray(parts)
-      ? parts.map((part) => typeof part?.text === "string" ? part.text : "").join("")
+      ? parts.map((part) => typeof part?.text === "string" && !part.thought ? part.text : "").join("")
       : undefined,
     finishReason: candidate?.finishReason ? String(candidate.finishReason).toLowerCase() : null,
     model: event?.modelVersion ?? null,
@@ -1047,8 +1049,8 @@ export function createSubscriptionAdapter(runSubscription) {
     const err = join(root, "err.txt");
     const receipt = join(root, "receipt.jsonl");
     // The adapter API keeps the two roles as different fields.  This tagged
-    // serialization is the explicit compatibility boundary for CLIs that only
-    // accept one stdin stream; it is not reported as native role support.
+    // serialization is the explicit compatibility boundary for CLIs that take
+    // one prompt input (stdin or --prompt-file); it is not reported as native role support.
     writeFileSync(brief, `<system>\n${request.system}\n</system>\n\n<user>\n${request.user}\n</user>\n`, "utf8");
     try {
       const pendingChunks = [];

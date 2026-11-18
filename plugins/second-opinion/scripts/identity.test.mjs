@@ -122,7 +122,7 @@ test("R033-H18 existing four-vendor argv fixtures remain byte-identical", () => 
     },
     {
       options: { vendor: "claude", operation: "text", model: "opus", effort: "high", inputs: [], cwd: root },
-      argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--dangerously-skip-permissions", "--tools=default"],
+      argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--dangerously-skip-permissions", "--tools=default"],
     },
     {
       options: { vendor: "grok", operation: "text", model: "grok-4.6", effort: "high", inputs: [], cwd: root, brief },
@@ -1115,6 +1115,64 @@ test("H-6 contamination map permanently covers six boundaries by three shapes pl
       if (cell.shape === "nontext") assert.notEqual(observed.failureClass, "vendor-error");
     });
   }
+});
+
+test("R033-H24 Gemini thought parts never reach the answer or the stream", async (t) => {
+  const reasoning = "Goal: correct the OCR. Background sign SPICY TUNA -> EXCLUDE.";
+  const answer = "#글쓰기";
+  const gemini = (overrides = {}) => request({ provider: "gemini", timeout_seconds: 3600, ...overrides });
+  const reply = (parts) => ({ modelVersion: "fixture/model", candidates: [{ content: { parts }, finishReason: "STOP" }] });
+
+  await t.test("non-stream drops the thought part", async () => {
+    const result = await dispatchGeneration(gemini(), {
+      env: { GEMINI_API_KEY: "fixture" },
+      fetch: async () => jsonResponse(reply([{ text: reasoning, thought: true }, { text: answer }])),
+    });
+    assert.equal(result.text, answer);
+  });
+
+  await t.test("stream drops thought events from the text and from onChunk", async () => {
+    const published = [];
+    const result = await dispatchGeneration(gemini({ stream: true }), {
+      env: { GEMINI_API_KEY: "fixture" },
+      onChunk: (chunk) => published.push(chunk),
+      fetch: async () => sseResponse([
+        { modelVersion: "fixture/model", candidates: [{ content: { parts: [{ text: reasoning, thought: true }] } }] },
+        reply([{ text: answer }]),
+      ]),
+    });
+    assert.equal(result.text, answer);
+    assert.equal(published.join(""), answer);
+  });
+
+  await t.test("thought-only reply is an empty response, not a success", async () => {
+    const observed = await observedOutcome(() => dispatchGeneration(gemini(), {
+      env: { GEMINI_API_KEY: "fixture" },
+      fetch: async () => jsonResponse(reply([{ text: reasoning, thought: true }])),
+    }));
+    assert.equal(observed.kind, "empty");
+  });
+
+  await t.test("thought-only stream is a retried empty response and publishes nothing", async () => {
+    const published = [];
+    const observed = await observedOutcome(() => dispatchGeneration(gemini({ stream: true, max_retries: 1 }), {
+      env: { GEMINI_API_KEY: "fixture" },
+      sleep: async () => {},
+      onChunk: (chunk) => published.push(chunk),
+      fetch: async () => sseResponse([reply([{ text: reasoning, thought: true }])]),
+    }));
+    assert.equal(observed.kind, "empty");
+    assert.equal(observed.attempts, 2);
+    assert.equal(published.join(""), "");
+  });
+
+  await t.test("thoughtSignature alone is an answer, and non-object parts stay harmless", async () => {
+    const result = await dispatchGeneration(gemini(), {
+      env: { GEMINI_API_KEY: "fixture" },
+      fetch: async () => jsonResponse(reply([{ text: answer, thoughtSignature: "sig" }, "oops", null, { text: 7 }])),
+    });
+    assert.equal(result.text, answer);
+  });
 });
 
 test("C-5: API completion limits remain byte-for-byte constant and CLI receipts declare non-application", async () => {

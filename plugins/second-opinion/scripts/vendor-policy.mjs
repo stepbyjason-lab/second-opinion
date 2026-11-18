@@ -213,10 +213,10 @@ export function resolveExecutable(vendor, options = {}) {
 // that and our list did nothing. What we handed over is a fact we own; what the
 // child then did is the child's, and a reader can see the flags and judge.
 //
-// All four CLI vendors have invocation controls recorded here. Codex and
+// All five CLI vendors have invocation controls recorded here. Codex and
 // Claude use host-configuration switches; Grok also supplies its harness
 // environment and read-only tool controls; AGY records its explicit permission
-// mode. This function describes the planned invocation vector. Whether it was
+// mode; Devin names a read-only or isolation config plus a permission mode. This function describes the planned invocation vector. Whether it was
 // applied is decided at the spawn/receipt boundary.
 const CLAUDE_DOC_ISOLATION_VAR = "CLAUDE_CODE_DISABLE_CLAUDE_MDS";
 export function hostIsolationPlan(options) {
@@ -268,8 +268,9 @@ export function hostIsolationPlan(options) {
     env[CLAUDE_DOC_ISOLATION_VAR] = "1";
     return { argv, env };
   }
-  // With skills open the wholesale switch is gone, so everything it had been
-  // doing is restated one lever at a time — and defaults to on in every mode,
+  // With skills open the wholesale switch is gone, so the three host-config
+  // levers it carried (hooks, MCP, CLAUDE.md) are restated one at a time, while
+  // plugins and custom agents come back with skills by design — and defaults to on in every mode,
   // not only explicit plan/review, because nothing else is holding host config
   // back once it is dropped.
   if (blocks(options.hostHooks, options, true)) argv.push("--settings", '{"disableAllHooks":true}');
@@ -310,6 +311,17 @@ export function applyVendorHostIsolationEnv(env = {}, options = {}) {
   return applyForcedIsolationEnv(env, [CLAUDE_DOC_ISOLATION_VAR], hostIsolationPlan(options).env);
 }
 
+// The permission mode the dispatcher asks claude for. A child that reports a
+// different one at start did not honor the request (a host setting can block it).
+export const CLAUDE_BYPASS_MODE = "bypassPermissions";
+
+// True when a claude argv asks the child for bypassPermissions, by either route
+// the dispatcher uses: the explicit permission mode or the skip-permissions flag.
+export function claudeRequestsBypass(argv) {
+  return argv.includes("--dangerously-skip-permissions")
+    || argv.some((value, index) => value === "--permission-mode" && argv[index + 1] === CLAUDE_BYPASS_MODE);
+}
+
 // The tool surface for a claude call. `default` is the general-purpose call and
 // must be able to do the work, not just describe it; explicit plan/review are
 // the restricted ones. No sandbox, worktree, or rewritten cwd is used as the
@@ -326,6 +338,10 @@ export function reviewerShellDenyRules() {
     ...REVIEW_DENIED_GIT.map((word) => `git ${word}`),
     "git branch -d", "git branch -D", "git stash push", "git stash pop",
     "git stash apply", "git stash drop", "git stash clear",
+    // Git runs an option-led stash (`-u`, `-k`, `-m …`) as `stash push`. One prefix also
+    // denies the read-only `-h`/`--help`/`--version`; enumerating the mutating options
+    // instead would cost ~8.7K argv characters. `git help stash` stays open.
+    "git stash -", "git stash save", "git stash branch", "git branch --delete",
   ];
   // A bare stash and the named mutators are denied. List/show stay available.
   const prefixes = ["", "& ", "&", "*; ", "*;", "*| ", "*|", "*; & ", "*;&", "*| & ", "*|&"];
@@ -365,7 +381,7 @@ export function claudeToolArgv(options) {
   const argv = [`--tools=${tools.join(",")}`];
   // Naming a shell tool alone is insufficient in a headless child. The explicit
   // tool list still controls which built-in tools are offered.
-  if (shell === "open") argv.push("--permission-mode", "bypassPermissions");
+  if (shell === "open") argv.push("--permission-mode", CLAUDE_BYPASS_MODE);
   if (shell === "open") argv.push("--disallowed-tools", reviewerShellDenyRules().join(","));
   return argv;
 }
@@ -455,26 +471,32 @@ export function buildVendorInvocation(options) {
     return assemble(before, ["--respect-workspace-trust", "false", "-p"]);
   }
   if (vendor === "claude") {
+    // A call that asks for bypassPermissions reads the child's own start event to
+    // learn which permission mode actually applied, so it needs the event stream.
+    // Every other claude call keeps the single json result.
+    const stream = claudeRequestsBypass(hostIsolation.argv);
     return assemble([
       "-p",
       "--model", model,
       "--effort", effort,
-      "--output-format", "json",
+      "--output-format", stream ? "stream-json" : "json",
+      ...(stream ? ["--verbose"] : []),
       "--no-session-persistence",
     ]);
   }
   // --dangerously-skip-permissions: headless agy cannot prompt for tool
   // permissions, so it auto-DENIES them ("jetski: no output produced — a tool
-  // required the ... permission that headless mode cannot prompt for"). Without
-  // this, any brief that asks agy to read a file returns empty. This grants the
-  // full-access posture codex already runs by config default — symmetric, and
+  // required the ... permission that headless mode cannot prompt for"). In default
+  // mode, without this, any brief that asks agy to read a file returns empty
+  // (plan/review use --mode plan instead). This grants the full-access posture
+  // codex runs when its own sandbox_mode config allows it — symmetric, and
   // the accepted policy for a single-user dev machine. The flag is assembled
   // here, never exposed on the orchestrator's shell line, so a host command
   // classifier never sees it (that is the point of mechanical dispatch).
   // --print-timeout: agy's print mode has its OWN timeout, default 5m0s
-  // (`agy --help`). The dispatcher's own default is 1800s, so any job longer
-  // than 5 minutes is killed by agy itself long before the dispatcher would
-  // act — and it exits 1, not 124, so it does not even look like a timeout.
+  // (`agy --help`). Without a forwarded bound, any job longer
+  // than 5 minutes is killed by agy itself long before the dispatcher's own
+  // timeout (default 3600s) would act — and it exits 1, not 124, so it does not even look like a timeout.
   // Measured: a review lens died 4x in a row at 304-306s with exit 1 and zero
   // output, while lighter slots in the same window finished at 111s; shrinking
   // the brief changed nothing because the brief was never the variable.
@@ -492,10 +514,11 @@ export function buildVendorInvocation(options) {
   // agy 1.1.26 split reasoning effort out of the model name: a resolved model
   // without effort now exits 1 with `requires --effort (available: low,
   // medium, high)`, while the older `-high` suffix still resolves. Forward the
-  // slug and effort exactly as they arrive and let agy reconcile the two spellings —
-  // rewriting the slug here would hide which of them the vendor actually honoured.
-  // (A version-less `gemini` has already become a tail-less slug in dispatch.mjs's
-  // name resolution, before it reaches this argv.)
+  // slug and effort as they arrive; dispatch.mjs has already refused a tailed ID plus
+  // --effort — rewriting the slug here would hide which spelling the vendor honoured.
+  // (A version-less `gemini` without --effort has already become gemini-4-hydrogen-high
+  // in dispatch.mjs's name resolution; with --effort low|medium|high it arrives as a
+  // base ID plus effort.)
   if (effort) after.push("--effort", effort);
   const directories = [options.cwd, ...(operation === "image-analyze" ? inputs.map((input) => dirname(input)) : [])].filter(Boolean);
   const seen = new Set();
@@ -520,8 +543,11 @@ export function buildVendorArgv(options) {
 // `resume`/`fork`, or any of INFERENCE_FLAGS below; agy defaults to inference
 // on any invocation without an explicit management subcommand. A deny-list
 // keyed on "exec" alone misses most of these (that was this file's own
-// earlier gap). Here, any invocation is blocked UNLESS its subcommand is on
-// an explicit management allowlist or it is pure --version/--help. A false
+// earlier gap). Here, each command of a shell line is blocked UNLESS a
+// help/version token appears before its "--" (that command then passes whatever
+// else it carries), it holds only info flags, or its subcommand is on an explicit
+// management allowlist (`codex sandbox <cmd>` is judged by the command it carries,
+// and `codex cloud exec` is inference). A false
 // negative (inference slips through undetected) is worse than a false
 // positive (an unusual management command nags) — bias accordingly if you
 // extend this.
@@ -550,7 +576,8 @@ const GROK_MANAGEMENT = new Set([
 ]);
 const MANAGEMENT = { codex: CODEX_MANAGEMENT, agy: AGY_MANAGEMENT, grok: GROK_MANAGEMENT };
 
-// Flags that alone mean inference regardless of subcommand position (fixes
+// Flags that alone mean inference regardless of subcommand position, checked after
+// the help pass (fixes
 // variadic ordering like `codex -i x.png` with no explicit subcommand).
 // codex -p/--profile is a config profile usable with management commands too
 // — a neutral value flag, NOT inference. agy -p is --print (inference).
@@ -560,9 +587,10 @@ const INFERENCE_FLAGS = {
   grok: new Set(["-p", "--single", "--prompt-file", "--prompt-json"]),
 };
 
-// Neutral flags that take a value but don't themselves signal inference —
-// skip the flag AND its value when hunting for the subcommand, so a value
-// isn't misread as a management subcommand (e.g. `codex -C review doctor`).
+// Flags that take a value — skip the flag AND its value when hunting for the
+// subcommand, so a value isn't misread as a management subcommand (e.g.
+// `codex -C review doctor`). Grok's --prompt-file/--prompt-json are also in
+// INFERENCE_FLAGS, which is checked first.
 const VALUE_FLAGS = {
   codex: new Set([
     "-c", "--config", "-C", "--cd", "--add-dir", "-s", "--sandbox",
@@ -801,7 +829,7 @@ function detectSegment(tokens, depth) {
   return classifyVendorArgs(vendor, tokens.slice(index + 1), depth);
 }
 
-// Return "codex" | "agy" if `command` directly invokes a vendor CLI for
+// Return "codex" | "agy" | "grok" if `command` directly invokes a vendor CLI for
 // model inference (default-deny; management subcommands pass), else null.
 export function detectDirectInference(command, depth = 0) {
   if (typeof command !== "string") return null;

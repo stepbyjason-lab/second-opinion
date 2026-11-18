@@ -4,6 +4,17 @@
 > add `Planned release version: <plugin.json version>` under `## Unreleased`.
 > Replace it with the matching release heading when releasing.
 
+## 0.9.27 — 2026-11-16
+
+- AGY 일반 호출의 기본 모델을 Gemini 4 Hydrogen High로 고정한다. Hydrogen·Carbon의 XHigh는 해당 모델 ID가 AGY 카탈로그에 있을 때만 별도 effort에서 변환한다. Gemini 4를 모델명 없이(`gemini-4`·`Gemini 4`·`gemini-4-high`) 주면 exit 2로 거부하고 쓸 수 있는 세 ID를 보인다. 이름으로 명시한 Argon·Hydrogen·Carbon도 이름에도 `--effort`에도 effort가 없으면 카탈로그와 상관없이 High 꼬리를 붙인다. 이름에 Gemini 4나 Argon·Hydrogen·Carbon이 들어가면(자리와 상관없이) 허용 목록으로 판정한다. 이름을 소문자로 바꾸고 문자·숫자가 아닌 것을 모두 뺀 뒤, 「(선택) agy·antigravity 접두어 + (선택) gemini 또는 gemini 4 + Argon·Hydrogen·Carbon 중 하나 + (선택) effort 낱말 하나(low·medium·high, Hydrogen·Carbon은 xhigh까지)」 꼴이어야 받는다. 그 밖(`gemini4`·`gemini-4.0-hydrogen`·`hydrogen-max`)은 모두 거부한다. 4 없이 모델 이름만 쓴 꼴(`hydrogen`·`gemini-hydrogen`)도 그 Gemini 4 모델로 본다. Gemini 4 Carbon은 계정·카탈로그에 따라 없을 수 있고, 없으면 agy에서 실패한다. Orchestrator는 정식 ID `gemini-pro-orchestrator-g1-pro`로 부른다 — 표시 이름 「Orchestrator (Argon)」은 Argon이 들어 있어 거부된다. 꼬리가 붙은 AGY ID에 `--effort`를 함께 주면 agy의 exit 1까지 가지 않고 디스패처가 exit 2로 거절한다.
+- 호스트 Claude 설정이 `bypassPermissions`를 막으면(`permissions.disableBypassPermissionsMode`) 자식은 요청을 무시하고 그 설정의 `defaultMode`로 돌아 셸 명령이 거부되는데도 호출이 exit 0으로 끝날 수 있었다. 실측에서는 `--host-skills` 갈래에서만 나타났다. 이제 디스패처는 `bypassPermissions`를 요청한 모든 claude 호출(셸을 연 plan/review, `--mode`를 생략한 호출)을 `--output-format stream-json --verbose`로 부르고, 시작 이벤트의 `permissionMode`를 요청한 값과 비교한다. 같으면 호출자에게 달라지는 것이 없다: `--out`은 결과 줄 한 줄과 줄바꿈으로 지금과 같고, `--expect-output`은 결과 줄에서만 찾으며, exit·stderr·영수증 필드도 그대로다(raw 영수증의 `argv`와 dry-run 출력에는 출력 형식 인자가 바뀐 채 보인다). 다르거나 자식이 모드를 알리지 않으면 exit 7이다. stderr는 `permission mode differs`와 `permission mode unconfirmed`로 둘을 구별하고, raw·portable 영수증에는 `permissionMode {requested, actual, status}`가 더해진다. 자식이 실패했거나 exit 4가 됐으면 그 exit를 유지하고, 그 밖에는 7이 변경 관측의 5·6보다 앞선다. 시작 이벤트의 나머지(계정·경로 정보)는 어디에도 저장하지 않으며 결과 줄이 없으면 `--out`에 이벤트 흐름을 쓰지 않는다. `--no-host-shell`처럼 bypass를 요청하지 않는 호출은 그대로 json 출력이다.
+- `bypassPermissions`를 요청한 claude 호출의 raw 영수증 `argv`와 dry-run 출력에 `--output-format stream-json --verbose`가 보인다(이전에는 `--output-format json`). 호출자가 받는 결과(`--out`·exit·stderr·영수증 필드 구성)는 같다. portable 영수증은 이 인자를 싣지 않으므로 바뀌지 않는다.
+- 문서: `--host-skills`에서도 디스패처의 거부 규칙과 `bypassPermissions`는 호스트 설정이 막지 않는 한 기본 갈래와 같게 동작하고, 호스트 설정의 `permissions.deny`는 리뷰어 셸에도 적용되어 디스패처의 거부 규칙과 합쳐진다고 `--help`·SKILL.md·`adapter-claude.md`·README 2종에 적었다. `adapter-claude.md`의 `permissions.allow` 경고를 이 내용과 맞췄다.
+- 문서: Claude Code에서 백그라운드로 띄우는 호출은 Bash 도구의 `timeout`도 `7200000`으로 주라고 SKILL.md·어댑터 참고·README 2종·`--help`에 적었다. 도구 자체의 시간 한도에 닿으면 디스패처와 벤더 CLI가 함께 죽어 영수증이 남지 않는다.
+- `generation-dispatch`의 Gemini provider는 응답 조각 중 `thought: true`가 붙은 조각(모델의 추론)을 답에서 뺀다. 비스트림 `text`와 스트림 `text`·`onChunk` 모두 해당한다. 생각 조각만 온 응답은 빈 응답으로 처리돼 재시도된다. `thoughtSignature`만 붙은 조각과 생각 표시가 없는 응답은 그대로다.
+- Claude plan/review 셸은 `git stash -u`처럼 옵션으로 시작하는 `stash`(git이 `stash push`로 실행한다), `git stash save`, `git stash branch`, `git branch --delete`도 실행 전에 거부하고 `permission_denials`에 남긴다. `git stash list/show`와 브랜치 목록은 그대로 실행된다.
+- AGY plan/review가 `--cwd` 밖 파일을 읽으려다 헤드리스 자동 거부로 출력 없이 끝나면, `--err`를 준 호출에서 디스패처가 거부된 도구를 적은 `dispatch agy permission denied` 줄을 내고 raw·portable 영수증에 `vendorDenial {tool, source}`를 남긴다. 판별은 agy stderr 문장으로 하며, 문장이 바뀌어도 거부 낱말이 있으면 `tool: null`로 남긴다. exit는 4 그대로다. 문서에 AGY plan/review는 `--cwd` 안만 읽는다는 것을 적었다.
+
 ## 0.9.26 — 2026-10-05
 
 - 디스패처는 호출 결과와 영수증을 반환하기 전에 `--out`·`--err` 파일 쓰기 완료를 확인한다. 대기 중인 파일 I/O 때문에 종료 직후 출력이 비어 보이는 경우를 막고, 타임아웃의 종료 코드는 유지한다.

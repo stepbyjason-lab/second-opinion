@@ -2,7 +2,7 @@
 
 **English** | [한국어](./README.ko.md)
 
-![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.26-informational)
+![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.27-informational)
 
 **Use other AI vendors from inside Claude Code — in plain language.**
 Second opinions, task offloading, and vendor capabilities like image generation.
@@ -19,7 +19,7 @@ Three ways people use it:
 
 1. **Opinions** — cross-vendor reviews that break through shared blind spots (the flagship use, and the origin of the name)
 2. **Capacity** — offload work to a vendor's quota when you choose to (the skill never decides this for you)
-3. **Capabilities** — vendor-specific features; image generation is field-verified on both vendors
+3. **Capabilities** — vendor-specific features; image generation works on Codex and AGY
 
 ## Why cross-vendor?
 
@@ -50,7 +50,11 @@ deadline, and when omitted there is no caller total-time cap. The dispatcher ret
 60-minute (3600-second) cost backstop, excluding retry sleeps from that cost clock.
 Only successfully parsed JSON/SSE whose text exists as a string but is empty is a
 transient vendor failure and is retried. Missing or non-string text (including
-`content: null`) and malformed JSON/SSE remain permanent invalid responses.
+`content: null`) and malformed JSON/SSE remain permanent invalid responses (a Gemini part
+whose text is not a string counts as empty).
+The Gemini provider drops parts marked `thought: true` (the model's reasoning) from the
+answer, in non-stream and stream text alike; a response that holds only thought parts
+counts as empty and is retried.
 Cross-provider routing and budgets belong to the caller; a request containing `budget`
 is rejected. Every API attempt receives the unchanged `max_completion_tokens` value.
 The response reports the requested `provider`/`model`, `model_reported`, normalized
@@ -87,31 +91,44 @@ diagnostic cost.
 | Fast multi-angle checks, document review, high-volume calls | **Antigravity** (Gemini) | cheap, parallelizable |
 | Decisions that really matter | **both in parallel**, then compared | cross-confirmation |
 
-- **Field-tested gotchas, built in.** Every row below was hit in real usage. The
-  skill routes around them so you don't have to:
+- **Known gotchas, handled.** The skill routes around every row below so you don't
+  have to:
 
 | Gotcha | How the skill handles it |
 |---|---|
 | `agy -p "<text>"` **hangs forever** if stdin isn't closed, and argv caps the brief at **30,000 chars** | feeds the brief via stdin (`-p - < brief.txt`) — no hang, no argv cap |
-| AGY accepts display labels and canonical slugs; its CLI may reject a family name | examples use `--model gemini --effort high` through the dispatcher, which chooses the newest catalog slug; `modelRequested` retains the input and receipt `model` records the actual version |
+| An AGY model is omitted or unversioned | With `--vendor agy`, an omitted model selects Gemini 4 Hydrogen, as does `gemini` when routed to AGY. Receipt `model` records the dispatched ID, not independent backend confirmation. |
 | AGY can keep using a previous host project even when the subprocess and receipt use a temporary `cwd` | binds every AGY call to the requested workspace with `--add-dir`; callers can add `--expect-output` for a hidden-token read check |
 | AGY headless plan auto-denies shell commands, so a review brief asking for `git diff` can return exit 0 with no review | explicit AGY plan/review automatically composes the `agy-native-readonly/v1` input profile, using native read/list/search; empty output still fails closed |
-| Codex needs a canonical model slug | pass `terra` or `sol`, optionally with effort shorthand such as `sol@ultra`; the dispatcher resolves its live Codex cache and verifies advertised effort levels. Receipt `model` records the actual slug |
+| Codex needs a canonical model slug | pass `terra` or `sol` (today `gpt-6.1-terra` and `gpt-6.1-sol`), optionally with effort shorthand such as `sol@ultra`; the dispatcher resolves its live Codex cache and verifies advertised effort levels. Receipt `model` records the actual slug |
 | Codex's model cache also holds opencodex's proxy routes (provider-namespaced slugs such as `anthropic/…` or `xai/…`, described as "Routed via opencodex"), and no call should be routed through that proxy | **no name is ever resolved or routed to an opencodex entry** — pinned or automatic, bare or versioned. The entries are recognized by the `/` in the slug or that description and left out of the Codex catalog. A name only they answered is forwarded as written with `--vendor codex` (`claude-opus-4-6` stays `claude-opus-4-6`, `pro` stays `pro`) and is not a Codex candidate for automatic routing. The `--request-json` path's Codex name matching reads the same catalog |
-| Model versions move fast, and the vendors reject a name without one (codex `-m sol`, agy `--model gemini`, grok `-m grok` all exit 1) | a bare family name becomes that family's newest model in the catalog, with or without `--vendor`: `sol` → latest catalog slug, `terra` → latest catalog slug, `opus` → latest catalog slug, `gemini` → latest catalog slug (agy takes `--effort` beside it), `grok` → latest catalog slug. The version is read from the name as a number (`3.10` beats `3.8`, an eight-digit date or a four-digit month-day at the end of a name such as `-0813` is not a version, effort/speed tails such as `-high`/`-fast` are not new versions). A bare name that is already exactly one catalog model's own name keeps that model instead of being compared across lines. A name that carries a version is never moved to another one, and a bare name with no candidate is forwarded as written. The receipt keeps `modelRequested` and the version that ran as `model` |
-| The caller knows `opus` or `fable` but not which vendor owns it | compares cache-first Codex, AGY, and Claude metadata. Bare `opus` and `fable` become Claude's newest slugs , like every other vendor's bare names; versioned families come from current metadata rather than a fixed list |
+| Model versions move fast, and the vendors reject a name without one (codex `-m sol`, agy `--model gemini`, grok `-m grok` all exit 1) | a bare family name becomes that family's newest model in the catalog, with or without `--vendor`: `sol` → latest catalog slug (`gpt-6.1-sol`), `terra` → latest catalog slug (`gpt-6.1-terra`), `opus` → latest catalog slug (`claude-opus-5-5`), AGY `gemini` → fixed Gemini 4 Hydrogen (`gemini-4-hydrogen`, the exception), `grok` → latest catalog slug (`grok-4.7`). The version is read from the name as a number (`3.10` beats `3.8`, an eight-digit date or a four-digit month-day at the end of a name such as `-0813` is not a version, effort/speed tails such as `-high`/`-fast` are not new versions). A bare name that is already exactly one catalog model's own name keeps that model instead of being compared across lines. A name that carries a version is never moved to another one, and a bare name with no candidate is forwarded as written. The receipt keeps `modelRequested` and the dispatched ID as `model`; backend confirmation is separate |
+| The caller knows `opus` or `fable` but not which vendor owns it | compares cache-first Codex, AGY, and Claude metadata. Bare `opus` and `fable` become Claude's newest slugs (`claude-opus-5-5` and `claude-fable-5-2`), like every other vendor's bare names; versioned families come from current metadata rather than a fixed list |
 | The same family can occur in multiple catalogs | exact catalog entries win over inferred family/version routes. To select Claude explicitly, use `--vendor claude --model opus`; a pinned vendor never changes |
-| A pinned `--vendor` should not let an unpublished `--model` string reach the vendor unresolved | resolves `--model` through that one vendor's catalog too (`--vendor agy --model opus` → latest catalog slug), under the same daily refresh as automatic routing. A bare family name becomes that family's newest model even when several versions match; any other name that is not enough to name one model is forwarded as the caller wrote it, so a correct name is never renamed |
+| A pinned `--vendor` should not let an unpublished `--model` string reach the vendor unresolved | resolves `--model` through that one vendor's catalog too (`--vendor agy --model opus` → latest catalog slug), under the same daily refresh as automatic routing. Except for AGY Gemini, a bare family name becomes that family's newest model even when several versions match; any other name that is not enough to name one model is forwarded as the caller wrote it, so a correct name is never renamed |
 | Provider catalog checks on every call would waste startup and network time, but a catalog that is never refreshed misses new models | caches model-only metadata at `~/.second-opinion/model-catalog-v1.json` and refreshes it once a day, timed from the dispatcher's own last refresh. Under 24 hours nothing is refreshed. Past 24 hours, or after a refresh in which the claude, agy or grok listing failed (a vendor CLI that is not installed does not count, and Codex is never retried this way because every call re-reads its local cache), any call except `--vendor devin` (with or without `--model`) starts one detached background refresh and goes on with the catalog it has; the next call uses the result. Parallel calls start one refresh between them, including while one is still running. A vendor whose listing errors or returns nothing keeps its last good list, and the next call retries instead of waiting a day. Only a missing cache is refreshed inside the call, by automatic routing and by `--vendor claude\|agy\|grok` calls that pass `--model`; `--vendor codex` and calls without `--model` never wait, `--vendor devin` never touches the catalog, and `--request-json` does neither the mapping nor the refresh. The already-local Codex cache is re-read for the active `CODEX_HOME` |
 | Codex sandbox **can't read files on Windows** | excerpts content into the brief instead of asking it to read files |
 | Image generation: agy **ignores where you asked it to save** (uses its own scratch dir), codex needs a **write-enabled sandbox** and its Windows copy step can fail | knows each vendor's real artifact location, verifies the file actually exists, and moves it where you wanted — a vendor saying "saved" is not treated as success |
 | "No issues found" is a weak signal (Gemini especially leans false-negative) | always relayed as "didn't find problems ≠ no problems" |
 | Grok `--tools` with every name unknown fail-open; Grok also loads Claude/Cursor harness config by default | plan/review use `--permission-mode plan` as a floor and force isolation env: Claude 6 + Cursor 6 + `GROK_CODEX_SESSIONS_ENABLED`. Project-root `CLAUDE.md` can still load |
-| An AGY call sets reasoning effort inside the model slug | on agy 1.1.26 or later, reasoning effort is its own `--effort low|medium|high` flag; the old `-high` suffix still resolves alone, but pairing it with `--effort` exits 1 instead of choosing, and a bare model name without `--effort` is rejected — the dispatcher forwards both spellings untouched so the receipt shows what the vendor actually received. Only a name with no version at all (`gemini`) is rewritten, to the newest slug without an effort tail, and it takes `--effort` the same way; none is filled in for you |
-| AGY's default model moves without any local change | it lives on the Antigravity account, not in a config file, so pin `--model` on any call whose result must be reproducible |
+| AGY reasoning effort | The default selection without an effort uses `gemini-4-hydrogen-high`; a named Gemini 4 model with no effort in its name and no `--effort` (`argon`, `hydrogen`, `carbon`, or a base ID such as `gemini-4-argon`) also gets the High tail, whatever the AGY catalog lists. `--effort xhigh` selects the exact Hydrogen or Carbon variant only when listed in the AGY catalog. Omit the effort flag with an explicit suffixed ID. |
+| Gemini 4 comes as three models: Argon (early premium), Hydrogen (later, value), Carbon (later premium) | only Gemini 4 Hydrogen is ever chosen without being named. Argon and Carbon run only when you name them (`argon`, `carbon`, or an exact ID such as `gemini-4-argon`); a bare `gemini` never moves to either, even when the catalog lists them. Gemini 4 without a model name (`gemini-4`, `Gemini 4`, `gemini-4-high`) is refused with exit 2; the message lists the three IDs. A name holding Gemini 4, Argon, Hydrogen or Carbon (anywhere in it) is checked against an allow list: lowercased with everything but letters and digits removed, it must be an optional `agy` or `antigravity` prefix, an optional `gemini` or `gemini 4`, one of Argon, Hydrogen or Carbon, and an optional single effort word (low, medium, high; xhigh only for Hydrogen or Carbon), and anything else (`gemini4`, `gemini-4.0-hydrogen`, `hydrogen-max`) is refused. A model name without the 4 (`hydrogen`, `gemini-hydrogen`) is that Gemini 4 model too. Gemini 4 Carbon may be missing depending on the account and catalog; without it the call fails at agy. Call the Orchestrator by its exact ID `gemini-pro-orchestrator-g1-pro`: its display name `Orchestrator (Argon)` holds Argon and is refused. These rules apply with `--vendor agy` or without `--vendor`; another `--vendor` is not checked against them |
+| AGY takes effort in two spellings at once: a base ID (`gemini-4-hydrogen`) with `--effort low\|medium\|high`, or a tailed ID (`gemini-4-hydrogen-high`, `gemini-3.8-flash-medium`) with no `--effort` | a tailed ID plus `--effort` is refused by the dispatcher with exit 2. It adds a tail in two places only: a Gemini 4 base ID without `--effort` (`gemini`, an omitted model, or a named Argon, Hydrogen or Carbon) gets `-high`, and `--effort xhigh` becomes the catalogued `-xhigh` ID (Hydrogen or Carbon only; xhigh with an already tailed ID is rejected, exit 2) |
+| AGY's account default may move | the dispatcher explicitly selects Gemini 4 Hydrogen High when its AGY model is omitted, so the account default does not choose that call's model |
 | Grok review examples that omit reasoning effort silently use the vendor default | the standard review example explicitly uses `--effort medium` for cost/quality balance; dispatch forwards it unchanged and the receipt retains `effortRequested` |
 | A review must inspect the exact current diff, or run the suite, to judge | Claude plan/review includes Bash/PowerShell with `--permission-mode bypassPermissions`, so the reviewer can run `git diff`, history commands and `node --test` itself; `--no-host-shell` removes the shell. Devin plan/review leaves `exec` open for the same commands. Grok/AGY explicit modes still have no git shell, so linked-worktree reviews must put the changed-file list and full unified diff in the brief and state any suite result the caller measured |
 | Devin can import the caller's agent/editor skills and MCP configuration | every Devin call receives a bundled config with all eight `read_config_from` sources disabled; default is unrestricted, while plan/review add a PreToolUse hook that blocks the write tools and returns the reason to the child so execution continues — `exec` stays open, so a running shell can still write; the brief forbids it and post-call observation reports changes |
+
+What the family names resolve to, in the catalogs this release was checked against (a changed
+catalog changes the result; the receipt's `model` is the authority):
+
+| Vendor | Input | Resolves to | Effort |
+|---|---|---|---|
+| Codex | `sol` / `terra` / `luna` / `astra` | `gpt-6.1-sol` / `gpt-6.1-terra` / `gpt-6-luna` / `gpt-6-astra` | low, medium, high, xhigh, max (plus ultra, except luna) |
+| Claude | `opus` / `sonnet` / `fable` / `haiku` | `claude-opus-5-5` / `claude-sonnet-5-5` / `claude-fable-5-2` / `claude-haiku-5-5` | low, medium, high, xhigh, max |
+| Grok | `grok` | `grok-4.7` | `--effort` is forwarded unchanged |
+| AGY | `gemini`, or no model | `gemini-4-hydrogen` (`gemini-4-hydrogen-high` without `--effort`) | low, medium, high; xhigh when `gemini-4-hydrogen-xhigh` is listed |
+| Devin | `swe` (alias) | `swe-2-high` | set by the slug: `swe-2-high`, `swe-2-medium`, `swe-2-max` |
 
 - **Execution receipts** — after every vendor call the skill states what was
   actually observed: the vendor and model requested, the real backend if known,
@@ -134,7 +151,8 @@ diagnostic cost.
   written order is never interleaved with a typed one. A rejected token names the flag you
   passed and the failing token's position and value.
   Every token is checked literally in stdout; any missing token returns exit 4,
-  names every missing token on stderr, and preserves the raw output file.
+  names every missing token on stderr (a claude/grok result that fails its format check exits `4`
+  first, without the list), and preserves the raw output file.
   `outputCheckStatus` remains the aggregate compatibility value. Both receipts
   always include `outputChecks`: ordered `{ token, status }` records for requested
   tokens, or `null` when no output check was requested.
@@ -176,16 +194,20 @@ diagnostic cost.
   and neither sink can change the other sink or the dispatch exit. Normalized
   same-target paths, and existing files with equal file identity, are rejected with
   exit 2 before spawn as ordinary misconfiguration protection, not a security
-  boundary. The base exit set remains `0`, `2`, `3`, `4`, and `124`; live plan/review
-  adds `5` and `6` after a successful child when observation changes or fails. `ts` is only a
+  boundary. The base exit set remains `0`, `2`, `3`, `4`, and `124` (a failed vendor child keeps its own code, for example `1`); live plan/review
+  adds `5` and `6` after a successful child when observation changes or fails, and `7` replaces them when a
+  Claude call that requested `bypassPermissions` ran in a different permission mode or its mode could not be
+  confirmed. `ts` is only a
   timestamp, not a correlation key; there is no cross-file atomicity, equal-count,
   ordering, or row-pairing guarantee, and a dispatch is not promised to write two rows.
-  The `--vendor claude` channel uses the same dispatcher without the
-  obsolete 280-second shell timeout. The dispatcher uses a 60-minute (3600-second)
+  The `--vendor claude` channel uses the same dispatcher. The dispatcher uses a 60-minute (3600-second)
   cost backstop by default, not a normal review deadline. Never give a review a
   short `--timeout` such as 300 seconds: reviews can exceed 30 minutes.
   Run long calls in the background, observe job liveness and
   `--err` progress, then accept findings only after a completed output and receipt.
+  In Claude Code also pass the Bash tool `timeout` `7200000`: a background job has the tool's
+  own time limit (30 minutes by default before Claude Code 2.1.288), and reaching it kills the
+  dispatcher and the vendor CLI together, leaving no receipt.
   Claude result JSON binds the observed model
   family, token usage, and cost into `vendorUsage`; empty, malformed, or
   wrong-model output returns exit 4. Two separate paths carry the caller's own
@@ -193,7 +215,7 @@ diagnostic cost.
   the CLI reads by itself (`AGENTS.md`, `CLAUDE.md`) — and in `--mode plan|review`
   both are blocked by default for codex and claude, so a reviewer sees the brief
   instead of the caller's progress state. `--host-hooks`/`--host-docs` re-allow
-  one path, `--no-host-hooks`/`--no-host-docs` block it in a call with no `--mode` too,
+  one path (on claude only together with `--host-skills`), `--no-host-hooks`/`--no-host-docs` block it in a call with no `--mode` too,
   and every call records `hostIsolation` in both receipts — a raw invoked row has
   the exact flags and environment variables handed to the child, while portable rows replace
   dispatcher-owned config paths and the validated Claude deny-rule vector with stable bundled labels; a valid dry-run
@@ -201,9 +223,9 @@ diagnostic cost.
   What the child then enforced is not recorded:
   passing a flag and the flag taking effect are different things. An `AGENTS.md` in the
   codex home is NOT covered by the document switch. `--host-skills` (claude only)
-  lets the child run skills and plugins; it replaces the one switch that had been
-  closing configuration wholesale, so hooks, MCP, and `CLAUDE.md` then block by
-  default in every mode. A claude reviewer also gets a shell so it can read git
+  lets the child run skills and plugins; the call then runs without `--safe-mode`,
+  and hooks, MCP, and `CLAUDE.md` stay blocked by default in every mode through
+  their own switches. A claude reviewer also gets a shell so it can read git
   history and run `node --test`. With `--permission-mode bypassPermissions`, shell
   ordinary commands run without approval. Direct destructive command shapes are denied;
   built-in Write/Edit/Agent tools are absent, but the shell can write, so the brief
@@ -211,6 +233,19 @@ diagnostic cost.
   `--no-host-shell` removes Bash/PowerShell and the permission mode, leaving `Read,Glob,Grep` by default;
   `Skill` remains if `--host-skills` was also set. This is not a
   filesystem sandbox — it is configuration isolation and coexists with tool access.
+  A host Claude setting can block `bypassPermissions` (`permissions.disableBypassPermissionsMode`); the
+  child then runs in that setting's `defaultMode`, so shell commands can be denied while the call still
+  exits 0. For every Claude call that requests
+  `bypassPermissions` (plan/review with the shell open, and a call with no `--mode`) the dispatcher reads
+  the permission mode the child reports in its start event and compares it with the request. When they
+  match, nothing changes for the caller: `--out` is still the one-line result object, and exit, stderr and
+  receipt fields are the same (the raw receipt's `argv` and dry-run show the stream output flags). When they differ, or the child reports no mode, the call exits `7` — stderr says
+  `permission mode differs` (requested and actual) or `permission mode unconfirmed` (requested only), and both receipts add
+  `permissionMode {requested, actual, status}`. A failed child and exit 4 keep their own exit, and `7`
+  comes before `5` and `6`. `--no-host-shell` requests no bypass and is not checked. With `--host-skills`,
+  the host's `permissions.deny` also applies to the reviewer shell and adds to the dispatcher's deny rules;
+  those rules and `bypassPermissions` otherwise behave as in the default branch unless a host setting
+  blocks bypass.
   `--host-mcp` requires `--host-skills` and enables the caller's MCP tools. In
   plan/review with the shell open, those MCP tools also run without approval;
   use `--no-host-mcp` to keep them blocked.
@@ -259,6 +294,10 @@ diagnostic cost.
   fail closed with exit 4 on empty output. AGY explicit plan/review automatically
   applies the `agy-native-readonly/v1` input profile so an ordinary brief that mentions
   `git diff` is handled with native read/list/search instead of a headless shell command.
+  AGY plan/review reads only inside `--cwd`: a read outside it is auto-denied and agy ends
+  the turn with no output. With `--err`, the dispatcher then prints `agy permission denied`
+  naming the denied tool and both receipts add `vendorDenial` (the exit stays 4). Put the
+  files a review needs inside `--cwd` or in the brief.
 
   Comparing model cost from a **CLI receipt**? Use
   `(inputTokens - cachedInputTokens) + outputTokens`. Do not add
@@ -277,7 +316,8 @@ diagnostic cost.
   Windows CMD: `curl -fsSL https://antigravity.google/cli/install.cmd -o install.cmd && install.cmd && del install.cmd`),
   then sign in with a Google account.
   **v1.0.15 or later required** — earlier versions silently drop output in
-  non-TTY contexts on Windows (fixed upstream).
+  non-TTY contexts on Windows (fixed upstream). Passing `--effort` separately with a base
+  model ID needs 1.1.26 or later, where agy took reasoning effort as its own axis.
 - **Grok CLI** — Windows PowerShell: `irm https://x.ai/cli/install.ps1 | iex`,
   then `grok login` (SuperGrok OAuth). Text only; image operations are rejected.
 - **Devin CLI** — install and sign in with Devin OAuth. Text only; call it explicitly
@@ -344,8 +384,8 @@ claude -p "/plugin marketplace add stepbyjason-lab/second-opinion"
 claude plugin install second-opinion@second-opinion
 ```
 
-`claude plugin install` doesn't appear in `claude plugin --help`, but it works
-(verified on Claude Code for Windows). Useful when you can't open the
+`claude plugin install` doesn't appear in `claude plugin --help`, but it works.
+Useful when you can't open the
 interactive `/plugin` dialog.
 
 For non-Claude hosts, use the exact skill path supplied by that host's
@@ -422,8 +462,8 @@ codebases, check what's being excerpted before it goes out.
 - No session handoff or background-job orchestration. For that, install
   [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)
   (official, Apache-2.0) alongside — the two don't conflict.
-- Field-verified on Windows (Git Bash) — including image generation. macOS/Linux
-  use the same command structure but are untested as of this release.
+- Tested on Windows (Git Bash), including image generation. macOS/Linux
+  use the same command structure but are untested.
 
 ### Codex permissions
 
@@ -431,7 +471,7 @@ For Codex text calls, the dispatcher does not set sandbox or approval: they are 
 
 ### Reviewer shell safety
 
-Claude `--mode plan|review` with a shell denies direct `git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase`, `git branch -d/-D`, mutating `git stash` (bare, push/pop/apply/drop/clear), PowerShell `Remove-Item` and `rm/del/ri/erase/rd/rmdir`, and Bash `rm/rmdir`. The rules cover `&` and pieces joined with `;` or a pipe; a denied line does not run, its command appears in `permission_denials`, and later commands may run. Git reads (`diff/log/status/show/rev-parse/blame/ls-files`, branch list, stash list/show, including `git -C` reads), PowerShell reads and pipelines, `node --test`, `node` and `node -e`, and file writes such as `Set-Content`, `Out-File`, redirection, `New-Item`, `Copy-Item`, and `Move-Item` still run without approval. Nested `cmd`/PowerShell/Node calls, .NET deletion, and `git -C`/`git -c` before a mutating subcommand bypass these direct rules; the review brief's prohibition and observation below cover the rest. `--no-host-shell` removes the shell and permission mode.
+Claude `--mode plan|review` with a shell denies direct `git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase`, `git branch -d/-D/--delete`, mutating `git stash` (bare, option-led forms such as `-u`, push/save/pop/apply/drop/clear/branch), PowerShell `Remove-Item` and `rm/del/ri/erase/rd/rmdir`, and Bash `rm/rmdir`. The help and version forms of `git stash` (`-h`, `--help`, `--version`) are denied too — an intended cost of keeping the argv short; read help with `git help stash`. The rules cover `&` and pieces joined with `;` or a pipe; a denied line does not run, its command appears in `permission_denials`, and later commands may run. Git reads (`diff/log/status/show/rev-parse/blame/ls-files`, branch list, stash list/show, including `git -C` reads), PowerShell reads and pipelines, `node --test`, `node` and `node -e`, and file writes such as `Set-Content`, `Out-File`, redirection, `New-Item`, `Copy-Item`, and `Move-Item` still run without approval. Nested `cmd`/PowerShell/Node calls, .NET deletion, and `git -C`/`git -c` before a mutating subcommand bypass these direct rules; the review brief's prohibition and observation below cover the rest. `--no-host-shell` removes the shell and permission mode.
 
 For every vendor's live plan/review call, the dispatcher compares the cwd Git worktree at start and end. It counts created, modified, deleted and staging changed paths, plus HEAD and branch changes. Pre-existing dirty paths count only if they change again; this call's own `--out`/`--err` and receipt files, ignored files, and changes undone before exit do not count. Untracked nested Git repositories and submodule interiors are not observed or copied. Clean committed files are not copied before the call; if changed or deleted, Git rebuilds their contents from the commit at call start. Line-ending and filter conversion can make this preservation differ from the original working-tree bytes. Pre-existing uncommitted and untracked files are preserved byte for byte. A change says the tree changed during the call, without assigning it to the reviewer. Results are `unchanged`, `changed`, `unavailable` (cwd outside Git), and `failed` (with a reason). The raw receipt contains paths, kinds, HEAD/branch before and after, failure reason, and before-content locations for modified/deleted files, including pre-existing uncommitted contents. Failed observation also retains any before-content already copied. Whenever preservation remains, `~/.second-opinion/worktree-preservations.jsonl` appends its location and timestamp. A log write error is reported separately without erasing the observed paths. Only observed modified/deleted before-content remains after a completed observation, and it is never restored automatically. The portable receipt contains the result and changed path count only, without paths, preservation locations, or failure reason. `changed` emits one stderr line with the count and any HEAD/branch changes; `failed` emits one with the reason. When the child succeeds, `changed` exits 5 and `failed` exits 6; these are distinct from 0/2/3/4/124. Child failure or timeout retains its exit code, with the observation in stderr and receipts. `--out` stays as written. Omitted mode and `--dry-run` have no observation result.
 

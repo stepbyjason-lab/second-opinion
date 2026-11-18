@@ -52,8 +52,8 @@ dispatcher의 기본 3600초는 완료 목표가 아니라 runaway 비용 백스
 plan/review가 소리 없이 full-access가 된다.** 실패가 산출물에 드러나지 않는다.
 
 - dispatcher는 plan/review에 **`--permission-mode plan`을 `--tools`와 함께** 건다. allowlist가 깨져도 native plan이 바닥이다. default는 그대로 `bypassPermissions`.
-- **업그레이드 때마다 위 표를 다시 돌려라.** `--tools <틀린이름>`으로 쓰기를 시켜 **차단되는지**가 판정이다. 이번 구현의 재실측은 `--permission-mode plan`을 켠 채로 해야 한다.
-- 내장 도구 이름 목록은 `grok --help`·`grok inspect` 어디에도 없다. 위 실측이 유일한 근거다.
+- **업그레이드 때마다 위 표를 다시 돌려라.** `--tools <틀린이름>`으로 쓰기를 시켜 **차단되는지**가 판정이다. 재검증은 `--permission-mode plan`을 켠 채로 한다.
+- 내장 도구 이름 목록은 `grok --help`·`grok inspect` 어디에도 없다. 위 표가 유일한 근거다.
 
 ### ⚠ Grok은 다른 하네스 설정을 기본으로 읽어 온다 — 리뷰 호출에서 env로 끈다
 
@@ -93,7 +93,7 @@ Harness Compatibility
 ## 인증·설치
 
 - 공식 Windows 설치: `irm https://x.ai/cli/install.ps1 | iex`
-- native 경로: `%USERPROFILE%\.grok\bin\grok.exe` (정션으로 `D:\AppData\.grok` 등)
+- native 경로: `%USERPROFILE%\.grok\bin\grok.exe` (`.grok`을 다른 드라이브로 정션한 경우도 같다)
 - PATH에 없어도 dispatcher가 그 fallback을 찾는다
 - 구독 로그인: `grok login` (SuperGrok OAuth). API key 경로는 이 어댑터 범위 밖이다
 - 확인: `grok version` · `grok models`
@@ -110,7 +110,7 @@ Harness Compatibility
 
 ## 모델
 
-예시는 `--model grok --effort medium`을 쓴다. 디스패처가 `grok models` 카탈로그에서 그 가족의 가장 높은 버전 중 effort·속도 꼬리 없는 라인을 선택하며, 실제 버전은 영수증 `model`에서 확인한다. 요청 모델과 `modelUsage` 키의 실행 접미사는 같은 모델 귀속으로 처리한다.
+예시는 `--model grok --effort medium`을 쓴다. 이 판의 카탈로그에서 `grok`은 `grok-4.7`로 풀리고, 카탈로그에는 `grok-4.7-build-fast`·`grok-4.6`·`grok-4.5`도 있다. 디스패처가 `grok models` 카탈로그에서 그 가족의 가장 높은 버전 중 effort·속도 꼬리 없는 라인을 선택하며, 실제 버전은 영수증 `model`에서 확인한다. 요청 모델과 `modelUsage` 키의 실행 접미사는 같은 모델 귀속으로 처리한다.
 모르는 모델은 fail-closed. 조용한 강등 없음.
 
 ## 복구

@@ -26,7 +26,7 @@ import {
   hostIsolationRecord,
   resolveExecutable,
 } from "./vendor-policy.mjs";
-import { executeCli, parseCli, resolveCodexModelAlias, resolveModelRoute, resolveVendorForModel, resolveVendorModelAlias, run, splitModelEffort, usageText } from "./dispatch.mjs";
+import { MAX_VENDOR_USAGE_BYTES, agyHeadlessDenial, appendStderrTail, executeCli, gemini4Request, parseCli, resolveCodexModelAlias, resolveModelRoute, resolveVendorForModel, resolveVendorModelAlias, run, splitModelEffort, usageText } from "./dispatch.mjs";
 import { HTTP_PROVIDERS, createSubscriptionAdapter, dispatchGeneration, executeGenerationCli } from "./generation-dispatch.mjs";
 
 const scriptsDirectory = dirname(fileURLToPath(import.meta.url));
@@ -677,12 +677,12 @@ test("skill resolves the catalog path directly before declaring it missing", () 
   assert.match(skill, /검색 결과가 비었다는 이유만으로 설치 누락이나 카탈로그 오류라고 단정하지 않는다/);
 });
 
-test("0.9.26 public help and documentation describe cache-first ranked routing", () => {
+test("0.9.27 public help and documentation describe cache-first ranked routing", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const publicReadmeUrls = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)];
   const publicReadmes = publicReadmeUrls.filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
-  assert.equal(plugin.version, "0.9.26");
+  assert.equal(plugin.version, "0.9.27");
   assert.ok(publicReadmes.length === 0 || publicReadmes.length === 2, "public snapshot must carry both README files");
   // Derived from plugin.json rather than written out again: the literal was a
   // third place a release had to edit, and a bump that missed it failed here
@@ -791,7 +791,7 @@ const FIXTURES = [
   { vendor: "agy", operation: "image-generate", model: "Gemini 3.5 Flash (High)", inputs: [], isGitRepo: false, timeout: 1234, cwd: root,
     argv: ["--dangerously-skip-permissions", "--print-timeout", "1234s", "--model", "Gemini 3.5 Flash (High)", "--add-dir", root] },
   { vendor: "claude", operation: "text", model: "opus", effort: "high", inputs: [], isGitRepo: false, cwd: root,
-    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--dangerously-skip-permissions", "--tools=default"] },
+    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--dangerously-skip-permissions", "--tools=default"] },
   { vendor: "grok", operation: "text", model: "grok-4.6", effort: "high", inputs: [], isGitRepo: false, cwd: root, brief,
     argv: ["--prompt-file", resolve(brief), "--output-format", "json", "-m", "grok-4.6", "--effort", "high", "--cwd", root, "--permission-mode", "bypassPermissions"] },
   { vendor: "devin", operation: "text", model: "swe-2-max", inputs: [], isGitRepo: false, cwd: root, brief,
@@ -827,14 +827,14 @@ const MODE_FIXTURES = [
     inputs: [], cwd: root,
     effectiveMode: "plan",
     inputProfile: "none",
-    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
+    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
   },
   {
     vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high",
     inputs: [], cwd: root,
     effectiveMode: "review",
     inputProfile: "none",
-    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "json", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
+    argv: ["-p", "--model", "opus", "--effort", "high", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--tools=Read,Glob,Grep,Bash,PowerShell", "--permission-mode", "bypassPermissions"],
   },
   {
     vendor: "codex", operation: "text", mode: "review", model: "gpt model \"quoted\"",
@@ -1068,10 +1068,10 @@ test("Devin config-hook unit: each configured name returns a block reason; remov
   }
 });
 
-test("the 0.9.26 plugin bundle carries every Devin runtime and adapter asset", () => {
+test("the 0.9.27 plugin bundle carries every Devin runtime and adapter asset", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const marketplace = JSON.parse(readFileSync(new URL("../../../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  assert.equal(plugin.version, "0.9.26");
+  assert.equal(plugin.version, "0.9.27");
   assert.match(plugin.description, /Devin/);
   assert.match(marketplace.plugins.find(({ name }) => name === "second-opinion")?.description ?? "", /Grok, Devin/);
   for (const asset of [
@@ -1480,7 +1480,7 @@ test("Claude default stays full access while explicit plan and review use the re
     captured = { argv, spawnOptions };
     return fakeChild((child) => {
       child.stdin.on("end", () => {
-        child.stdout.end(claudeResult());
+        child.stdout.end(claudeStreamResult());
         child.stderr.end();
         queueMicrotask(() => child.emit("close", 0, null));
       });
@@ -1986,6 +1986,174 @@ async function dryRun(args, deps) {
   return JSON.parse(stdout.value());
 }
 
+test("AGY Hydrogen default and XHigh stay pinned with a competing catalog", async () => {
+  const deps = { ...CATALOG_FREE, modelCatalogs: {
+    agy: ["gemini-4-carbon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"],
+    codex: ["gpt-6-sol"], claude: ["claude-opus-5-5"], grok: ["grok-4.7"],
+  }};
+  for (const args of [[], ["--model", "gemini"]]) {
+    const value = await dryRun(["--vendor", "agy", ...args], deps);
+    assert.equal(modelArgument(value.argv), "gemini-4-hydrogen-high");
+    assert.equal(value.argv.includes("--effort"), false);
+  }
+  assert.equal(modelArgument((await dryRun(["--model", "gemini", "--effort", "high"], deps)).argv), "gemini-4-hydrogen");
+  assert.equal(modelArgument((await dryRun(["--vendor", "agy", "--model", "gemini-4-hydrogen"], deps)).argv), "gemini-4-hydrogen-high");
+  const withoutHydrogen = { ...deps, modelCatalogs: { ...deps.modelCatalogs, agy: deps.modelCatalogs.agy.filter((model) => model !== "gemini-4-hydrogen-xhigh") } };
+  assert.throws(() => parseCli(["--vendor", "agy", "--brief", brief, "--model", "gemini", "--effort", "xhigh"], root, withoutHydrogen), /invalid --effort/);
+  for (const args of [["--model", "gemini-4-hydrogen", "--effort", "xhigh"], ["--model", "gemini-4-hydrogen-xhigh"]]) {
+    const value = await dryRun(["--vendor", "agy", ...args], deps);
+    assert.equal(modelArgument(value.argv), "gemini-4-hydrogen-xhigh");
+    assert.equal(value.argv.includes("--effort"), false);
+  }
+  for (const model of ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"]) {
+    assert.throws(() => parseCli(["--vendor", "agy", "--brief", brief, "--model", model, "--effort", "xhigh"], root, deps), /invalid --effort/);
+    assert.equal(modelArgument((await dryRun(["--vendor", "agy", "--model", model, "--effort", "high"], deps)).argv), model);
+  }
+  const withCarbon = { ...deps, modelCatalogs: { ...deps.modelCatalogs, agy: [...deps.modelCatalogs.agy, "gemini-4-carbon-xhigh"] } };
+  const carbon = await dryRun(["--vendor", "agy", "--model", "gemini-4-carbon", "--effort", "xhigh"], withCarbon);
+  assert.equal(modelArgument(carbon.argv), "gemini-4-carbon-xhigh");
+  assert.equal(carbon.argv.includes("--effort"), false);
+  assert.equal(modelArgument((await dryRun(["--vendor", "agy"], withCarbon)).argv), "gemini-4-hydrogen-high");
+});
+
+test("Gemini 4 needs its model name, gets High when effort is omitted, and refuses a tail with --effort", async () => {
+  const full = { ...CATALOG_FREE, modelCatalogs: {
+    agy: ["argon", "hydrogen", "carbon"].flatMap((name) => ["low", "medium", "high", "xhigh"].map((tail) => `gemini-4-${name}-${tail}`)),
+    codex: ["gpt-6-sol"], claude: ["claude-opus-5-5"], grok: ["grok-4.7"],
+  }};
+  const parse = (args, deps = full) => parseCli(["--operation", "text", "--brief", brief, ...args], root, deps);
+  const refusal = (pattern) => pattern;
+  // 1. Without the model name Gemini 4 is refused, pinned or routed, and the three names are offered.
+  for (const model of ["gemini-4", "Gemini 4", "gemini-4.0", "gemini-4-0", "gemini.4", "agy gemini-4", "antigravity Gemini 4", "gemini4", "gemini4-high", "gemini-4-high", "gemini 4 (xhigh)", "gemini-4@high"]) {
+    for (const vendor of [["--vendor", "agy"], []]) {
+      assert.throws(() => parse([...vendor, "--model", model]),
+        refusal(/Gemini 4 needs its model name: gemini-4-argon, gemini-4-hydrogen, gemini-4-carbon/), `${vendor.join(" ")} ${model}`);
+    }
+  }
+  assert.equal(parse(["--vendor", "codex", "--model", "gemini-4"]).vendor, "codex", "another pinned vendor keeps its own names");
+  // `gemini` alone and an omitted model stay Gemini 4 Hydrogen High.
+  assert.equal(parse(["--vendor", "agy"]).model, "gemini-4-hydrogen-high");
+  assert.equal(parse(["--vendor", "agy", "--model", "gemini"]).model, "gemini-4-hydrogen-high");
+  // 2. A named Gemini 4 model without effort gets the High tail; with effort it keeps the base ID.
+  for (const [input, id] of [["argon", "gemini-4-argon"], ["hydrogen", "gemini-4-hydrogen"], ["carbon", "gemini-4-carbon"], ["gemini-4-argon", "gemini-4-argon"]]) {
+    assert.equal(parse(["--vendor", "agy", "--model", input]).model, `${id}-high`, input);
+    const withEffort = parse(["--vendor", "agy", "--model", input, "--effort", "medium"]);
+    assert.deepEqual([withEffort.model, withEffort.effort], [id, "medium"], `${input} with effort`);
+  }
+  // 3. A tailed ID with --effort is refused by the dispatcher, naming both values.
+  for (const [model, effort] of [["gemini-4-hydrogen-high", "low"], ["gemini-4-argon-medium", "high"], ["gemini-4-carbon-high", "xhigh"]]) {
+    assert.throws(() => parse(["--vendor", "agy", "--model", model, "--effort", effort]),
+      refusal(new RegExp(`--effort ${effort} conflicts with --model ${model}`)), `${model} + ${effort}`);
+  }
+  assert.equal(parse(["--vendor", "agy", "--model", "gemini-4-hydrogen-high"]).model, "gemini-4-hydrogen-high", "a tailed ID alone passes");
+  assert.throws(() => parse(["--vendor", "agy", "--model", "gemini-4-hydrogen.high", "--effort", "low"], CATALOG_FREE),
+    /--effort low conflicts with --model gemini-4-hydrogen\.high/, "any separator before the tail counts");
+  assert.throws(() => parse(["--vendor", "agy", "--model", "Gemini 4 Hydrogen (High)", "--effort", "low"], CATALOG_FREE),
+    /--effort low conflicts with --model Gemini 4 Hydrogen \(High\)/, "a display label's effort counts as a tail");
+  // A model the catalog lists only in other variants still gets High, by alias or by base ID.
+  const argonLow = { ...full, modelCatalogs: { ...full.modelCatalogs, agy: ["gemini-4-argon-low", "gemini-4-hydrogen-high"] } };
+  for (const input of ["argon", "gemini-4-argon"]) assert.equal(parse(["--vendor", "agy", "--model", input], argonLow).model, "gemini-4-argon-high", input);
+  // Without a catalog the name is still recognized in any spelling and gets High.
+  assert.equal(parse(["--vendor", "agy", "--model", "Gemini 4 Hydrogen"], CATALOG_FREE).model, "gemini-4-hydrogen-high");
+  // 4. The three IDs get High whatever the catalog lists: without Carbon, and with no catalog at all.
+  const noCarbon = { ...full, modelCatalogs: { ...full.modelCatalogs, agy: full.modelCatalogs.agy.filter((id) => !id.includes("carbon")) } };
+  for (const deps of [noCarbon, CATALOG_FREE]) {
+    for (const input of ["carbon", "gemini-4-carbon"]) assert.equal(parse(["--vendor", "agy", "--model", input], deps).model, "gemini-4-carbon-high", input);
+  }
+});
+
+test("Gemini 4 is an allow list: one named model plus one optional effort, decided by gemini4Request alone", () => {
+  const parse = (args, deps = CATALOG_FREE) => parseCli(["--operation", "text", "--brief", brief, ...args], root, deps);
+  const nameless = /Gemini 4 needs its model name: gemini-4-argon, gemini-4-hydrogen, gemini-4-carbon/;
+  // Every spelling the earlier reviews found, and others the allow list never names, is refused.
+  for (const model of ["gemini-4", "Gemini 4", "gemini-4.0", "gemini-4-0", "gemini.4", "gemini4", "gemini4-high", "agy gemini-4",
+    "antigravity Gemini 4", "gemini-4-high", "gemini 4 (xhigh)", "gemini-4@high", "gemini-4.0-hydrogen", "gemini-4-hydrogen-preview",
+    "gemini-4-argon-hydrogen", "gemini-4-hydrogen-max", "claude code gemini-4-hydrogen", "gemini[4m]-carbon", "gemini[4m]",
+    // A Gemini 4 model name anywhere in the key is held to the allow list, not only at its start.
+    "hydrogen-max", "gemini-hydrogen-max", "gemini-carbon-preview", "xhydrogen", "Orchestrator (Argon)"]) {
+    assert.throws(() => parse(["--vendor", "agy", "--model", model]), nameless, model);
+    assert.equal(gemini4RequestThrows(model), true, `gemini4Request ${model}`);
+  }
+  // Any spelling of a named model, with or without a vendor prefix, comes out as one ID and one effort source.
+  for (const [model, effort, expected] of [
+    ["Gemini 4 Hydrogen", undefined, { model: "gemini-4-hydrogen", effort: "high", source: "default" }],
+    ["agy gemini4argon", undefined, { model: "gemini-4-argon", effort: "high", source: "default" }],
+    ["Gemini 4 Hydrogen (High)", undefined, { model: "gemini-4-hydrogen", effort: "high", source: "tail" }],
+    ["gemini-4-carbon.xhigh", undefined, { model: "gemini-4-carbon", effort: "xhigh", source: "tail" }],
+    ["argon", "low", { model: "gemini-4-argon", effort: "low", source: "flag" }],
+    ["gemini", undefined, { model: "gemini-4-hydrogen", effort: "high", source: "default" }],
+    [undefined, "medium", { model: "gemini-4-hydrogen", effort: "medium", source: "flag" }],
+  ]) assert.deepEqual(gemini4Request(model, effort), expected, String(model));
+  // A model name written without the 4 is still that Gemini 4 model: agy lists no `gemini-hydrogen`.
+  for (const name of ["argon", "carbon", "hydrogen"]) {
+    assert.deepEqual(gemini4Request(`gemini-${name}`, undefined), { model: `gemini-4-${name}`, effort: "high", source: "default" }, `gemini-${name}`);
+    assert.equal(parse(["--vendor", "agy", "--model", `gemini-${name}`]).model, `gemini-4-${name}-high`, `gemini-${name}`);
+    assert.equal(parse(["--vendor", "agy", "--model", `Gemini ${name} (Low)`]).model, `gemini-4-${name}-low`, `Gemini ${name} (Low)`);
+  }
+  // Other Gemini lines without a Gemini 4 model name are not Gemini 4; the Orchestrator goes by its exact ID.
+  for (const model of ["gemini-pro", "gemini-3.8-flash", "gemini-2.5-pro", "gemini-pro-orchestrator-g1-pro"]) assert.equal(gemini4Request(model, undefined), null, model);
+  assert.throws(() => parse(["--vendor", "agy", "--model", "Orchestrator (Argon)"]), /call any other model by its exact catalog ID/);
+  // A tail together with a separate effort is refused in that one place, however the tail is written.
+  for (const model of ["gemini-4-hydrogen-high", "gemini-4-hydrogen.high", "Gemini 4 Hydrogen (High)", "hydrogen high"]) {
+    assert.throws(() => parse(["--vendor", "agy", "--model", model, "--effort", "low"]), /--effort low conflicts with --model/, model);
+  }
+  assert.throws(() => parse(["--vendor", "agy", "--model", "gemini-4-hydrogen-high@low"]), /--effort low conflicts with --model gemini-4-hydrogen-high/);
+  // Allowed steps are checked on the same result: XHigh only for Hydrogen and Carbon, never max.
+  assert.throws(() => parse(["--vendor", "agy", "--model", "gemini-4-argon-xhigh"]), /invalid --effort: xhigh/);
+  assert.throws(() => parse(["--vendor", "agy", "--model", "argon", "--effort", "xhigh"]), /invalid --effort: xhigh/);
+  assert.throws(() => parse(["--vendor", "agy", "--model", "hydrogen", "--effort", "max"]), /invalid --effort: max/);
+  assert.equal(parse(["--vendor", "agy", "--model", "gemini-4-hydrogen-xhigh"]).model, "gemini-4-hydrogen-xhigh");
+  // Without a catalog, a named model still gets High; a low flag rides beside the base ID.
+  assert.equal(parse(["--vendor", "agy", "--model", "Gemini 4 Hydrogen"]).model, "gemini-4-hydrogen-high");
+  const argonLow = { modelCatalogs: { agy: ["gemini-4-argon-low", "gemini-4-hydrogen-high"], codex: ["gpt-6-sol"], claude: ["claude-opus-5-5"], grok: ["grok-4.7"] } };
+  for (const input of ["argon", "gemini-4-argon"]) assert.equal(parse(["--vendor", "agy", "--model", input], argonLow).model, "gemini-4-argon-high", input);
+  const low = parse(["--vendor", "agy", "--model", "argon", "--effort", "low"]);
+  assert.deepEqual([low.model, low.effort], ["gemini-4-argon", "low"]);
+  // Routed without --vendor, a Gemini 4 name goes to agy; another pinned vendor keeps the name.
+  assert.equal(parse(["--model", "gemini-4-carbon"], argonLow).vendor, "agy");
+  assert.equal(parse(["--vendor", "codex", "--model", "gemini-4"]).model, "gemini-4");
+  // Outside the allow list nothing changes: family names, other Gemini lines and their tails, exact IDs, unknown names.
+  const rich = { modelCatalogs: {
+    agy: ["gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high", "gemini-4-hydrogen-high", "gpt-oss-120b-medium"],
+    codex: ["gpt-6-sol", "gpt-6.1-sol", "gpt-6.1-terra"], claude: ["claude-opus-5-5", "claude-haiku-5-5"], grok: ["grok-4.7"],
+  } };
+  for (const [args, expected] of [
+    [["--model", "sol"], ["codex", "gpt-6.1-sol", undefined]],
+    [["--model", "opus", "--effort", "high", "--out", join(root, "allow-list-opus.json"), "--err", join(root, "allow-list-opus.err")],["claude", "claude-opus-5-5", "high"]],
+    [["--model", "grok"], ["grok", "grok-4.7", undefined]],
+    [["--vendor", "codex", "--model", "gpt-6-sol", "--effort", "high"], ["codex", "gpt-6-sol", "high"]],
+    [["--vendor", "agy", "--model", "gemini-3.8-flash-low"], ["agy", "gemini-3.8-flash-low", undefined]],
+    [["--vendor", "agy", "--model", "my-custom-model"], ["agy", "my-custom-model", undefined]],
+    [["--vendor", "agy", "--model", "gpt-oss-120b-medium"], ["agy", "gpt-oss-120b-medium", undefined]],
+  ]) {
+    const parsed = parse(args, rich);
+    assert.deepEqual([parsed.vendor, parsed.model, parsed.effort], expected, args.join(" "));
+  }
+  assert.throws(() => parse(["--vendor", "agy", "--model", "gemini-3.8-flash-low", "--effort", "high"], rich), /--effort high conflicts with --model gemini-3\.8-flash-low/);
+});
+
+function gemini4RequestThrows(model) {
+  try { gemini4Request(model, undefined); return false; } catch { return true; }
+}
+
+test("AGY Hydrogen receipt distinguishes requested, dispatched and observed models", async () => {
+  const sinks = makeTempDir("second-opinion-hydrogen-receipt-");
+  const raw = join(sinks, "raw.jsonl"), portable = join(sinks, "portable.jsonl");
+  const stderr = memoryWriter();
+  const status = await executeCli(["--vendor", "agy", "--brief", brief, "--model", "gemini", "--dry-run"], {
+    cwd: root, stdout: memoryWriter().stream, stderr: stderr.stream,
+    env: { SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable },
+    modelCatalogs: { agy: ["gemini-4-hydrogen-high"] },
+  });
+  assert.equal(status, 0, stderr.value());
+  for (const file of [raw, portable]) {
+    const row = JSON.parse(readFileSync(file, "utf8").trim());
+    assert.equal(row.modelRequested, "gemini");
+    assert.equal(row.model, "gemini-4-hydrogen-high");
+    assert.equal(row.modelReported, "none");
+  }
+});
+
 test("bare family names reach each vendor as the newest model in the 2026-09-23 catalogs", async () => {
   const fixture = liveCatalogFixture();
   const claudeArgs = (model) => ["--vendor", "claude", "--model", model, "--effort", "high", "--out", join(root, "latest-claude.out"), "--err", join(root, "latest-claude.err")];
@@ -2023,13 +2191,12 @@ test("bare family names reach each vendor as the newest model in the 2026-09-23 
     assert.equal(value.model, model, "the receipt names the version that runs");
   }
 
-  // agy takes effort beside the slug: the caller's --effort rides along, and a call
-  // without one gets none from the dispatcher (agy rejects it on its own).
+  // AGY forwards a separate effort, and defaults to Hydrogen High when omitted.
   const withEffort = await dryRun(["--vendor", "agy", "--model", "gemini", "--effort", "low"], fixture.deps());
-  assert.equal(modelArgument(withEffort.argv), "gemini-3.8-flash");
+  assert.equal(modelArgument(withEffort.argv), "gemini-4-hydrogen");
   assert.equal(withEffort.argv[withEffort.argv.indexOf("--effort") + 1], "low");
   const withoutEffort = await dryRun(["--vendor", "agy", "--model", "gemini"], fixture.deps());
-  assert.equal(modelArgument(withoutEffort.argv), "gemini-3.8-flash");
+  assert.equal(modelArgument(withoutEffort.argv), "gemini-4-hydrogen-high");
   assert.equal(withoutEffort.argv.includes("--effort"), false);
 
   const automatic = await dryRun(["--model", "sol"], fixture.deps());
@@ -2043,7 +2210,7 @@ test("bare family names reach each vendor as the newest model in the 2026-09-23 
 test("the newest model is read from the version in the name", () => {
   const pick = (vendor, model, list) => resolveVendorModelAlias(vendor, model, { modelCatalogs: { [vendor]: list } });
   // Compared as numbers: 3.10 is newer than 3.8.
-  assert.equal(pick("agy", "gemini", ["gemini-3.8-flash", "gemini-3.10-flash"]), "gemini-3.10-flash");
+  assert.equal(pick("agy", "gemini", ["gemini-3.8-flash", "gemini-3.10-flash"]), "gemini-4-hydrogen");
   // A hyphenated version reads as one: claude-opus-5-5 is 5.5, newer than 5.
   assert.equal(pick("claude", "opus", ["claude-opus-5", "claude-opus-5-5"]), "claude-opus-5-5");
   // An eight-digit date is not a version. Read as one, 4.5.20251001 would beat 4.5.1.
@@ -2051,7 +2218,7 @@ test("the newest model is read from the version in the name", () => {
   assert.equal(pick("claude", "haiku", ["claude-haiku-4-4", "claude-haiku-4-5-20251001"]), "claude-haiku-4-5-20251001");
   // A four-digit month and day at the end is a date too. Read as one, 0813 was
   // version 813 and beat 3.1.
-  assert.equal(pick("agy", "gemini", ["gemini-3.1-pro", "gemini-pro-0813"]), "gemini-3.1-pro");
+  assert.equal(pick("agy", "gemini", ["gemini-3.1-pro", "gemini-pro-0813"]), "gemini-4-hydrogen");
   // A bare name that is already one model's own name keeps it, even when another
   // line that merely contains the word carries a higher number.
   assert.equal(pick("codex", "pro", ["model-3.1-pro", "model-v4-pro-9"]), "model-3.1-pro");
@@ -2059,7 +2226,7 @@ test("the newest model is read from the version in the name", () => {
   // never an answer.
   assert.equal(pick("codex", "pro", ["vendor/model-3.1-pro", "other/model-v4-pro-9"]), "pro");
   // An effort tail is not a newer model, on agy (which takes effort apart) or anywhere else.
-  assert.equal(pick("agy", "gemini", ["gemini-3.8-flash", "gemini-3.8-flash-high"]), "gemini-3.8-flash");
+  assert.equal(pick("agy", "gemini", ["gemini-3.8-flash", "gemini-3.8-flash-high"]), "gemini-4-hydrogen");
   assert.equal(pick("codex", "gemini", ["gemini-3.8-flash-high", "gemini-3.8-flash"]), "gemini-3.8-flash");
   // A variant line at the same version loses to the family's own line.
   assert.equal(pick("grok", "grok", ["grok-4.7-build-fast", "grok-4.7", "grok-4.6"]), "grok-4.7");
@@ -2071,7 +2238,7 @@ test("the newest model is read from the version in the name", () => {
   // No candidate: the caller's name goes through unchanged.
   assert.equal(pick("codex", "nonesuch", LIVE_CODEX_SLUGS), "nonesuch");
   assert.equal(pick("claude", "mythos", ["claude-opus-5-5", "claude-sonnet-5"]), "mythos");
-  assert.equal(pick("agy", "gemini", ["claude-sonnet-4-6", "gpt-oss-120b-medium"]), "gemini");
+  assert.equal(pick("agy", "gemini", ["claude-sonnet-4-6", "gpt-oss-120b-medium"]), "gemini-4-hydrogen");
   // Two different lines tied at the newest version have no single answer.
   assert.equal(pick("codex", "gpt", ["gpt-6-sol", "gpt-6-luna"]), "gpt");
 });
@@ -2104,7 +2271,7 @@ test("the 2026-09-23 Codex catalog sends pro and flash to no opencodex route", (
   for (const [vendor, bare, newest] of [
     ["codex", "sol", "gpt-6-sol"], ["codex", "luna", "gpt-6-luna"], ["codex", "terra", "gpt-5.6-terra"], ["codex", "astra", "gpt-6-astra"],
     ["claude", "opus", "claude-opus-5-5"], ["claude", "sonnet", "claude-sonnet-5"], ["claude", "fable", "claude-fable-5-1"], ["claude", "haiku", "claude-haiku-4-5-20251001"],
-    ["agy", "gemini", "gemini-3.8-flash"], ["grok", "grok", "grok-4.7"],
+    ["agy", "gemini", "gemini-4-hydrogen"], ["grok", "grok", "grok-4.7"],
   ]) {
     assert.equal(pinned(vendor, bare), newest, `--vendor ${vendor} --model ${bare}`);
     assert.deepEqual(routed(bare), { vendor, model: newest }, `--model ${bare}`);
@@ -2192,10 +2359,9 @@ test("an old catalog starts one background refresh and the call does not wait fo
   fixture.listings.length = 0;
   const later = () => stale.checkedAt + DAY_MS + 60_000;
 
-  // A pinned call goes on with the catalog it has, and names the model that
-  // catalog knows; the refresh is detached and has not run.
+  // AGY Gemini stays pinned even while the stale catalog refreshes in the background.
   const pinned = await dryRun(["--vendor", "agy", "--model", "gemini", "--effort", "low"], fixture.deps({ now: later }));
-  assert.equal(modelArgument(pinned.argv), "gemini-3.6-flash");
+  assert.equal(modelArgument(pinned.argv), "gemini-4-hydrogen");
   assert.equal(fixture.listings.length, 0, "the pinned call ran no listing");
   assert.equal(fixture.launches.length, 1);
   assert.equal(fixture.launches[0].cachePath, fixture.cachePath);
@@ -2214,7 +2380,7 @@ test("an old catalog starts one background refresh and the call does not wait fo
 
   // The call after it uses the refreshed catalog and starts nothing.
   const next = await dryRun(["--vendor", "agy", "--model", "gemini", "--effort", "low"], fixture.deps({ now: () => later() + 60_000 }));
-  assert.equal(modelArgument(next.argv), "gemini-3.8-flash");
+  assert.equal(modelArgument(next.argv), "gemini-4-hydrogen");
   assert.equal(fixture.launches.length, 1);
 });
 
@@ -2247,7 +2413,7 @@ test("a codex call never waits for the unified cache, and a devin call never tou
 test("a listing that fails or names nothing keeps that vendor's last good list and is retried by the next call", async () => {
   // Each vendor reaches its list through a different parser, so each one fails on its own.
   const cases = [
-    ["agy", "gemini", "gemini-3.8-flash", "Fetching available models...\n"],
+    ["agy", "gemini", "gemini-4-hydrogen", "Fetching available models...\n"],
     ["claude", "opus", "claude-opus-5-5", claudeCatalogOutput([])],
     ["grok", "grok", "grok-4.7", "You are logged in with grok.com.\n\nAvailable models:\n"],
   ];
@@ -2482,8 +2648,9 @@ test("help, skill, adapters, and READMEs teach latest mapping and the daily refr
     for (const pattern of stale) assert.doesNotMatch(text, pattern, `${name} still teaches ${pattern}`);
   }
   assert.match(help, /starts one background refresh and goes on with the catalog it has/);
-  assert.match(help, /a bare family name \(sol, luna, terra, astra, opus, sonnet, fable, haiku, gemini, grok\)\s+becomes\s+that family's newest model/);
-  assert.match(help, /--model gemini becomes the newest Gemini slug without the effort tail/);
+  assert.match(help, /a bare family name \(sol, luna, terra, astra, opus, sonnet, fable, haiku, grok\)\s+becomes\s+that family's newest model/);
+  assert.match(help, /The default without --effort uses gemini-4-hydrogen-high/);
+  assert.match(help, /catalogued Hydrogen or Carbon XHigh/);
   assert.match(skill, /하루 한 번/);
   assert.match(skill, /버전 없는 이름은 그 계열의 최신 버전으로 바뀐다/);
   assert.match(claudeAdapter, /그 계열의 최신 버전으로 바꿔 전달한다/);
@@ -2714,16 +2881,13 @@ test("agy carries reasoning effort as its own flag", () => {
   // agy rejects the combination loudly, and rewriting would hide what it received.
   const legacy = parseCli(["--vendor", "agy", "--operation", "text", "--brief", brief, "--model", "gemini-3.8-flash-low"], root, CATALOG_FREE);
   assert.equal(buildVendorArgv({ ...legacy, cwd: root, timeout: 3600 }).includes("--effort"), false);
-  // The contract lives here: a suffix spelling paired with --effort must reach agy
-  // exactly as the caller wrote it, so agy's exit 1 conflict stays a conflict.
-  // Rewriting it into the canonical pair would turn that refusal into a silent run
-  // and erase which spelling the vendor actually received.
-  const conflicting = parseCli(["--vendor", "agy", "--operation", "text", "--brief", brief, "--model", "gemini-3.8-flash-low", "--effort", "high"], root, CATALOG_FREE);
-  const conflictArgv = buildVendorArgv({ ...conflicting, cwd: root, timeout: 3600 });
-  assert.ok(conflictArgv.includes("gemini-3.8-flash-low"), "the suffix spelling survives untouched");
-  const conflictAt = conflictArgv.indexOf("--effort");
-  assert.notEqual(conflictAt, -1, "the separate effort flag survives too");
-  assert.equal(conflictArgv[conflictAt + 1], "high");
+  // The contract lives here: a suffix spelling paired with --effort stays a refusal,
+  // never a silent rewrite into the canonical pair. The dispatcher now refuses it
+  // itself with exit 2 and names both values, instead of letting agy exit 1.
+  assert.throws(
+    () => parseCli(["--vendor", "agy", "--operation", "text", "--brief", brief, "--model", "gemini-3.8-flash-low", "--effort", "high"], root, CATALOG_FREE),
+    /--effort high conflicts with --model gemini-3\.8-flash-low/,
+  );
   assert.match(usageText(), /On agy 1\.1\.26 or later, reasoning effort is its own axis/);
 });
 
@@ -2806,6 +2970,23 @@ function claudeResult({
   });
 }
 
+// What a claude child prints when the dispatcher asked for bypassPermissions: an
+// event stream. The start event reports the permission mode the child really ran
+// in and carries account and path details the dispatcher must never keep; the last
+// line is the same result object json mode prints.
+const START_EVENT_SECRETS = { apiKeySource: "ANTHROPIC_API_KEY_FIXTURE", cwd: "C:\\Users\\fixture\\private-workdir", session_id: "fixture-session-secret", memory_paths: { auto: "C:\\Users\\fixture\\memory-secret" }, mcp_servers: [{ name: "fixture-mcp-secret", status: "connected" }], plugins: [{ name: "fixture-plugin-secret" }] };
+function claudeStream(resultLine = claudeResult(), { permissionMode = "bypassPermissions", between = [], init = true } = {}) {
+  const start = { type: "system", subtype: "init", ...START_EVENT_SECRETS, ...(permissionMode === null ? {} : { permissionMode }) };
+  const events = [
+    ...(init ? [JSON.stringify(start)] : []),
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "intermediate-only-token" }] } }),
+    ...between,
+    ...(resultLine === null ? [] : [resultLine]),
+  ];
+  return `${events.join("\n")}\n`;
+}
+function claudeStreamResult(options = {}) { return claudeStream(claudeResult(options)); }
+
 function memoryWriter() {
   let value = "";
   return { stream: new Writable({ write(chunk, _encoding, callback) { value += chunk.toString(); callback(); } }), value: () => value };
@@ -2875,6 +3056,18 @@ test("review shell deny argv applies in both Claude modes and both skill branche
       for (const denied of ["git merge", "git merge --no-ff branch", "git merge; git status", "& git merge branch"]) {
         assert.equal(matches(tool, denied), true, `${tool}: ${denied}`);
       }
+      // R033-H25: other spellings of stash push, stash save/branch and branch --delete.
+      for (const denied of [
+        "git stash -u", "git stash --include-untracked", "git stash -k", "git stash -a", "git stash -m wip",
+        "git stash save wip", "git stash branch topic", "git branch --delete topic", "git branch --delete --force topic",
+        "git status; git stash -u", "git log | git branch --delete topic", "& git stash save",
+        // Intended cost of the single option prefix: stash help/version are denied as well.
+        "git stash -h", "git stash --help", "git stash --version",
+      ]) assert.equal(matches(tool, denied), true, `${tool}: ${denied}`);
+      for (const read of [
+        "git stash list", "git stash show -p", "git branch", "git branch -a", "git branch --list",
+        "git branch -v", "git branch --show-current", "git status", "git diff HEAD", "node --test",
+      ]) assert.equal(matches(tool, read), false, `${tool}: ${read}`);
     }
   }
   assert.equal(buildVendorArgv({ vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high", hostShell: "closed" }).includes("--disallowed-tools"), false);
@@ -2943,7 +3136,7 @@ test("Claude plan/review writes caller-selected portable receipts with bounded d
       spawn: () => fakeChild((child) => {
         child.stdin.on("end", () => {
           writeFileSync(join(repo, `${label}.txt`), "changed");
-          child.stdout.end(claudeResult());
+          child.stdout.end(claudeStreamResult());
           child.stderr.end();
           queueMicrotask(() => child.emit("close", 0, null));
         });
@@ -3460,7 +3653,7 @@ test("Claude host signal does not change broker execution or receipt", async () 
     childEnv = spawnOptions.env;
     return fakeChild((child) => {
       child.stdin.on("end", () => {
-        child.stdout.end(claudeResult({ auxiliaryModel: "claude-haiku-4-5" }));
+        child.stdout.end(claudeStreamResult({ auxiliaryModel: "claude-haiku-4-5" }));
         child.stderr.end();
         queueMicrotask(() => child.emit("close", 0, null));
       });
@@ -3497,7 +3690,7 @@ test("Claude result binds the observed model and usage into the existing receipt
   const err = join(root, "claude-valid.err");
   const spawnFake = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.end(claudeResult({ auxiliaryModel: "claude-haiku-4-5" }));
+      child.stdout.end(claudeStreamResult({ auxiliaryModel: "claude-haiku-4-5" }));
       child.stderr.end();
       queueMicrotask(() => child.emit("close", 0, null));
     });
@@ -3546,7 +3739,7 @@ test("Claude model binding accepts a lower-output safe-mode classifier but rejec
     timeout: 2, killGraceMs: 10, reapGraceMs: 10,
   };
   const valid = await run({ ...base, out: validOut, err: validErr }, {
-    spawn: spawnResult(claudeResult({ auxiliaryModel: "claude-haiku-4-5", auxiliaryOutputTokens: 18 })),
+    spawn: spawnResult(claudeStreamResult({ auxiliaryModel: "claude-haiku-4-5", auxiliaryOutputTokens: 18 })),
     stderr: memoryWriter().stream,
     env: { SECOND_OPINION_RECEIPT: validReceipt },
   });
@@ -3554,7 +3747,7 @@ test("Claude model binding accepts a lower-output safe-mode classifier but rejec
   assert.equal(receiptLines(validReceipt).at(-1).vendorUsageStatus, "ok");
 
   const invalid = await run({ ...base, out: invalidOut, err: invalidErr }, {
-    spawn: spawnResult(claudeResult({
+    spawn: spawnResult(claudeStreamResult({
       model: "claude-opus-4-8",
       auxiliaryModel: "claude-haiku-4-5",
       auxiliaryOutputTokens: 80,
@@ -3572,7 +3765,7 @@ test("Claude model binding accepts future aliases without a hardcoded family lis
   const err = join(root, "claude-fable-alias.err");
   const spawnFake = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.end(claudeResult({ model: "claude-fable-5" }));
+      child.stdout.end(claudeStreamResult({ model: "claude-fable-5" }));
       child.stderr.end();
       queueMicrotask(() => child.emit("close", 0, null));
     });
@@ -3596,7 +3789,7 @@ test("Claude canonical model binding accepts a provider date suffix", async () =
   const err = join(root, "claude-canonical-date-suffix.err");
   const spawnFake = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.end(claudeResult({ model: "claude-opus-4-8-20260401" }));
+      child.stdout.end(claudeStreamResult({ model: "claude-opus-4-8-20260401" }));
       child.stderr.end();
       queueMicrotask(() => child.emit("close", 0, null));
     });
@@ -3620,7 +3813,7 @@ test("Claude receipt tolerates absent optional cache and context fields without 
   const err = join(root, "claude-optional-usage.err");
   const spawnFake = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.end(claudeResult({
+      child.stdout.end(claudeStreamResult({
         model: "\u001b[1mclaude-opus-4-8[0m]",
         omitOptionalUsage: true,
         omitContextWindow: true,
@@ -3645,6 +3838,9 @@ test("Claude receipt tolerates absent optional cache and context fields without 
 });
 
 test("Claude empty, invalid, errored, or wrong-model output fails closed with raw output preserved", async () => {
+  // A call with no bypass request still prints one json document, and --out keeps
+  // whatever the child printed. A bypass call prints an event stream: --out keeps
+  // the result line only, and writes nothing when there is none.
   const cases = [
     ["empty", ""],
     ["invalid-json", "not json"],
@@ -3652,14 +3848,17 @@ test("Claude empty, invalid, errored, or wrong-model output fails closed with ra
     ["vendor-error", claudeResult({ isError: true })],
     ["wrong-model", claudeResult({ model: "claude-sonnet-5" })],
   ];
-  for (const [name, raw] of cases) {
-    const receipt = join(root, `claude-${name}.jsonl`);
-    const out = join(root, `claude-${name}.out`);
-    const err = join(root, `claude-${name}.err`);
+  for (const stream of [false, true]) for (const [name, raw] of cases) {
+    const label = `${stream ? "stream" : "json"}-${name}`;
+    const receipt = join(root, `claude-${label}.jsonl`);
+    const out = join(root, `claude-${label}.out`);
+    const err = join(root, `claude-${label}.err`);
     const parent = memoryWriter();
+    const isResult = raw.startsWith("{");
+    const printed = stream ? claudeStream(isResult ? raw : null) : raw;
     const spawnFake = () => fakeChild((child) => {
       child.stdin.on("end", () => {
-        child.stdout.end(raw);
+        child.stdout.end(printed);
         child.stderr.end();
         queueMicrotask(() => child.emit("close", 0, null));
       });
@@ -3667,16 +3866,17 @@ test("Claude empty, invalid, errored, or wrong-model output fails closed with ra
     });
     let code;
     await withReceipt(receipt, async () => {
-      code = await run({ ...CLAUDE_FIXTURE, brief, cwd: root, out, err, timeout: 2, dryRun: false }, {
+      const fixture = stream ? CLAUDE_FIXTURE : { ...MODE_FIXTURES[2], hostShell: "closed" };
+      code = await run({ ...fixture, brief, cwd: root, out, err, timeout: 2, dryRun: false }, {
         spawn: spawnFake, stderr: parent.stream, env: { SECOND_OPINION_RECEIPT: receipt },
       });
     });
-    assert.equal(code, 4, name);
+    assert.equal(code, 4, label);
     await new Promise((done) => setTimeout(done, 10));
-    assert.equal(readFileSync(out, "utf8"), raw, name);
-    assert.match(parent.value(), /Claude output validation failed/, name);
-    assert.equal(receiptLines(receipt)[0].exit, 4, name);
-    assert.notEqual(receiptLines(receipt)[0].vendorUsageStatus, "ok", name);
+    assert.equal(readFileSync(out, "utf8"), stream ? (isResult ? `${raw}\n` : "") : raw, label);
+    assert.match(parent.value(), /Claude output validation failed/, label);
+    assert.equal(receiptLines(receipt)[0].exit, 4, label);
+    assert.notEqual(receiptLines(receipt)[0].vendorUsageStatus, "ok", label);
   }
 });
 
@@ -3717,6 +3917,70 @@ test("explicit mode empty output fails closed without changing default empty-out
     assert.equal(receiptLines(receipt)[0].inputProfile, mode === "default" ? "none" : AGY_NATIVE_READONLY_PROFILE, mode);
     if (expectedError) assert.match(parent.value(), expectedError, mode);
     else assert.equal(parent.value().includes("explicit mode returned empty output"), false, mode);
+  }
+});
+
+// agy 1.3.1 stderr, verbatim from the reported R033-H28 call (a read outside --cwd).
+const AGY_DENIAL_STDERR = "jetski: no output produced — a tool required the \"read_file\" permission that headless mode cannot prompt for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. read_file(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.\n";
+
+test("R033-H28 the kept agy stderr tail is a 16KB buffer of its own", () => {
+  const limit = 16 * 1024;
+  let tail = Buffer.alloc(0);
+  const chunks = [Buffer.alloc(65536, 0x61), Buffer.alloc(65536, 0x62), Buffer.from("x".repeat(100)), Buffer.alloc(20000, 0x63), Buffer.from(AGY_DENIAL_STDERR)];
+  for (const chunk of chunks) {
+    tail = appendStderrTail(tail, chunk);
+    assert.ok(tail.length <= limit, `kept ${tail.length}`);
+    assert.ok(tail.buffer.byteLength <= limit, `backing ${tail.buffer.byteLength}`);
+  }
+  assert.equal(tail.length, limit);
+  assert.ok(tail.toString("utf8").endsWith(AGY_DENIAL_STDERR));
+  assert.deepEqual(agyHeadlessDenial(tail.toString("utf8")), { tool: "read_file", source: "agy-stderr" });
+  let small = Buffer.alloc(0);
+  for (const piece of ["ab", "cd", "ef"]) small = appendStderrTail(small, Buffer.from(piece));
+  assert.equal(small.toString(), "abcdef");
+});
+
+test("R033-H28 agy headless denial is told apart from a plain empty output", async () => {
+  assert.deepEqual(agyHeadlessDenial(AGY_DENIAL_STDERR), { tool: "read_file", source: "agy-stderr" });
+  assert.deepEqual(agyHeadlessDenial("error: the list_dir call was auto-denied in headless mode"), { tool: null, source: "agy-stderr" });
+  for (const quiet of ["", "error: model overloaded", null, undefined]) assert.equal(agyHeadlessDenial(quiet), null);
+
+  const cases = [
+    { label: "exact sentence", fixture: FIXTURES[3], mode: "review", stdout: "", stderr: AGY_DENIAL_STDERR, denial: { tool: "read_file", source: "agy-stderr" } },
+    { label: "reworded sentence", fixture: FIXTURES[3], mode: "review", stdout: "", stderr: "error: a tool was auto-denied\n", denial: { tool: null, source: "agy-stderr" } },
+    { label: "empty without denial", fixture: FIXTURES[3], mode: "review", stdout: "", stderr: "error: something else\n", denial: null },
+    { label: "denial but output", fixture: FIXTURES[3], mode: "review", stdout: "partial answer\n", stderr: AGY_DENIAL_STDERR, denial: null },
+    { label: "codex same stderr", fixture: FIXTURES[0], mode: "review", stdout: "", stderr: AGY_DENIAL_STDERR, denial: null },
+  ];
+  for (const [index, entry] of cases.entries()) {
+    const raw = join(root, `h28-${index}.raw.jsonl`);
+    const portable = join(root, `h28-${index}.portable.jsonl`);
+    const parent = memoryWriter();
+    const spawnFake = () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        child.stdout.end(entry.stdout);
+        child.stderr.end(entry.stderr);
+        setTimeout(() => child.emit("close", 0, null), 5);
+      });
+      child.stdin.resume();
+    });
+    const code = await run({ ...entry.fixture, mode: entry.mode, brief, cwd: root, out: join(root, `h28-${index}.out`), err: join(root, `h28-${index}.err`), timeout: 2, dryRun: false },
+      { spawn: spawnFake, stderr: parent.stream, env: { SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable } });
+    const expectedCode = entry.stdout ? 0 : 4;
+    assert.equal(code, expectedCode, entry.label);
+    const rawRow = receiptLines(raw)[0];
+    const portableRow = receiptLines(portable)[0];
+    assert.equal(rawRow.exit, expectedCode, entry.label);
+    if (entry.denial) {
+      assert.deepEqual(rawRow.vendorDenial, entry.denial, entry.label);
+      assert.deepEqual(portableRow.vendorDenial, entry.denial, entry.label);
+      assert.match(parent.value(), /dispatch agy permission denied: agy auto-denied/, entry.label);
+      if (entry.denial.tool) assert.match(parent.value(), /the read_file tool/, entry.label);
+    } else {
+      assert.equal(Object.hasOwn(rawRow, "vendorDenial"), false, entry.label);
+      assert.equal(Object.hasOwn(portableRow, "vendorDenial"), false, entry.label);
+      assert.doesNotMatch(parent.value(), /permission denied/, entry.label);
+    }
   }
 });
 
@@ -4207,7 +4471,7 @@ test("--expect-output matches across chunks and fails closed without changing ra
   const planWorkflowReceipt = join(root, "claude-plan-workflow.jsonl");
   const planWorkflowSpawn = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.end(claudeResult({ result: "Plan workflow is ready; use ExitPlanMode to continue." }));
+      child.stdout.end(claudeStreamResult({ result: "Plan workflow is ready; use ExitPlanMode to continue." }));
       child.stderr.end();
       queueMicrotask(() => child.emit("close", 0, null));
     });
@@ -5521,6 +5785,9 @@ test("help, comments, skill, READMEs, Claude adapter, changelog, and version tea
     assert.notEqual(exitAnchor, -1, `surface ${index} exit-set declaration`);
     const exitSet = new Set(text.slice(exitAnchor, exitAnchor + 180).match(/\b(?:0|2|3|4|124)\b/g) ?? []);
     assert.deepEqual(exitSet, new Set(["0", "2", "3", "4", "124"]), `surface ${index} exit set`);
+    // The same declaration names the extra exits: 7 (claude permission mode not confirmed) beside 5 and 6.
+    // The changelog's first declaration belongs to an older release, so it is not held to this.
+    if (index < surfaces.length - 1) assert.match(text.slice(exitAnchor, exitAnchor + 500), /\b7\b/, `surface ${index} names exit 7`);
     assert.ok(/two rows.{0,30}(?:never|not)|(?:not|never).{0,30}two rows|항상 두 행.{0,30}(?:않|아니)/is.test(text), `surface ${index}`);
   }
   const changelogRelease = changelog.match(/^##\s+(\d+\.\d+\.\d+)\b/m)?.[1];
@@ -5839,26 +6106,24 @@ test("public reviewer safety contract names denial, observation, preservation an
   for (const source of [readme, koreanReadme, skill]) assert.match(source, /실행용 snapshot|execution snapshot/);
 });
 
-test("public model invocation examples use family names and retain the Devin exception", () => {
-  const references = new URL("../skills/second-opinion/references/", import.meta.url);
-  const sourceComments = ["./dispatch.mjs", "./vendor-policy.mjs", "./portable-receipt.mjs"].map((path) => {
-    const text = readFileSync(new URL(path, import.meta.url), "utf8");
-    return [...text.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g)].map((match) => match[0]).join("\n").replace(/\/\/\s*/g, "");
-  });
-  const surfaces = [usageText(), ...sourceComments,
-    ...["../skills/second-opinion/SKILL.md", "../../../README.md", "../../../README.ko.md"].map((p) => readFileSync(new URL(p, import.meta.url), "utf8")),
-    ...readdirSync(references).filter((name) => name.endsWith(".md")).map((name) => readFileSync(new URL(name, references), "utf8")),
-    readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8").split("## 0.9.25")[0]];
-  const pinnedExample = /--model\s+["']?(?:gpt[- ]\d|\d+(?:\.\d+)?\s+(?:sol|luna|terra|astra)|claude[- ](?:opus|sonnet|fable|haiku)[- ]\d|(?:opus|sonnet|fable|haiku)\s+\d|gemini[- ]\d|grok[- ]\d)/i;
-  for (const source of surfaces) {
-    assert.doesNotMatch(source, pinnedExample);
-    for (const value of source.matchAll(/--model\s+["']?(sol|luna|terra|astra|opus|sonnet|fable|haiku|gemini|grok|swe-2-max)(?:@[a-z-]+)?/g)) assert.ok(value[1]);
-    assert.doesNotMatch(source, /`(?:sol|luna|terra|astra|opus|sonnet|fable|haiku|gemini|grok)`\s*(?:→|->)\s*`(?:gpt|claude|gemini|grok)[-\w.]*\d/);
-  }
-  for (const mutation of ["--model gpt-6-sol", '--model "Gemini 3.5 Flash (High)"', "--model grok-4.7", "--model 5.6 sol@high"]) assert.match(mutation, pinnedExample);
-  assert.match("// --vendor agy --model \"opus 4.6\"", pinnedExample, "non-header comment regression is detectable");
+test("the Devin slug example stays in the adapter reference and the skill", () => {
   assert.match(readFileSync(new URL("../skills/second-opinion/references/adapter-devin.md", import.meta.url), "utf8"), /--model swe-2-max/);
   assert.match(readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8"), /--model swe-2-max/);
+});
+
+test("public documents and help carry no round numbers, dated measurements or measurement narrative", () => {
+  const references = new URL("../skills/second-opinion/references/", import.meta.url);
+  const docs = [["--help", usageText()],
+    ...["../skills/second-opinion/SKILL.md", "../../../README.md", "../../../README.ko.md"].map((p) => [p, readFileSync(new URL(p, import.meta.url), "utf8")]),
+    ...readdirSync(references).filter((name) => name.endsWith(".md")).map((name) => [name, readFileSync(new URL(name, references), "utf8")])];
+  const history = /\bR0\d\d\b|\bH\d{2}\b|\b20\d\d-\d\d-\d\d\b|In measurement|field-tested|실측에서는/i;
+  for (const [name, text] of docs) assert.doesNotMatch(text, history, name);
+  // Shipped source comments are public too: no round numbers there either.
+  for (const path of ["./dispatch.mjs", "./vendor-policy.mjs", "./portable-receipt.mjs", "./generation-dispatch.mjs"]) {
+    const comments = [...readFileSync(new URL(path, import.meta.url), "utf8").matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g)].map((m) => m[0]).join("\n");
+    assert.doesNotMatch(comments, /\bR0\d\d\b/, path);
+  }
+  assert.match("R033-H25 and 2026-11-16", /\bR0\d\d\b/);
 });
 
 test("Codex public permission guidance covers inheritance, overrides, consent and write verification", () => {
@@ -5933,7 +6198,7 @@ test("the claude child is spawned with CLAUDE.md disabled exactly when skills ar
     box.env = spawnOptions.env;
     return fakeChild((child) => {
       child.stdin.on("end", () => {
-        child.stdout.end(claudeResult());
+        child.stdout.end(claudeStreamResult());
         child.stderr.end();
         queueMicrotask(() => child.emit("close", 0, null));
       });
@@ -5995,4 +6260,399 @@ test("help and docs say which failed listings the next call retries", () => {
       || /claude·agy·grok 중 한 벤더라도 조회에 실패했으면\(설치되지 않은 벤더 CLI는 실패로 치지 않고, Codex는/.test(text), url.pathname);
     assert.doesNotMatch(text, /any vendor's listing failed|지난 갱신에서 한 벤더라도 조회에 실패했으면/);
   }
+});
+
+// A claude call that requests bypassPermissions learns the permission mode the child
+// really ran in from the child's own start event. These tests pin what a caller can
+// rely on: nothing changes when the mode is the requested one, exit 7 when it is not
+// or cannot be confirmed, and no part of the start event outlives the call.
+const BYPASS_CALLS = {
+  default: { vendor: "claude", operation: "text", model: "opus", effort: "high" },
+  plan: { vendor: "claude", operation: "text", mode: "plan", model: "opus", effort: "high" },
+  review: { vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high" },
+  "default with skills": { vendor: "claude", operation: "text", model: "opus", effort: "high", hostSkills: "enabled" },
+  "plan with skills": { vendor: "claude", operation: "text", mode: "plan", model: "opus", effort: "high", hostSkills: "enabled" },
+  "review with skills": { vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high", hostSkills: "enabled" },
+};
+
+async function claudeBypassCall(name, {
+  printed = claudeStream(), exitCode = 0, write, expectOutputs, pieceSize, onStdoutChunk, overrides = {},
+} = {}) {
+  const dir = makeTempDir("second-opinion-bypass-");
+  const repo = join(dir, "repo");
+  mkdirSync(repo);
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: repo }).status, 0);
+  const briefPath = join(dir, "brief.txt");
+  writeFileSync(briefPath, "fixture");
+  const paths = { out: join(dir, "out.txt"), err: join(dir, "err.txt"), raw: join(dir, "raw.jsonl"), portable: join(dir, "portable.jsonl") };
+  const stderr = memoryWriter();
+  let argv;
+  const exit = await run({
+    ...BYPASS_CALLS[name], ...overrides, brief: briefPath, cwd: repo, out: paths.out, err: paths.err, timeout: 5,
+    ...(expectOutputs ? { expectOutputs } : {}),
+  }, {
+    spawn: (_executable, spawnArgv) => {
+      argv = spawnArgv;
+      return fakeChild((child) => {
+        child.stdin.on("end", () => {
+          write?.(repo);
+          const bytes = Buffer.from(printed);
+          if (pieceSize) for (let at = 0; at < bytes.length; at += pieceSize) child.stdout.write(bytes.subarray(at, at + pieceSize));
+          child.stdout.end(pieceSize ? undefined : bytes);
+          child.stderr.end();
+          queueMicrotask(() => child.emit("close", exitCode, null));
+        });
+        child.stdin.resume();
+      });
+    },
+    env: { SECOND_OPINION_RECEIPT: paths.raw, SECOND_OPINION_PORTABLE_RECEIPT: paths.portable },
+    stderr: stderr.stream, onStdoutChunk,
+  });
+  await new Promise((done) => setTimeout(done, 10));
+  return {
+    exit, argv, repo, stderr: stderr.value(),
+    out: readFileSync(paths.out), rawText: readFileSync(paths.raw, "utf8"), portableText: readFileSync(paths.portable, "utf8"),
+    raw: receiptLines(paths.raw)[0], portable: receiptLines(paths.portable)[0],
+  };
+}
+
+// Every key a 0.9.26 receipt row carries for a claude call. A row for a call whose
+// mode matched must carry exactly these: no new field appears unless something is wrong.
+const RAW_ROW_KEYS = [
+  "argv", "attemptWaitsMs", "attempts", "completionTokenLimit", "cwd", "durationSec", "effectiveMode", "effort", "effortRequested",
+  "errPath", "executable", "exit", "expectedTotal", "failureActor", "failureClass", "finishReason", "finish_reason", "hostIsolation",
+  "incomplete_details", "inputProfile", "invoked", "lensId", "model", "modelReported", "modelRequested", "operation", "outPath",
+  "outputCheckStatus", "outputChecks", "pid", "promptBytes", "promptSource", "provider", "remedy", "requestedMode", "schemaVersion",
+  "successfulAttempt", "transport", "truncatedSuspected", "ts", "vendor", "vendorUsage", "vendorUsageStatus",
+];
+const PORTABLE_ROW_KEYS = [
+  "attemptWaitsMs", "attempts", "completionTokenLimit", "durationSec", "effectiveMode", "effort", "effortRequested", "exit",
+  "expectedTotal", "failureActor", "failureClass", "finishReason", "finish_reason", "hostIsolation", "incomplete_details", "inputProfile",
+  "invoked", "lensId", "model", "modelReported", "modelRequested", "operation", "outputCheckStatus", "outputChecks", "outputDeclared",
+  "promptBytes", "promptSource", "provider", "receiptKind", "remedy", "requestedMode", "schemaVersion", "successfulAttempt", "transport",
+  "truncatedSuspected", "ts", "vendor", "vendorUsage", "vendorUsageStatus",
+];
+const withObservation = (keys) => [...keys, "worktreeObservation"].sort();
+
+test("only a claude call that requests bypassPermissions asks for the event stream", () => {
+  const stream = ["--output-format", "stream-json", "--verbose"];
+  const outputFormat = (argv) => argv.slice(argv.indexOf("--output-format"), argv.indexOf("--output-format") + 2).join(" ");
+  const base = { vendor: "claude", operation: "text", model: "opus", effort: "high" };
+  const asked = [
+    ["no mode", base], ["plan", { ...base, mode: "plan" }], ["review", { ...base, mode: "review" }],
+    ["review with skills", { ...base, mode: "review", hostSkills: "enabled" }],
+  ];
+  for (const [label, options] of asked) {
+    const argv = buildVendorArgv(options);
+    assert.deepEqual(argv.slice(argv.indexOf("--output-format"), argv.indexOf("--output-format") + 3), stream, label);
+    assert.ok(argv.includes("--dangerously-skip-permissions") || argv.join(" ").includes("--permission-mode bypassPermissions"), label);
+  }
+  for (const [label, options] of [
+    ["plan, no shell", { ...base, mode: "plan", hostShell: "closed" }],
+    ["review, no shell", { ...base, mode: "review", hostShell: "closed" }],
+    ["review, no shell, skills", { ...base, mode: "review", hostShell: "closed", hostSkills: "enabled" }],
+  ]) {
+    const argv = buildVendorArgv(options);
+    assert.equal(outputFormat(argv), "--output-format json", label);
+    assert.equal(argv.includes("--verbose"), false, label);
+    assert.equal(argv.includes("--dangerously-skip-permissions") || argv.includes("bypassPermissions"), false, label);
+  }
+  // Other vendors keep the argv they had.
+  assert.equal(outputFormat(buildVendorArgv({ vendor: "grok", operation: "text", model: "grok-4.6", brief, cwd: root })), "--output-format json");
+});
+
+test("a requested permission mode that matches leaves the caller with what it had", async () => {
+  for (const name of Object.keys(BYPASS_CALLS)) for (const expectOutputs of [undefined, ["NONE"]]) {
+    const label = `${name} ${expectOutputs ? "with tokens" : "no tokens"}`;
+    const result = await claudeBypassCall(name, { expectOutputs });
+    assert.equal(result.exit, 0, label);
+    assert.ok(result.argv.includes("stream-json"), label);
+    // --out is what json mode printed: the result object on one line plus a newline.
+    assert.deepEqual(result.out, Buffer.from(`${claudeResult()}\n`), `${label}: --out`);
+    assert.match(result.stderr, /^\[dispatch\] vendor=claude op=text mode=\S+ model=opus exit=0 duration=[\d.]+s\n$/, `${label}: stderr is the one summary line`);
+    // Worktree observation runs for plan/review only, so a call with no --mode has none.
+    const observed = BYPASS_CALLS[name].mode !== undefined;
+    assert.deepEqual(Object.keys(result.raw).sort(), observed ? withObservation(RAW_ROW_KEYS) : RAW_ROW_KEYS, `${label}: raw fields`);
+    assert.deepEqual(Object.keys(result.portable).sort(), observed ? withObservation(PORTABLE_ROW_KEYS) : PORTABLE_ROW_KEYS, `${label}: portable fields`);
+    assert.equal(result.raw.exit, 0);
+    assert.equal(result.raw.vendorUsageStatus, "ok");
+    assert.equal(result.raw.vendorUsage.source, "claude-result-json");
+    assert.equal(result.raw.outputCheckStatus, expectOutputs ? "matched" : "not-requested");
+    assert.equal(result.portable.exit, 0);
+    if (observed) assert.equal(result.raw.worktreeObservation.status, "unchanged", label);
+  }
+});
+
+test("a stream with the same events gives the same receipt as a json-mode call that cannot be asked about its mode", async () => {
+  // --no-host-shell requests no bypass, so it runs the json path 0.9.26 had. For
+  // everything the child's output feeds, the stream call's row must equal that row.
+  const fields = ["exit", "invoked", "requestedMode", "effectiveMode", "inputProfile", "modelRequested", "model", "effort", "outputCheckStatus",
+    "outputChecks", "vendorUsage", "vendorUsageStatus", "attempts", "successfulAttempt", "completionTokenLimit", "failureClass", "worktreeObservation"];
+  for (const mode of ["plan", "review"]) for (const expectOutputs of [undefined, ["NONE"]]) {
+    const baseline = await claudeBypassCall(mode, { overrides: { hostShell: "closed" }, printed: claudeResult(), expectOutputs });
+    const streamed = await claudeBypassCall(mode, { expectOutputs });
+    assert.ok(baseline.argv.includes("json") && !baseline.argv.includes("stream-json"));
+    assert.equal(baseline.exit, 0);
+    assert.equal(streamed.exit, baseline.exit);
+    for (const field of fields) {
+      assert.deepEqual(streamed.raw[field], baseline.raw[field], `${mode} raw ${field}`);
+      assert.deepEqual(streamed.portable[field], baseline.portable[field], `${mode} portable ${field}`);
+    }
+    assert.deepEqual(Object.keys(streamed.raw), Object.keys(baseline.raw), `${mode} raw field order`);
+    assert.deepEqual(Object.keys(streamed.portable), Object.keys(baseline.portable), `${mode} portable field order`);
+    // The json path keeps writing the child's stdout as it came.
+    assert.deepEqual(baseline.out, Buffer.from(claudeResult()));
+    assert.deepEqual(streamed.out, Buffer.from(`${claudeResult()}\n`));
+    const withoutDuration = (text) => text.replace(/duration=[\d.]+s/, "");
+    assert.equal(withoutDuration(streamed.stderr), withoutDuration(baseline.stderr), `${mode} stderr`);
+  }
+});
+
+test("--expect-output finds its tokens in the result object only, never in the event stream", async () => {
+  const intermediate = "intermediate-only-token";
+  for (const [token, expected] of [
+    [intermediate, 4], ["fixture-session-secret", 4], ["NONE", 0],
+  ]) {
+    const result = await claudeBypassCall("review", { expectOutputs: [token] });
+    assert.equal(result.exit, expected, token);
+    assert.equal(result.raw.outputCheckStatus, expected === 0 ? "matched" : "missing", token);
+    assert.deepEqual(result.raw.outputChecks, [{ token, status: expected === 0 ? "matched" : "missing" }], token);
+    assert.equal(result.out.includes(intermediate), false, "--out never carries the intermediate events");
+    if (expected !== 0) assert.match(result.stderr, new RegExp(`missing token: ${token}`), token);
+  }
+  // A token split across the child's output pieces is still found in the result line.
+  const split = await claudeBypassCall("plan", { expectOutputs: ["NONE"], pieceSize: 7 });
+  assert.equal(split.exit, 0);
+  assert.deepEqual(split.out, Buffer.from(`${claudeResult()}\n`));
+});
+
+test("a child that ran in another permission mode ends with exit 7 even when nothing was written", async () => {
+  for (const name of Object.keys(BYPASS_CALLS)) {
+    const result = await claudeBypassCall(name, { printed: claudeStream(claudeResult(), { permissionMode: "default" }) });
+    assert.equal(result.exit, 7, name);
+    assert.match(result.stderr, /dispatch permission mode differs: requested bypassPermissions, the child reported default;/, name);
+    assert.doesNotMatch(result.stderr, /unconfirmed/, name);
+    const notice = { requested: "bypassPermissions", actual: "default", status: "different" };
+    assert.deepEqual(result.raw.permissionMode, notice, `${name} raw`);
+    assert.deepEqual(result.portable.permissionMode, notice, `${name} portable`);
+    assert.equal(result.raw.exit, 7);
+    assert.equal(result.portable.exit, 7);
+    // The call is otherwise intact: --out is the result and the usage was read.
+    assert.deepEqual(result.out, Buffer.from(`${claudeResult()}\n`), name);
+    assert.equal(result.raw.vendorUsageStatus, "ok", name);
+  }
+  // auto, the mode the blocked setting fell back to in the field, differs the same way.
+  const auto = await claudeBypassCall("review", { printed: claudeStream(claudeResult(), { permissionMode: "auto" }) });
+  assert.equal(auto.exit, 7);
+  assert.equal(auto.raw.permissionMode.actual, "auto");
+});
+
+test("exit 7 comes before the worktree observation's 5, and the observation is still reported", async () => {
+  const changed = (repo) => writeFileSync(join(repo, "new.txt"), "written by the child");
+  const matching = await claudeBypassCall("review", { write: changed });
+  assert.equal(matching.exit, 5, "with the requested mode a changed tree is still exit 5");
+  const differing = await claudeBypassCall("review", { write: changed, printed: claudeStream(claudeResult(), { permissionMode: "default" }) });
+  try {
+    assert.equal(differing.exit, 7);
+    assert.equal(differing.raw.exit, 7);
+    assert.equal(differing.raw.worktreeObservation.status, "changed");
+    assert.deepEqual(differing.portable.worktreeObservation, { status: "changed", pathCount: 1 });
+    assert.match(differing.stderr, /dispatch worktree changed: 1 path\(s\)/);
+    assert.match(differing.stderr, /dispatch permission mode differs/);
+  } finally {
+    for (const row of differing.raw.worktreeObservation.paths ?? []) if (row.beforePath) rmSync(dirname(row.beforePath), { recursive: true, force: true });
+    for (const row of matching.raw.worktreeObservation.paths ?? []) if (row.beforePath) rmSync(dirname(row.beforePath), { recursive: true, force: true });
+  }
+});
+
+test("a child that failed, or whose output failed validation, keeps its own exit when the mode differs", async () => {
+  const differing = claudeStream(claudeResult(), { permissionMode: "default" });
+  const failed = await claudeBypassCall("review", { printed: differing, exitCode: 1 });
+  assert.equal(failed.exit, 1, "the child's own exit is kept");
+  assert.equal(failed.raw.permissionMode.status, "different", "and the receipt still says what mode the child ran in");
+  const invalid = await claudeBypassCall("default", { printed: claudeStream(claudeResult({ result: "" }), { permissionMode: "default" }) });
+  assert.equal(invalid.exit, 4, "an invalid result keeps exit 4");
+  assert.equal(invalid.raw.permissionMode.status, "different");
+  const missingToken = await claudeBypassCall("default", { printed: differing, expectOutputs: ["ABSENT_TOKEN"] });
+  assert.equal(missingToken.exit, 4, "a missing --expect-output token keeps exit 4");
+  assert.equal(missingToken.raw.permissionMode.status, "different");
+  // A failure with no start event says nothing about the mode: only a call that would
+  // otherwise have succeeded is turned into 7 for lack of an answer.
+  const bare = await claudeBypassCall("default", { printed: claudeStream(claudeResult(), { init: false }), exitCode: 1 });
+  assert.equal(bare.exit, 1);
+  assert.equal(Object.hasOwn(bare.raw, "permissionMode"), false);
+});
+
+test("a start event that does not report a permission mode is exit 7 and is told apart from a different one", async () => {
+  const cases = [
+    ["no start event", claudeStream(claudeResult(), { init: false })],
+    ["start event without permissionMode", claudeStream(claudeResult(), { permissionMode: null })],
+    ["permissionMode that is not a mode name", claudeStream(claudeResult(), { permissionMode: "bad mode\u0007!" })],
+    ["permissionMode that is not a string", claudeStream(claudeResult(), { permissionMode: 5 })],
+  ];
+  for (const [label, printed] of cases) {
+    const result = await claudeBypassCall("review", { printed });
+    assert.equal(result.exit, 7, label);
+    assert.match(result.stderr, /dispatch permission mode unconfirmed: requested bypassPermissions, the child's start event did not report a permission mode/, label);
+    assert.doesNotMatch(result.stderr, /differs/, label);
+    const notice = { requested: "bypassPermissions", actual: null, status: "unconfirmed" };
+    assert.deepEqual(result.raw.permissionMode, notice, `${label} raw`);
+    assert.deepEqual(result.portable.permissionMode, notice, `${label} portable`);
+  }
+  // The result object alone, as json mode prints it, is not an answer either.
+  const bareResult = await claudeBypassCall("default", { printed: `${claudeResult()}\n` });
+  assert.equal(bareResult.exit, 7);
+  assert.equal(bareResult.raw.permissionMode.status, "unconfirmed");
+  assert.deepEqual(bareResult.out, Buffer.from(`${claudeResult()}\n`));
+});
+
+test("the start event's account and path details are stored nowhere, and a missing result writes no stream", async () => {
+  const everything = [
+    ["same mode", claudeStream()],
+    ["different mode", claudeStream(claudeResult(), { permissionMode: "default" })],
+    ["unconfirmed", claudeStream(claudeResult(), { permissionMode: null })],
+    ["no result line", claudeStream(null, { permissionMode: "default" })],
+    ["no result line, same mode", claudeStream(null)],
+  ];
+  const forbidden = ["fixture-session-secret", "private-workdir", "memory-secret", "fixture-mcp-secret", "fixture-plugin-secret", "ANTHROPIC_API_KEY_FIXTURE", "intermediate-only-token", "\"subtype\":\"init\""];
+  for (const [label, printed] of everything) {
+    const result = await claudeBypassCall("review", { printed });
+    const stored = [result.out.toString("utf8"), result.rawText, result.portableText, result.stderr];
+    for (const text of stored) for (const secret of forbidden) assert.equal(text.includes(secret), false, `${label}: ${secret}`);
+    if (label.startsWith("no result line")) {
+      assert.equal(result.out.length, 0, `${label}: --out stays empty`);
+      assert.equal(result.exit, 4, `${label}: no result is still the validation failure it was`);
+    }
+    for (const key of ["raw", "portable"]) {
+      if (result[key].permissionMode) assert.deepEqual(Object.keys(result[key].permissionMode).sort(), ["actual", "requested", "status"], `${label} ${key}`);
+    }
+  }
+});
+
+test("the stream is read the same whatever size the child's output arrives in", async () => {
+  const printed = claudeStream(claudeResult(), { between: [JSON.stringify({ type: "user", message: "x".repeat(300) })] }).trimEnd();
+  for (const pieceSize of [1, 5, 64, 1000]) {
+    const result = await claudeBypassCall("review", { printed, pieceSize, expectOutputs: ["NONE"] });
+    assert.equal(result.exit, 0, `piece ${pieceSize}`);
+    assert.deepEqual(result.out, Buffer.from(`${claudeResult()}\n`), `piece ${pieceSize}`);
+  }
+  const different = await claudeBypassCall("review", { printed: claudeStream(claudeResult(), { permissionMode: "default" }).trimEnd(), pieceSize: 3 });
+  assert.equal(different.exit, 7);
+  assert.equal(different.raw.permissionMode.actual, "default");
+});
+
+test("the stream reader skips broken lines, keeps the first start event, and bounds line size", async () => {
+  // Lines that are not JSON are dropped; they neither end the read nor reach --out.
+  const broken = ["not json", "{\"type\":", ""].join("\n");
+  const withBroken = `${broken}\n${claudeStream(claudeResult(), { between: ["{oops", "[1,2"] })}`;
+  const tolerant = await claudeBypassCall("review", { printed: withBroken, pieceSize: 4 });
+  assert.equal(tolerant.exit, 0);
+  assert.deepEqual(tolerant.out, Buffer.from(`${claudeResult()}\n`));
+  assert.equal(tolerant.raw.permissionMode, undefined);
+
+  // Only the first start event counts: a later one cannot turn a mismatch into a match, or the reverse.
+  const laterInit = (mode) => JSON.stringify({ type: "system", subtype: "init", permissionMode: mode });
+  const firstBypass = await claudeBypassCall("review", { printed: claudeStream(claudeResult(), { between: [laterInit("default")] }) });
+  assert.equal(firstBypass.exit, 0);
+  assert.equal(firstBypass.raw.permissionMode, undefined);
+  const firstDefault = await claudeBypassCall("review", { printed: claudeStream(claudeResult(), { permissionMode: "default", between: [laterInit("bypassPermissions")] }) });
+  assert.equal(firstDefault.exit, 7);
+  assert.deepEqual(firstDefault.raw.permissionMode, { requested: "bypassPermissions", actual: "default", status: "different" });
+
+  // A non-result line too large to hold is skipped; the call still ends on its result line.
+  const hugeEvent = JSON.stringify({ type: "user", message: "x".repeat(MAX_VENDOR_USAGE_BYTES + 1) });
+  const skipped = await claudeBypassCall("review", { printed: claudeStream(claudeResult(), { between: [hugeEvent] }) });
+  assert.equal(skipped.exit, 0);
+  assert.deepEqual(skipped.out, Buffer.from(`${claudeResult()}\n`));
+
+  // A result line too large to hold fails validation and --out stays empty rather than holding the stream.
+  const hugeResult = JSON.stringify({ type: "result", subtype: "success", result: "x".repeat(MAX_VENDOR_USAGE_BYTES + 1) });
+  const tooLarge = await claudeBypassCall("review", { printed: claudeStream(hugeResult) });
+  assert.equal(tooLarge.exit, 4);
+  assert.equal(tooLarge.out.length, 0);
+  // Named as too large, not as a missing result: the two failures read differently to a caller.
+  assert.match(tooLarge.stderr, /output validation failed: output-too-large/);
+  assert.equal(tooLarge.raw.vendorUsageStatus, "output-too-large");
+  assert.equal(tooLarge.raw.permissionMode, undefined, "the start event reported bypassPermissions");
+});
+
+test("a chunk listener on a stream call sees the result line and nothing else", async () => {
+  const chunks = [];
+  const result = await claudeBypassCall("default", { onStdoutChunk: (chunk) => chunks.push(Buffer.from(chunk)) });
+  assert.equal(result.exit, 0);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(`${claudeResult()}\n`));
+  const text = Buffer.concat(chunks).toString("utf8");
+  for (const secret of ["fixture-session-secret", "private-workdir", "intermediate-only-token"]) assert.equal(text.includes(secret), false, secret);
+});
+
+test("a call that requests no bypass keeps the json output and is not asked about its mode", async () => {
+  for (const mode of ["plan", "review"]) {
+    const printed = `${claudeResult()}\n`;
+    const result = await claudeBypassCall(mode, { overrides: { hostShell: "closed" }, printed });
+    assert.equal(result.exit, 0, mode);
+    assert.deepEqual(result.out, Buffer.from(printed), mode);
+    assert.ok(result.argv.includes("json") && !result.argv.includes("--verbose"), mode);
+    assert.equal(Object.hasOwn(result.raw, "permissionMode"), false, mode);
+    assert.equal(Object.hasOwn(result.portable, "permissionMode"), false, mode);
+  }
+});
+
+test("the portable receipt takes the permission mode only as a requested/actual/status record", async () => {
+  const { buildPortableReceipt } = await portableModule();
+  const build = (permissionMode) => buildPortableReceipt(
+    ...portableValues({ vendor: "claude", exit: 7 }), "cli", null, null, 1, null, [0], { requested: null, status: "not-applicable-cli" },
+    null, null, null, {}, null, null, { argv: [], env: [] }, null, permissionMode,
+  );
+  assert.equal(Object.hasOwn(build(null), "permissionMode"), false);
+  assert.deepEqual(build({ requested: "bypassPermissions", actual: "default", status: "different" }).permissionMode,
+    { requested: "bypassPermissions", actual: "default", status: "different" });
+  assert.deepEqual(build({ requested: "bypassPermissions", actual: null, status: "unconfirmed" }).permissionMode,
+    { requested: "bypassPermissions", actual: null, status: "unconfirmed" });
+  for (const bad of [
+    { requested: "bypassPermissions", actual: "default", status: "other" },
+    { requested: "bypassPermissions", actual: "has space", status: "different" },
+    { requested: "bypassPermissions", actual: "default", status: "different", apiKeySource: "x" },
+    "different",
+  ]) assert.throws(() => build(bad), /portable receipt unavailable/);
+});
+
+test("--help, the skill, the Claude adapter, both READMEs and the changelog describe exit 7 and the blocked-bypass case alike", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const changelog = read("../../../CHANGELOG.md");
+  const surfaces = [
+    ["help", usageText()],
+    ["SKILL.md", read("../skills/second-opinion/SKILL.md")],
+    ["adapter-claude.md", read("../skills/second-opinion/references/adapter-claude.md")],
+    ["README.md", read("../../../README.md")],
+    ["README.ko.md", read("../../../README.ko.md")],
+    ["CHANGELOG 0.9.27", changelog.slice(changelog.indexOf("## 0.9.27"), changelog.indexOf("## 0.9.26"))],
+  ];
+  for (const [name, text] of surfaces) {
+    assert.match(text, /disableBypassPermissionsMode/, `${name} names the setting that blocks bypass`);
+    assert.match(text, /defaultMode/, `${name} says the child falls back to the setting's defaultMode`);
+    assert.match(text, /--host-skills/, `${name} says where it was measured`);
+    assert.match(text, /permission mode differs/, `${name} names the stderr line for a different mode`);
+    assert.match(text, /permission mode unconfirmed/, `${name} names the stderr line for an unconfirmed mode`);
+    assert.match(text, /permissionMode \{requested, actual, status\}/, `${name} names the receipt record`);
+    assert.match(text, /exit `?7`?|exits `?7`?|`7`|exit 7|exit는 7|7이/i, `${name} states exit 7`);
+    assert.match(text, /permissions\.deny/, `${name} says the host's deny rules reach the reviewer shell`);
+    assert.match(text, /bypassPermissions/, name);
+  }
+  // The help is the one surface that spells out the order against 5 and 6 and the no-shell exception.
+  const help = usageText();
+  assert.match(help, /7 comes before 5 and 6/);
+  assert.match(help, /--no-host-shell requests no bypass and is not checked/);
+  assert.match(help, /exit 4, keep their own\s+exit/);
+  // The caveat on --host-skills must not keep saying only `permissions.allow` crosses over.
+  const adapter = surfaces[2][1];
+  assert.doesNotMatch(adapter, /user settings의\s*`permissions\.allow`가 자식에게 전달될 수 있다/);
+  assert.match(adapter, /`permissions\.allow`도[\s\S]{0,120}`permissions\.deny`는[\s\S]{0,200}`permissions\.disableBypassPermissionsMode`와 `defaultMode`/);
+  // Exit 7 is listed wherever the exit codes are listed.
+  assert.match(surfaces[1][1], /`5`·`6`이,[\s\S]{0,150}`7`이 추가된다/);
+  assert.match(adapter, /`5`·`6`이,[\s\S]{0,150}`7`이 추가된다/);
+  assert.match(surfaces[3][1], /`7` replaces them when a\s+Claude call that requested `bypassPermissions`/);
+  assert.match(surfaces[4][1], /`5`·`6`이,[\s\S]{0,150}`7`이 추가된다/);
+  assert.match(help, /and 7 for a\s+claude call whose child did not report the requested bypassPermissions mode/);
+  // Public documents carry no round names or dates for this.
+  for (const [name, text] of surfaces.slice(0, 5)) assert.doesNotMatch(text, /\bR0\d\d\b|\bH2[0-9]\b|\b20\d\d-\d\d-\d\d\b.{0,200}permission mode|permission mode.{0,200}\b20\d\d-\d\d-\d\d\b/s, name);
 });

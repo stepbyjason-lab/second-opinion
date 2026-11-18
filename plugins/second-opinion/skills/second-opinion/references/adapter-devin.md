@@ -27,7 +27,7 @@ Devin에는 effort 인자가 없다. **effort는 슬러그 끝으로 고른다**
 | `swe-2-max` | max | Free · 262K context |
 | `swe` | high | 별칭. 실호출 영수증 `vendorUsage.actualModels`는 `SWE-2 High`로 남는다 |
 
-- 무엇이 실제로 돌았는지는 영수증 `vendorUsage.actualModels`(transcript의 `agent.model_name`)로 확인한다.
+- 무엇이 실제로 돌았는지는 영수증 `vendorUsage.actualModels`(transcript의 `agent.model_name`)로 확인한다. 그 필드가 비면 `actualModels`가 null이고, transcript를 읽지 못하면 `vendorUsage` 자체가 null이며 이유는 `vendorUsageStatus`에 남는다.
   영수증 `model`은 호출자가 준 문자열 그대로다.
 - 목록이 바뀌었는지는 `devin models list`로 확인한다. 거기 나오는 모델 UID·계열 슬러그·별칭은
   `--model`에 그대로 줄 수 있다.
@@ -67,8 +67,7 @@ portable 영수증은 그 경로를
 `bundled:devin-isolated-config.json` 또는 `bundled:devin-readonly-config.json`으로 기록한다.
 
 검증 범위: 로컬 단위 테스트는 설정의 matcher와 hook 명령이 반환하는 block 결정·이유를 확인한다.
-Devin의 실제 도구 호출이나 거절 뒤 실행 계속 여부를 대신 증명하지 않는다. 3000.10.31 기준 실호출에서
-plan/review 각각 쓰기 도구의 차단 이유와 이후 읽기 단계 진행이 확인된다.
+Devin의 실제 도구 호출이나 거절 뒤 실행 계속 여부를 대신 증명하지 않는다.
 
 ## 영수증
 

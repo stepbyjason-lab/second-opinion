@@ -60,7 +60,7 @@ process.exit(0);
 
 ### 4. 한계 (공시)
 
-이 탐지는 **부주의 방지용**이지 적대적 우회에 대한 보증이 아니다. 정적 파서라 다음은 못 잡는다: 셸 별칭(`Set-Alias cx codex`), PowerShell `-EncodedCommand`(base64로 인코딩된 명령), 스크립트 파일 안에 숨긴 간접 호출. 관리 서브커맨드 allowlist는 `codex --help` 0.144.1, `agy --help` 1.1.3 기준 값이라, 벤더 CLI가 새 서브커맨드를 추가하면 재검증이 필요하다.
+이 탐지는 **부주의 방지용**이지 적대적 우회에 대한 보증이 아니다. 정적 파서라 다음은 못 잡는다: 셸 별칭(`Set-Alias cx codex`), PowerShell `-EncodedCommand`(base64로 인코딩된 명령), 스크립트 파일 안에 숨긴 간접 호출. 관리 서브커맨드 allowlist는 벤더 CLI가 새 서브커맨드를 추가하면 재검증이 필요하다.
 
 ## 경계
 
