@@ -15,7 +15,9 @@ import {
   DEVIN_ISOLATION_CONFIG,
   DEVIN_READONLY_CONFIG,
   GROK_HARNESS_ISOLATION_ENV,
+  IMAGE_BACKGROUNDS,
   PolicyError,
+  VENDOR_IMAGE_ASPECT_RATIOS,
   applyGrokHarnessIsolationEnv,
   applyVendorHostIsolationEnv,
   buildVendorArgv,
@@ -24,11 +26,13 @@ import {
   detectDirectInference,
   effectiveInputProfile,
   effectiveVendorMode,
+  expandImageOutputPaths,
   grokNeedsHarnessIsolation,
   hostIsolationRecord,
+  originalImageBackupPath,
   resolveExecutable,
 } from "./vendor-policy.mjs";
-import { MAX_VENDOR_USAGE_BYTES, agyHeadlessDenial, appendStderrTail, cleanupCodexMediaTempRoot, executeCli, gemini4Request, parseCli, resolveCodexModelAlias, resolveModelRoute, resolveVendorForModel, resolveVendorModelAlias, run, splitModelEffort, usageText } from "./dispatch.mjs";
+import { MAX_VENDOR_USAGE_BYTES, agyHeadlessDenial, appendStderrTail, cleanupCodexMediaTempRoot, computeCenterCrop, executeCli, gemini4Request, inspectImageFile, inspectImageHeader, parseAspectRatio, parseCli, resolveCodexModelAlias, resolveModelRoute, resolveVendorForModel, resolveVendorModelAlias, run, splitModelEffort, usageText } from "./dispatch.mjs";
 import { GenerationDispatchError, HTTP_PROVIDERS, createSubscriptionAdapter, dispatchGeneration, executeGenerationCli } from "./generation-dispatch.mjs";
 
 const scriptsDirectory = dirname(fileURLToPath(import.meta.url));
@@ -876,12 +880,12 @@ test("skill resolves the catalog path directly before declaring it missing", () 
   assert.match(skill, /검색 결과가 비었다는 이유만으로 설치 누락이나 카탈로그 오류라고 단정하지 않는다/);
 });
 
-test("0.9.29 public help and documentation describe cache-first ranked routing", () => {
+test("0.9.30 public help and documentation describe cache-first ranked routing", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const publicReadmeUrls = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)];
   const publicReadmes = publicReadmeUrls.filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
-  assert.equal(plugin.version, "0.9.29");
+  assert.equal(plugin.version, "0.9.30");
   assert.ok(publicReadmes.length === 0 || publicReadmes.length === 2, "public snapshot must carry both README files");
   // Derived from plugin.json rather than written out again: the literal was a
   // third place a release had to edit, and a bump that missed it failed here
@@ -1267,10 +1271,10 @@ test("Devin config-hook unit: each configured name returns a block reason; remov
   }
 });
 
-test("the 0.9.29 plugin bundle carries every Devin runtime and adapter asset", () => {
+test("the 0.9.30 plugin bundle carries every Devin runtime and adapter asset", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const marketplace = JSON.parse(readFileSync(new URL("../../../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  assert.equal(plugin.version, "0.9.29");
+  assert.equal(plugin.version, "0.9.30");
   assert.match(plugin.description, /Devin/);
   assert.match(marketplace.plugins.find(({ name }) => name === "second-opinion")?.description ?? "", /Grok, Devin/);
   for (const asset of [
@@ -7813,4 +7817,687 @@ test("default suggested vendor routing selects Antigravity for code review acros
     assert.doesNotMatch(koReviewClause, /Codex/i);
     assert.match(koBlock, /중요 판단\s*→\s*Antigravity \+ Codex 병렬/);
   }
+});
+
+// 0.9.30: 3벤더 이미지 생성 옵션(--aspect-ratio, --background, --input, --image-out, --count) 및 center-crop 결정적 시험
+function buildMinimalPngHeader(width, height, colorType = 2, includeTrns = false) {
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(width, 0);
+  ihdrData.writeUInt32BE(height, 4);
+  ihdrData[8] = 8; // bitDepth
+  ihdrData[9] = colorType;
+  const makeChunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, "ascii");
+    const crc = Buffer.alloc(4);
+    return Buffer.concat([len, t, data, crc]);
+  };
+  const chunks = [sig, makeChunk("IHDR", ihdrData)];
+  if (includeTrns) chunks.push(makeChunk("tRNS", Buffer.from([0x00])));
+  chunks.push(makeChunk("IEND", Buffer.alloc(0)));
+  return Buffer.concat(chunks);
+}
+
+function buildMinimalJpegHeader(width, height) {
+  const app0 = Buffer.from([0xff, 0xe0, 0x00, 0x06, 0x4a, 0x46, 0x49, 0x46]);
+  const sof0 = Buffer.alloc(11);
+  sof0[0] = 0xff;
+  sof0[1] = 0xc0;
+  sof0.writeUInt16BE(9, 2);
+  sof0[4] = 8;
+  sof0.writeUInt16BE(height, 5);
+  sof0.writeUInt16BE(width, 7);
+  sof0[9] = 3;
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app0, sof0, Buffer.from([0xff, 0xd9])]);
+}
+
+function buildMinimalGifHeader(width, height) {
+  const buf = Buffer.alloc(14);
+  buf.write("GIF89a", 0, "ascii");
+  buf.writeUInt16LE(width, 6);
+  buf.writeUInt16LE(height, 8);
+  buf[13] = 0x3b;
+  return buf;
+}
+
+function buildMinimalWebpVp8xHeader(width, height, hasAlpha = false) {
+  const buf = Buffer.alloc(30);
+  buf.write("RIFF", 0, "ascii");
+  buf.writeUInt32LE(22, 4);
+  buf.write("WEBP", 8, "ascii");
+  buf.write("VP8X", 12, "ascii");
+  buf.writeUInt32LE(10, 16);
+  buf[20] = hasAlpha ? 0x10 : 0x00;
+  buf.writeUIntLE(width - 1, 24, 3);
+  buf.writeUIntLE(height - 1, 27, 3);
+  return buf;
+}
+
+test("0.9.30 T-IMG-1: pure Node binary image header parser reads PNG, JPEG, GIF, and WebP dimensions and alpha", () => {
+  assert.deepEqual(inspectImageHeader(buildMinimalPngHeader(1024, 1536, 2)), { format: "png", width: 1024, height: 1536, hasAlpha: false });
+  assert.deepEqual(inspectImageHeader(buildMinimalPngHeader(1024, 1024, 6)), { format: "png", width: 1024, height: 1024, hasAlpha: true });
+  assert.deepEqual(inspectImageHeader(buildMinimalPngHeader(512, 512, 3, true)), { format: "png", width: 512, height: 512, hasAlpha: true });
+  assert.deepEqual(inspectImageHeader(buildMinimalJpegHeader(1920, 1080)), { format: "jpeg", width: 1920, height: 1080, hasAlpha: false });
+  assert.deepEqual(inspectImageHeader(buildMinimalGifHeader(640, 360)), { format: "gif", width: 640, height: 360, hasAlpha: false });
+  assert.deepEqual(inspectImageHeader(buildMinimalWebpVp8xHeader(1600, 900, true)), { format: "webp", width: 1600, height: 900, hasAlpha: true });
+  assert.equal(inspectImageHeader(Buffer.from("not-an-image")), null);
+  assert.deepEqual(computeCenterCrop(1024, 1536, parseAspectRatio("9:16").value), { cropW: 864, cropH: 1536, x: 80, y: 0 });
+  assert.deepEqual(computeCenterCrop(992, 1586, parseAspectRatio("16:9").value), { cropW: 992, cropH: 558, x: 0, y: 514 });
+});
+
+test("0.9.30 T-IMG-2: pre-spawn exit 2 rejections cover unsupported vendors, options, ratios, counts, conflicts, and Grok 1-input ratio mismatch", async () => {
+  const dir = makeTempDir("second-opinion-img-reject-");
+  const catPath = emptyModelCatalog(join(dir, "catalog.json"));
+  const portraitPng = join(dir, "portrait.png");
+  const squarePng = join(dir, "square.png");
+  const extraPngs = Array.from({ length: 6 }, (_, idx) => {
+    const p = join(dir, `ref-${idx + 1}.png`);
+    writeFileSync(p, buildMinimalPngHeader(800, 800, 2));
+    return p;
+  });
+  const badImg = join(dir, "corrupt.png");
+  const nonImg = join(dir, "notes.txt");
+  writeFileSync(portraitPng, buildMinimalPngHeader(600, 1000, 2));
+  writeFileSync(squarePng, buildMinimalPngHeader(1000, 1000, 2));
+  writeFileSync(badImg, Buffer.from("corrupt-png-bytes"));
+  writeFileSync(nonImg, "plain text", "utf8");
+  const out = join(dir, "res.out");
+  const err = join(dir, "res.err");
+  const rawReceipt = join(dir, "raw.jsonl");
+
+  const assertRejectedBeforeSpawn = async (args, expectedRegex, extraEnv = {}) => {
+    let spawned = false;
+    const errWriter = memoryWriter();
+    const code = await executeCli(args, {
+      cwd: dir,
+      cachePath: catPath,
+      stdout: memoryWriter().stream,
+      stderr: errWriter.stream,
+      env: { SECOND_OPINION_RECEIPT: rawReceipt, ...extraEnv },
+      spawn: () => { spawned = true; throw new Error("must not spawn"); },
+    });
+    assert.equal(code, 2, `expected exit 2 for ${JSON.stringify(args)}, got ${code}: ${errWriter.value()}`);
+    assert.equal(spawned, false);
+    if (expectedRegex) assert.match(errWriter.value(), expectedRegex, `stderr mismatch for ${JSON.stringify(args)}: ${errWriter.value()}`);
+  };
+
+  // 1) operation !== image-generate에 이미지 생성 플래그 전달
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "text", "--brief", brief, "--aspect-ratio", "16:9"], /require.*--operation image-generate/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--brief", brief, "--background", "transparent"], /require.*--operation image-generate/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--brief", brief, "--image-out", join(dir, "x.png")], /require.*--operation image-generate/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--brief", brief, "--count", "2"], /require.*--operation image-generate/);
+
+  // 2) 미지원 벤더
+  await assertRejectedBeforeSpawn(["--vendor", "claude", "--operation", "image-generate", "--model", "opus", "--effort", "low", "--brief", brief, "--out", out, "--err", err], /claude/);
+  await assertRejectedBeforeSpawn(["--vendor", "devin", "--operation", "image-generate", "--model", "swe-2-max", "--brief", brief], /devin/);
+
+  // 3) 벤더별 미지원 --aspect-ratio 값 + 허용 목록 안내
+  await assertRejectedBeforeSpawn(["--vendor", "agy", "--operation", "image-generate", "--model", "gemini", "--brief", brief, "--aspect-ratio", "auto"], /agy accepts 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9/);
+  await assertRejectedBeforeSpawn(["--vendor", "agy", "--operation", "image-generate", "--model", "gemini", "--brief", brief, "--aspect-ratio", "19.5:9"], /agy accepts 1:1, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9/);
+  await assertRejectedBeforeSpawn(["--vendor", "grok", "--operation", "image-generate", "--model", "grok", "--brief", brief, "--out", out, "--err", err, "--aspect-ratio", "21:9"], /grok accepts 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2, 19\.5:9, 9:19\.5, 20:9, 9:20, auto/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--aspect-ratio", "19.5:9"], /codex accepts 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, auto/);
+
+  // 4) --background 미지원 벤더(grok, agy), 잘못된 값, JPEG 모순
+  await assertRejectedBeforeSpawn(["--vendor", "grok", "--operation", "image-generate", "--model", "grok", "--brief", brief, "--out", out, "--err", err, "--background", "transparent"], /--background is supported only for codex.*grok image-generate accepts --aspect-ratio, --input, --image-out, --count/);
+  await assertRejectedBeforeSpawn(["--vendor", "agy", "--operation", "image-generate", "--model", "gemini", "--brief", brief, "--background", "transparent"], /--background is supported only for codex.*agy image-generate accepts --aspect-ratio, --input, --image-out, --count/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--background", "checkerboard"], /codex accepts transparent, opaque, auto/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--background", "transparent", "--image-out", join(dir, "bad.jpg")], /cannot be saved to JPEG/);
+
+  // 5) --count 범위 밖 및 비정수
+  for (const badCount of ["0", "5", "-1", "1.5", "two"]) {
+    await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--count", badCount], /--count must be an integer from 1 to 4/);
+  }
+
+  // 6) --input 상한 초과 및 비이미지/깨진 이미지
+  await assertRejectedBeforeSpawn([
+    "--vendor", "agy", "--operation", "image-generate", "--model", "gemini", "--brief", brief,
+    ...extraPngs.slice(0, 4).flatMap((p) => ["--input", p]),
+  ], /accepts at most 3 --input/);
+  await assertRejectedBeforeSpawn([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok", "--brief", brief, "--out", out, "--err", err,
+    ...extraPngs.slice(0, 4).flatMap((p) => ["--input", p]),
+  ], /accepts at most 3 --input/);
+  await assertRejectedBeforeSpawn([
+    "--vendor", "codex", "--operation", "image-generate", "--brief", brief,
+    ...extraPngs.slice(0, 6).flatMap((p) => ["--input", p]),
+  ], /accepts at most 5 --input/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--input", nonImg], /unsupported image-generate --input extension/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--input", badImg], /valid PNG, JPEG, GIF, or WebP/);
+
+  // 7) --image-out 경로 충돌
+  const pngReceipt = join(dir, "raw-receipt.png");
+  const pngBrief = join(dir, "brief-as-png.png");
+  writeFileSync(pngBrief, "generate a blue circle", "utf8");
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", pngBrief, "--image-out", pngBrief], /must not equal --brief/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--input", squarePng, "--image-out", squarePng], /must not equal --input/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--out", join(dir, "same.png"), "--image-out", join(dir, "same.png")], /must not refer to the same file/);
+  await assertRejectedBeforeSpawn(["--vendor", "codex", "--operation", "image-generate", "--brief", brief, "--image-out", pngReceipt], /raw receipt sink|SECOND_OPINION_RECEIPT/, { SECOND_OPINION_RECEIPT: pngReceipt });
+
+  // 8) Grok 1장 --input + 다른 --aspect-ratio 충돌 (영·한 안내 필수 검증)
+  await assertRejectedBeforeSpawn([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok",
+    "--brief", brief, "--out", out, "--err", err,
+    "--input", portraitPng, "--aspect-ratio", "16:9",
+  ], /Pass 2 or more --input images, or use --vendor codex or --vendor agy[\s\S]*입력 그림 2장 이상, 또는 Codex\/AGY 사용/);
+
+  // 반대로 Grok 1장 --input이어도 동일 비율(1:1 + squarePng)이나 auto, 또는 2장 --input + 16:9는 parseCli 통과
+  const sameRatioParsed = parseCli([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok",
+    "--brief", brief, "--out", out, "--err", err,
+    "--input", squarePng, "--aspect-ratio", "1:1",
+  ], dir, { cachePath: catPath });
+  assert.equal(sameRatioParsed.aspectRatio, "1:1");
+  const twoInputsParsed = parseCli([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok",
+    "--brief", brief, "--out", out, "--err", err,
+    "--input", portraitPng, "--input", squarePng, "--aspect-ratio", "16:9",
+  ], dir, { cachePath: catPath });
+  assert.equal(twoInputsParsed.inputs.length, 2);
+});
+
+test("0.9.30 T-IMG-3: local ffmpeg center-crops drifted pixel ratios (1024x1536 -> 864x1536 for 9:16, 992x1586 -> 992x558 for 16:9), preserves .original, and retains RGBA alpha", async (t) => {
+  if (!hasLocalFfmpeg()) {
+    t.skip("local ffmpeg not installed");
+    return;
+  }
+  const dir = makeTempDir("second-opinion-img-crop-");
+  const catPath = emptyModelCatalog(join(dir, "catalog.json"));
+  const rawReceipt = join(dir, "raw.jsonl");
+  const portableReceipt = join(dir, "portable.jsonl");
+
+  // 1) 1024x1536 RGBA 투명 PNG를 만들어 9:16 요청 -> 864x1536 center crop + .original.png 보존 + RGBA 알파 유지
+  const src1024x1536 = join(dir, "src-1024x1536-rgba.png");
+  const mkRgba = spawnSync("ffmpeg", [
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "color=c=blue@0.0:s=1024x1536:d=0.1,format=rgba",
+    "-frames:v", "1", src1024x1536,
+  ], { shell: false, windowsHide: true, encoding: "utf8" });
+  assert.equal(mkRgba.status, 0, mkRgba.stderr);
+
+  const posterTarget = join(dir, "out", "poster.png");
+  const code1 = await executeCli([
+    "--vendor", "codex", "--operation", "image-generate", "--brief", brief,
+    "--aspect-ratio", "9:16", "--background", "transparent", "--image-out", posterTarget,
+  ], {
+    cwd: dir,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { SECOND_OPINION_RECEIPT: rawReceipt, SECOND_OPINION_PORTABLE_RECEIPT: portableReceipt },
+    spawn: (_exe, _argv) => fakeChild((child) => {
+      let promptBuf = Buffer.alloc(0);
+      child.stdin.on("data", (c) => { promptBuf = Buffer.concat([promptBuf, c]); });
+      child.stdin.on("end", () => {
+        const promptStr = promptBuf.toString("utf8");
+        assert.match(promptStr, /transparent_background: true/);
+        assert.match(promptStr, /9:16/);
+        copyFileSync(src1024x1536, posterTarget);
+        child.stdout.end(`Saved ${posterTarget}\n`);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+    }),
+  });
+  assert.equal(code1, 0);
+  const croppedMeta = inspectImageFile(posterTarget);
+  const origBackup = originalImageBackupPath(posterTarget);
+  const backupMeta = inspectImageFile(origBackup);
+  assert.deepEqual(croppedMeta, { format: "png", width: 864, height: 1536, hasAlpha: true });
+  assert.deepEqual(backupMeta, { format: "png", width: 1024, height: 1536, hasAlpha: true });
+
+  // 2) 원 결함 수치 992x1586 끌림 이미지를 내놓았을 때 16:9 요청 -> 992x558 center crop + .original 보존
+  const src992x1586 = join(dir, "src-992x1586.png");
+  const mkDrift = spawnSync("ffmpeg", [
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "color=c=teal:s=992x1586:d=0.1",
+    "-frames:v", "1", src992x1586,
+  ], { shell: false, windowsHide: true, encoding: "utf8" });
+  assert.equal(mkDrift.status, 0, mkDrift.stderr);
+
+  const heroTarget = join(dir, "out", "hero.png");
+  const code2 = await executeCli([
+    "--vendor", "agy", "--operation", "image-generate", "--model", "gemini", "--brief", brief,
+    "--input", src992x1586, "--aspect-ratio", "16:9", "--image-out", heroTarget,
+  ], {
+    cwd: dir,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { SECOND_OPINION_RECEIPT: rawReceipt, SECOND_OPINION_PORTABLE_RECEIPT: portableReceipt },
+    spawn: (_exe, argv) => fakeChild((child) => {
+      assert.ok(argv.includes("--add-dir"));
+      child.stdin.on("end", () => {
+        copyFileSync(src992x1586, heroTarget);
+        child.stdout.end(`Saved ${heroTarget}\n`);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(code2, 0);
+  assert.deepEqual(inspectImageFile(heroTarget), { format: "png", width: 992, height: 558, hasAlpha: false });
+  assert.deepEqual(inspectImageFile(originalImageBackupPath(heroTarget)), { format: "png", width: 992, height: 1586, hasAlpha: false });
+
+  const rawRows = receiptLines(rawReceipt);
+  const portRows = receiptLines(portableReceipt);
+  assert.equal(rawRows.length, 2);
+  assert.equal(portRows.length, 2);
+  assert.equal(rawRows[0].imageGenerate.outputs[0].width, 864);
+  assert.equal(rawRows[0].imageGenerate.outputs[0].height, 1536);
+  assert.equal(rawRows[0].imageGenerate.outputs[0].cropped, true);
+  assert.equal(rawRows[0].imageGenerate.outputs[0].originalPath, origBackup);
+  assert.equal(rawRows[1].imageGenerate.outputs[0].width, 992);
+  assert.equal(rawRows[1].imageGenerate.outputs[0].height, 558);
+  assert.equal(Object.hasOwn(portRows[0], "imageGenerate"), false, "portable schema v2 stays closed");
+
+  // 3) --background transparent인데 불투명 RGB24 이미지가 나오면 exit 4 fail-closed
+  const opaqueFailTarget = join(dir, "out", "opaque-fail.png");
+  const errFail = memoryWriter();
+  const code3 = await executeCli([
+    "--vendor", "codex", "--operation", "image-generate", "--brief", brief,
+    "--background", "transparent", "--image-out", opaqueFailTarget,
+  ], {
+    cwd: dir,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: errFail.stream,
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        copyFileSync(src992x1586, opaqueFailTarget);
+        child.stdout.end("done\n");
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(code3, 4);
+  assert.match(errFail.value(), /lacks an alpha channel/);
+});
+
+test("0.9.30 T-IMG-4/5: Grok parallel --count and prompt-file isolation vs Codex/AGY sequential --count and partial-failure preservation", async () => {
+  const dir = makeTempDir("second-opinion-img-count-");
+  const tmpBase = join(dir, "tmp-base");
+  mkdirSync(tmpBase, { recursive: true });
+  const catPath = emptyModelCatalog(join(dir, "catalog.json"));
+  const localBrief = join(dir, "brief-immutable.md");
+  writeFileSync(localBrief, "Generate minimalist geometric icons.", "utf8");
+  const refDir = join(dir, "refs");
+  mkdirSync(refDir, { recursive: true });
+  const refA = join(refDir, "a.png");
+  const refB = join(refDir, "b.png");
+  writeFileSync(refA, buildMinimalPngHeader(800, 800, 2));
+  writeFileSync(refB, buildMinimalPngHeader(800, 800, 2));
+
+  // A) Grok --count 2 + --input 2장: 1회 spawn, 합성 임시 prompt-file 전달 후 삭제, 원본 brief 불변, --add-dir 미부착(Grok 세션 거부 방지)
+  const grokOutJson = join(dir, "grok.json");
+  const grokErrTxt = join(dir, "grok.err");
+  const grokImgBase = join(dir, "grok-out", "card.jpg");
+  const grokRaw = join(dir, "grok-raw.jsonl");
+  let grokSpawnCount = 0;
+  let observedGrokPrompt = "";
+  const grokCode = await executeCli([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok",
+    "--brief", localBrief, "--cwd", dir,
+    "--input", refA, "--input", refB,
+    "--aspect-ratio", "1:1", "--count", "2", "--image-out", grokImgBase,
+    "--out", grokOutJson, "--err", grokErrTxt,
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { SECOND_OPINION_RECEIPT: grokRaw },
+    spawn: (_exe, argv) => {
+      grokSpawnCount += 1;
+      const pfIdx = argv.indexOf("--prompt-file");
+      assert.ok(pfIdx >= 0);
+      const pfPath = argv[pfIdx + 1];
+      assert.notEqual(resolve(pfPath), resolve(localBrief));
+      observedGrokPrompt = readFileSync(pfPath, "utf8");
+      assert.equal(argv.includes("--add-dir"), false, "Grok daemon rejects --add-dir/additionalDirectories");
+      return fakeChild((child) => {
+        child.stdin.on("end", () => {
+          const [p1, p2] = expandImageOutputPaths(grokImgBase, 2);
+          writeFileSync(p1, buildMinimalJpegHeader(1024, 1024));
+          writeFileSync(p2, buildMinimalJpegHeader(1024, 1024));
+          child.stdout.end(JSON.stringify({
+            text: `Saved ${p1} and ${p2}`,
+            modelUsage: { "grok-4.7-build": { inputTokens: 100, outputTokens: 20 } },
+            usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+          }));
+          child.stderr.end();
+          queueMicrotask(() => child.emit("close", 0, null));
+        });
+        child.stdin.resume();
+      });
+    },
+  });
+  assert.equal(grokCode, 0);
+  assert.equal(grokSpawnCount, 1);
+  assert.equal(readFileSync(localBrief, "utf8"), "Generate minimalist geometric icons.");
+  assert.match(observedGrokPrompt, /image_edit/);
+  assert.match(observedGrokPrompt, /Emit 2 parallel/);
+  assert.equal(readdirSync(tmpBase).length, 0, "Grok prompt temp dir must be cleaned up");
+  const grokRow = receiptLines(grokRaw)[0];
+  assert.equal(grokRow.imageGenerate.count, 2);
+  assert.equal(grokRow.imageGenerate.outputs.length, 2);
+
+  // B) Codex --count 3 순차 반복 중 2회차에서 실패 시: 3회차 미실행 + 1회차 파일 및 부분 outputs 보존
+  const codexImgBase = join(dir, "codex-out", "seq.png");
+  const codexRaw = join(dir, "codex-seq-raw.jsonl");
+  const codexTargets = expandImageOutputPaths(codexImgBase, 3);
+  let codexCalls = 0;
+  const codexFailCode = await executeCli([
+    "--vendor", "codex", "--operation", "image-generate", "--brief", localBrief,
+    "--aspect-ratio", "1:1", "--count", "3", "--image-out", codexImgBase,
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { SECOND_OPINION_RECEIPT: codexRaw },
+    spawn: () => {
+      codexCalls += 1;
+      const callNo = codexCalls;
+      return fakeChild((child) => {
+        child.stdin.on("end", () => {
+          if (callNo === 1) {
+            writeFileSync(codexTargets[0], buildMinimalPngHeader(1024, 1024, 2));
+            child.stdout.end(`Saved ${codexTargets[0]}\n`);
+            child.stderr.end();
+            queueMicrotask(() => child.emit("close", 0, null));
+          } else {
+            child.stdout.end();
+            child.stderr.end("simulated vendor error on 2nd image\n");
+            queueMicrotask(() => child.emit("close", 1, null));
+          }
+        });
+        child.stdin.resume();
+      });
+    },
+  });
+  assert.equal(codexFailCode, 1);
+  assert.equal(codexCalls, 2, "must stop immediately after 2nd iteration fails");
+  assert.equal(existsSync(codexTargets[0]), true, "1st generated image must be preserved");
+  assert.equal(existsSync(codexTargets[1]), false);
+  const codexFailRow = receiptLines(codexRaw)[0];
+  assert.equal(codexFailRow.attempts, 2);
+  assert.equal(codexFailRow.successfulAttempt, null);
+  assert.equal(codexFailRow.imageGenerate.outputs.length, 1);
+  assert.equal(codexFailRow.imageGenerate.outputs[0].path, codexTargets[0]);
+});
+
+test("0.9.30 T-IMG-6: public docs synchronize 0.9.30 image-generate options and remove stale paid-fallback Size/Quality guidance from adapter-codex.md", () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const help = usageText();
+  const skill = read("../skills/second-opinion/SKILL.md");
+  const codexDoc = read("../skills/second-opinion/references/adapter-codex.md");
+  const grokDoc = read("../skills/second-opinion/references/adapter-grok.md");
+  const agyDoc = read("../skills/second-opinion/references/adapter-antigravity.md");
+  const craftDoc = read("../skills/second-opinion/references/image-craft.md");
+  const enReadme = read("../../../README.md");
+  const koReadme = read("../../../README.ko.md");
+  const changelog = read("../../../CHANGELOG.md");
+
+  for (const flag of ["--aspect-ratio", "--background", "--image-out", "--count"]) {
+    assert.ok(help.includes(flag), `--help missing ${flag}`);
+    assert.ok(skill.includes(flag), `SKILL.md missing ${flag}`);
+  }
+  assert.doesNotMatch(codexDoc, /Size:\s*1024x1024|Quality:\s*auto/, "adapter-codex.md must not claim built-in image_gen takes Size/Quality arguments");
+  assert.ok(codexDoc.includes("transparent_background") && codexDoc.includes("referenced_image_paths"));
+  assert.ok(grokDoc.includes("19.5:9") && grokDoc.includes("image_edit"));
+  assert.ok(agyDoc.includes("ImagePaths") || agyDoc.includes("--aspect-ratio"));
+  assert.ok(craftDoc.includes("--aspect-ratio"));
+  assert.ok(enReadme.includes("version-0.9.30") && enReadme.includes("--aspect-ratio"));
+  assert.ok(koReadme.includes("버전 0.9.30") && koReadme.includes("--aspect-ratio"));
+  assert.match(changelog, /^## 0\.9\.30 — 2026-12-15$/m);
+});
+
+test("0.9.30 T-IMG-7: pre-existing stale --image-out files fail closed (exit 4) without mutation when vendor writes nothing, while real overwrites and fresh session recoveries succeed", async () => {
+  const dir = makeTempDir("second-opinion-img-stale-");
+  const tmpBase = makeTempDir("second-opinion-img-stale-tmp-");
+  const catPath = emptyModelCatalog(join(dir, "catalog.json"));
+  const localBrief = join(dir, "brief.md");
+  writeFileSync(localBrief, "Generate a clean square icon.", "utf8");
+  const pastDate = new Date(Date.now() - 15_000);
+
+  // 1) 단일 --image-out 경로에 stale 2:3 PNG가 이미 있을 때 자식이 아무 파일도 쓰지 않고(응답에 경로만 언급) exit 0 종료 -> exit 4 + 원본 stale 바이트 무손상 + .original 미생성
+  const staleSingle = join(dir, "stale-single.png");
+  const staleSingleBytes = buildMinimalPngHeader(200, 300, 2);
+  writeFileSync(staleSingle, staleSingleBytes);
+  utimesSync(staleSingle, pastDate, pastDate);
+  const singleRaw = join(dir, "single-raw.jsonl");
+  const singleErr = memoryWriter();
+  const singleCode = await executeCli([
+    "--vendor", "agy", "--operation", "image-generate", "--model", "gemini",
+    "--brief", localBrief, "--cwd", dir,
+    "--aspect-ratio", "1:1", "--image-out", staleSingle,
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: singleErr.stream,
+    env: { SECOND_OPINION_RECEIPT: singleRaw },
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        child.stdout.end(`Upstream 503 capacity unavailable; did not update ${staleSingle}\n`);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(singleCode, 4, `stale single target must fail closed with exit 4, got ${singleCode}: ${singleErr.value()}`);
+  assert.deepEqual(readFileSync(staleSingle), staleSingleBytes, "stale target bytes must remain untouched");
+  assert.equal(existsSync(originalImageBackupPath(staleSingle)), false, "stale target must not be cropped or backed up to .original");
+  assert.equal(receiptLines(singleRaw)[0].exit, 4);
+  assert.equal(receiptLines(singleRaw)[0].imageGenerate.outputs.length, 0);
+
+  // 2a) Codex 순차 --count 2에서 -1.png는 새로 덮어쓰고 -2.png는 stale 그대로 남긴 채 exit 0 종료 -> exit 4, -1.png 보존, -2.png 무손상
+  const seqBase = join(dir, "seq.png");
+  const seqTargets = expandImageOutputPaths(seqBase, 2);
+  const staleSeq1 = buildMinimalPngHeader(100, 150, 2);
+  const staleSeq2 = buildMinimalPngHeader(120, 180, 2);
+  writeFileSync(seqTargets[0], staleSeq1);
+  writeFileSync(seqTargets[1], staleSeq2);
+  utimesSync(seqTargets[0], pastDate, pastDate);
+  utimesSync(seqTargets[1], pastDate, pastDate);
+  const seqRaw = join(dir, "seq-raw.jsonl");
+  let seqAttempt = 0;
+  const seqCode = await executeCli([
+    "--vendor", "codex", "--operation", "image-generate", "--brief", localBrief,
+    "--cwd", dir, "--aspect-ratio", "1:1", "--count", "2", "--image-out", seqBase,
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { SECOND_OPINION_RECEIPT: seqRaw },
+    spawn: () => {
+      seqAttempt += 1;
+      const current = seqAttempt;
+      return fakeChild((child) => {
+        child.stdin.on("end", () => {
+          if (current === 1) {
+            writeFileSync(seqTargets[0], buildMinimalPngHeader(512, 512, 2));
+            child.stdout.end(`Saved ${seqTargets[0]}\n`);
+          } else {
+            child.stdout.end(`Failed to write ${seqTargets[1]}\n`);
+          }
+          child.stderr.end();
+          queueMicrotask(() => child.emit("close", 0, null));
+        });
+        child.stdin.resume();
+      });
+    },
+  });
+  assert.equal(seqCode, 4, "sequential --count 2 with stale 2nd target must exit 4");
+  assert.equal(inspectImageFile(seqTargets[0])?.width, 512, "1st freshly written image must be preserved");
+  assert.deepEqual(readFileSync(seqTargets[1]), staleSeq2, "2nd stale image must remain untouched");
+  assert.equal(existsSync(originalImageBackupPath(seqTargets[1])), false);
+  const seqRow = receiptLines(seqRaw)[0];
+  assert.equal(seqRow.exit, 4);
+  assert.equal(seqRow.imageGenerate.outputs.length, 1);
+
+  // 2b) Grok 병렬 --count 2에서 -1.jpg만 새로 쓰고 -2.jpg는 stale 그대로 남긴 경우 -> exit 4
+  const grokBase = join(dir, "grok-stale.jpg");
+  const grokTargets = expandImageOutputPaths(grokBase, 2);
+  const staleGrok1 = buildMinimalJpegHeader(100, 100);
+  const staleGrok2 = buildMinimalJpegHeader(100, 150);
+  writeFileSync(grokTargets[0], staleGrok1);
+  writeFileSync(grokTargets[1], staleGrok2);
+  utimesSync(grokTargets[0], pastDate, pastDate);
+  utimesSync(grokTargets[1], pastDate, pastDate);
+  const grokStaleCode = await executeCli([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok",
+    "--brief", localBrief, "--cwd", dir, "--aspect-ratio", "1:1", "--count", "2",
+    "--image-out", grokBase, "--out", join(dir, "g1.json"), "--err", join(dir, "g1.err"),
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        writeFileSync(grokTargets[0], buildMinimalJpegHeader(640, 640));
+        child.stdout.end(JSON.stringify({
+          text: `Saved ${grokTargets[0]} only`,
+          modelUsage: { "grok-4.7-build": { inputTokens: 50, outputTokens: 10 } },
+          usage: { input_tokens: 50, output_tokens: 10, total_tokens: 60 },
+        }));
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(grokStaleCode, 4);
+  assert.deepEqual(readFileSync(grokTargets[1]), staleGrok2);
+  assert.equal(existsSync(originalImageBackupPath(grokTargets[1])), false);
+
+  // 3) 대조 케이스 A: stale 파일이 있을 때 자식이 새 이미지를 실제로 덮어쓰면 exit 0 성공
+  const overwriteTarget = join(dir, "overwrite.png");
+  writeFileSync(overwriteTarget, buildMinimalPngHeader(200, 300, 2));
+  utimesSync(overwriteTarget, pastDate, pastDate);
+  const overwriteCode = await executeCli([
+    "--vendor", "codex", "--operation", "image-generate", "--brief", localBrief,
+    "--cwd", dir, "--aspect-ratio", "1:1", "--image-out", overwriteTarget,
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        writeFileSync(overwriteTarget, buildMinimalPngHeader(512, 512, 2));
+        child.stdout.end(`Overwrote ${overwriteTarget}\n`);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(overwriteCode, 0);
+  assert.equal(inspectImageFile(overwriteTarget)?.width, 512);
+
+  // 4) 대조 케이스 B: stale target이 디스크에 있는데 자식이 세션 폴더에 새 이미지를 만들고 stdout에 출력한 경우 stale 자신을 건너뛰고 새 세션 이미지를 회수 복사해 exit 0 성공
+  const recoverTarget = join(dir, "recover-target.png");
+  writeFileSync(recoverTarget, buildMinimalPngHeader(100, 100, 2));
+  utimesSync(recoverTarget, pastDate, pastDate);
+  const sessionDir = join(dir, "session-artifacts");
+  mkdirSync(sessionDir, { recursive: true });
+  const freshSessionImg = join(sessionDir, "generated_fresh.png");
+  const recoverCode = await executeCli([
+    "--vendor", "agy", "--operation", "image-generate", "--model", "gemini",
+    "--brief", localBrief, "--cwd", dir, "--aspect-ratio", "1:1", "--image-out", recoverTarget,
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        writeFileSync(freshSessionImg, buildMinimalPngHeader(768, 768, 2));
+        child.stdout.end(`Generated at ${freshSessionImg} for target ${recoverTarget}\n`);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(recoverCode, 0);
+  assert.equal(inspectImageFile(recoverTarget)?.width, 768);
+
+  // 5) P2 안전 보강 검증: (a) 이미지 crop 중 ffmpeg ENOENT 메시지는 Codex 오디오/영상이 아닌 이미지 후처리 문맥을 표시, (b) Grok --image-out 생략 + --count 2에서 1장만 생성 시 exit 4
+  const cropTarget = join(dir, "crop-missing-ffmpeg.png");
+  const missingFfmpegErr = memoryWriter();
+  const missingFfmpegCode = await executeCli([
+    "--vendor", "codex", "--operation", "image-generate", "--brief", localBrief,
+    "--cwd", dir, "--aspect-ratio", "9:16", "--image-out", cropTarget,
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: missingFfmpegErr.stream,
+    spawnSync: (tool, args, opts) => {
+      if (tool === "ffmpeg") {
+        const err = Object.assign(new Error("spawnSync ffmpeg ENOENT"), { code: "ENOENT" });
+        return { status: null, stdout: "", stderr: "", error: err };
+      }
+      return spawnSync(tool, args, opts);
+    },
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        writeFileSync(cropTarget, buildMinimalPngHeader(1024, 1536, 2));
+        child.stdout.end(`Saved ${cropTarget}\n`);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(missingFfmpegCode, 4);
+  assert.doesNotMatch(missingFfmpegErr.value(), /Codex video\/transcoded-audio analysis/);
+  assert.match(missingFfmpegErr.value(), /ffmpeg is required for image post-processing/);
+
+  const grokNoImgOutSingle = join(sessionDir, "grok_only_one.jpg");
+  const grokShortCountErr = memoryWriter();
+  const grokShortCountCode = await executeCli([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok",
+    "--brief", localBrief, "--cwd", dir, "--aspect-ratio", "1:1", "--count", "2",
+    "--out", join(dir, "g2.json"), "--err", join(dir, "g2.err"),
+  ], {
+    cwd: dir,
+    baseTmpDir: tmpBase,
+    cachePath: catPath,
+    stdout: memoryWriter().stream,
+    stderr: grokShortCountErr.stream,
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        writeFileSync(grokNoImgOutSingle, buildMinimalJpegHeader(1024, 1024));
+        child.stdout.end(JSON.stringify({
+          text: `Generated ${grokNoImgOutSingle}`,
+          modelUsage: { "grok-4.7-build": { inputTokens: 50, outputTokens: 10 } },
+          usage: { input_tokens: 50, output_tokens: 10, total_tokens: 60 },
+        }));
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+  });
+  assert.equal(grokShortCountCode, 4);
+  assert.match(grokShortCountErr.value(), /expected 2 generated images.*found 1/i);
 });

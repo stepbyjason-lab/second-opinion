@@ -52,14 +52,14 @@
 //   must be kept in step with the checks by hand.
 import { listModels } from "./release-model-catalog.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, createWriteStream, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from "node:path";
 import { TextDecoder } from "node:util";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_BYPASS_MODE, CODEX_AUDIO_DISCLOSURE, CODEX_DIRECT_AUDIO_EXTENSIONS, CODEX_IMAGE_EXTENSIONS, CODEX_TRANSCODE_AUDIO_EXTENSIONS, CODEX_VIDEO_DISCLOSURE, CODEX_VIDEO_EXTENSIONS, DISPATCH_MODES, OPERATIONS, PolicyError, VENDORS, applyGrokHarnessIsolationEnv, applyVendorHostIsolationEnv, buildVendorInvocation, classifyCodexMediaExtension, claudeRequestsBypass, codexNeedsAppServer, composeVendorInput, effectiveInputProfile, effectiveVendorMode, executableName, grokNeedsHarnessIsolation, hostIsolationRecord, isAnalyzeOperation, normalizeVendor, resolveExecutable } from "./vendor-policy.mjs";
+import { CLAUDE_BYPASS_MODE, CODEX_AUDIO_DISCLOSURE, CODEX_DIRECT_AUDIO_EXTENSIONS, CODEX_IMAGE_EXTENSIONS, CODEX_TRANSCODE_AUDIO_EXTENSIONS, CODEX_VIDEO_DISCLOSURE, CODEX_VIDEO_EXTENSIONS, DISPATCH_MODES, IMAGE_BACKGROUNDS, IMAGE_GENERATE_VENDORS, IMAGE_OUTPUT_EXTENSIONS, MAX_IMAGE_COUNT, MAX_IMAGE_GENERATE_INPUT_BYTES, MIN_IMAGE_COUNT, OPERATIONS, PolicyError, VENDORS, VENDOR_IMAGE_ASPECT_RATIOS, VENDOR_IMAGE_MAX_INPUTS, applyGrokHarnessIsolationEnv, applyVendorHostIsolationEnv, buildVendorInvocation, classifyCodexMediaExtension, claudeRequestsBypass, codexNeedsAppServer, composeVendorInput, effectiveInputProfile, effectiveVendorMode, executableName, expandImageOutputPaths, grokNeedsHarnessIsolation, hasImageGenerateControls, hostIsolationRecord, isAnalyzeOperation, normalizeVendor, originalImageBackupPath, resolveExecutable } from "./vendor-policy.mjs";
 import { appendPortableReceipt, buildPortableReceipt, MAX_EXPECT_OUTPUTS, MAX_EXPECT_TOTAL, MAX_FREE_STRING, preparePortableUsage } from "./portable-receipt.mjs";
 
 export const MAX_BRIEF_BYTES = 8 * 1024 * 1024;
@@ -88,7 +88,7 @@ const MODEL_VARIANT_TAILS = new Set([...MODEL_EFFORT_TAILS, "fast", "priority"])
 const RECEIPT_CONFIG_FILENAME = "config.json";
 const MAX_RECEIPT_CONFIG_BYTES = 1024 * 1024;
 const MODEL_CATALOG_VENDORS = Object.freeze(VENDORS.filter((vendor) => vendor !== "devin"));
-const SINGLE_OPTIONS = new Set(["--vendor", "--operation", "--brief", "--cwd", "--model", "--effort", "--mode", "--timeout", "--out", "--err", "--lens-id", "--expect-output-file", "--expect-total", "--dry-run", "--host-hooks", "--no-host-hooks", "--host-docs", "--no-host-docs", "--host-mcp", "--no-host-mcp", "--host-skills", "--host-shell", "--no-host-shell"]);
+const SINGLE_OPTIONS = new Set(["--vendor", "--operation", "--brief", "--cwd", "--model", "--effort", "--mode", "--timeout", "--out", "--err", "--lens-id", "--expect-output-file", "--expect-total", "--aspect-ratio", "--background", "--image-out", "--count", "--dry-run", "--host-hooks", "--no-host-hooks", "--host-docs", "--no-host-docs", "--host-mcp", "--no-host-mcp", "--host-skills", "--host-shell", "--no-host-shell"]);
 // Flags that stand alone instead of taking a value. They still live in
 // SINGLE_OPTIONS so the unknown-argument and duplicate checks cover them.
 const BOOLEAN_OPTIONS = new Set(["--dry-run", "--host-hooks", "--no-host-hooks", "--host-docs", "--no-host-docs", "--host-mcp", "--no-host-mcp", "--host-skills", "--host-shell", "--no-host-shell"]);
@@ -222,6 +222,20 @@ export function usageText() {
     "  mono MP3 audio track into an isolated temporary folder removed on exit), recorded as mediaInspection in both receipts",
     `  (pure audio inputs record ${CODEX_AUDIO_DISCLOSURE}). Static-image-only Codex calls keep codex exec -i.`,
     "  Grok image-generate works when --mode is omitted (explicit --mode, image-analyze and media-analyze are rejected); verify the output file.",
+    "  IMAGE GENERATION (--operation image-generate on codex, agy, grok; omit --mode; claude and devin exit 2):",
+    `    --aspect-ratio <r> : agy accepts ${VENDOR_IMAGE_ASPECT_RATIOS.agy.join(", ")} (default 1:1);`,
+    `                         grok accepts ${VENDOR_IMAGE_ASPECT_RATIOS.grok.join(", ")} (default auto);`,
+    `                         codex accepts ${VENDOR_IMAGE_ASPECT_RATIOS.codex.join(", ")} (default auto).`,
+    "                         Unsupported values exit 2 before spawn with the vendor's allowed list.",
+    `    --background <m>   : codex only (${IMAGE_BACKGROUNDS.join(", ")}); grok and agy exit 2 before spawn.`,
+    "    --input <file>     : reference/edit image(s) (.png/.jpg/.jpeg/.webp/.gif, <=50MB; max 5 on codex, max 3 on grok/agy).",
+    "                         Grok single-image edit locks output to the input ratio: 1 --input with a different",
+    "                         --aspect-ratio exits 2 before spawn (pass 2+ --input images, or use codex or agy).",
+    "    --image-out <file> : destination path (.png/.jpg/.jpeg/.webp). With --count 2..4 writes <stem>-1<ext>..<stem>-N<ext>.",
+    "    --count <1..4>     : image count (grok runs parallel built-in tool calls in one run; codex and agy run sequential calls).",
+    "    Exact ratio check  : when an explicit non-auto --aspect-ratio differs from the generated pixel ratio (>0.5%),",
+    "                         the original is kept at <stem>.original<ext> and local ffmpeg center-crops the final file.",
+    "                         Raw receipts record imageGenerate metadata and measured width x height.",
     "  Omission is never read as an image or media call: an omitted operation with --input is rejected, not inferred.",
     // The sibling above taught its own omission and this one did not, so a caller who
     // read that line reached for --mode default and got a validation error instead.
@@ -1338,6 +1352,18 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
   const inputs = raw.inputs.map((value) => absoluteFrom(startCwd, value));
   const out = raw.out ? absoluteFrom(startCwd, raw.out) : undefined;
   const err = raw.err ? absoluteFrom(startCwd, raw.err) : undefined;
+  const imageOut = raw["image-out"] === undefined ? undefined : absoluteFrom(startCwd, raw["image-out"]);
+  const aspectRatio = raw["aspect-ratio"];
+  const background = raw.background;
+  let count;
+  if (raw.count !== undefined) {
+    const rawCountStr = String(raw.count).trim();
+    const parsedCount = /^\d+$/.test(rawCountStr) ? Number(rawCountStr) : NaN;
+    if (!Number.isInteger(parsedCount) || parsedCount < MIN_IMAGE_COUNT || parsedCount > MAX_IMAGE_COUNT) {
+      throw new CliError(`--count must be an integer from ${MIN_IMAGE_COUNT} to ${MAX_IMAGE_COUNT}`);
+    }
+    count = parsedCount;
+  }
   const expectOutputFile = raw["expect-output-file"] === undefined ? undefined : absoluteFrom(startCwd, raw["expect-output-file"]);
   if (raw.expectOutputs !== undefined && expectOutputFile !== undefined) {
     throw new CliError("--expect-output and --expect-output-file cannot both be given");
@@ -1366,11 +1392,26 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
       throw new CliError(`invalid --effort: ${effort} (${vendor} accepts ${allowedEffort.join(", ")})`);
     }
   }
+  if (operation !== "image-generate") {
+    const misplaced = [
+      aspectRatio !== undefined ? "--aspect-ratio" : null,
+      background !== undefined ? "--background" : null,
+      imageOut !== undefined ? "--image-out" : null,
+      count !== undefined ? "--count" : null,
+    ].filter(Boolean);
+    if (misplaced.length > 0) {
+      throw new CliError(`${misplaced.join(", ")} require${misplaced.length === 1 ? "s" : ""} --operation image-generate (current: ${operation})`);
+    }
+  }
   if (isAnalyzeOperation(operation)) {
     if (inputs.length === 0) throw new CliError(`${operation} requires at least one --input`);
     for (const input of inputs) assertRegularFile(input, "input");
     if (vendor === "codex") validateCodexAnalyzeInputs({ vendor, operation, model, inputs }, deps);
-  } else if (inputs.length > 0) throw new CliError("--input is supported only for image-analyze or media-analyze");
+  } else if (operation === "image-generate") {
+    validateImageGenerateOptions({ vendor, operation, aspectRatio, background, imageOut, count, inputs });
+  } else if (inputs.length > 0) {
+    throw new CliError("--input is supported only for image-analyze, media-analyze, or image-generate");
+  }
   // The rejection names the flag the caller actually used and the token that
   // failed: a twelve-line token file gives the caller nothing to bisect by, and
   // this error adds only the flag, position and value (usage describes the token format).
@@ -1457,14 +1498,19 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
   // observed rather than cut off by a short limit such as 300 seconds.
   const timeout = raw.timeout === undefined ? 3600 : Number(raw.timeout);
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600) throw new CliError("--timeout must be an integer from 1 to 3600");
-  const conflicts = outputConflicts({ brief, inputs, expectOutputFile, out, err });
-  if (conflicts.brief) throw new CliError("--out/--err must not equal --brief");
-  if (conflicts.input) throw new CliError("--out/--err must not equal --input");
-  if (conflicts.expectOutputFile) throw new CliError("--out/--err must not equal --expect-output-file");
-  if (conflicts.outputs) throw new CliError("--out and --err must not refer to the same file");
-  if (receiptConflicts({ brief, inputs, expectOutputFile, out, err }, deps.env ?? process.env)) throw new CliError("--out/--err must not equal the resolved raw receipt sink");
+  const conflicts = outputConflicts({ brief, inputs, expectOutputFile, out, err, imageOut, count });
+  if (conflicts.brief) throw new CliError("--out/--err/--image-out must not equal --brief");
+  if (conflicts.input) throw new CliError("--out/--err/--image-out must not equal --input");
+  if (conflicts.expectOutputFile) throw new CliError("--out/--err/--image-out must not equal --expect-output-file");
+  if (conflicts.outAndErr) throw new CliError("--out and --err must not refer to the same file");
+  if (conflicts.imageOutConflict) throw new CliError("--image-out must not refer to the same file as --out or --err");
+  if (receiptConflicts({ brief, inputs, expectOutputFile, out, err, imageOut, count }, deps.env ?? process.env)) throw new CliError("--out/--err/--image-out must not equal the resolved raw receipt sink");
   return {
     vendor, operation, mode, brief, cwd, modelRequested, model, effortRequested, effort, inputs, timeout, out, err,
+    ...(aspectRatio !== undefined ? { aspectRatio } : {}),
+    ...(background !== undefined ? { background } : {}),
+    ...(imageOut !== undefined ? { imageOut } : {}),
+    ...(count !== undefined ? { count } : {}),
     expectOutputFile, expectOutput, ...(expectOutputs.length ? { expectOutputs } : {}), expectedTotal, lensId, dryRun: raw.dryRun ?? false,
     hostHooks, hostDocs, hostMcp, hostSkills, hostShell,
   };
@@ -1529,16 +1575,32 @@ function sameFile(left, right) {
 // input. Receipt-sink checks share this list; the output-vs-input checks list their
 // files in outputConflicts(), so a new caller-supplied file (the expected-output
 // token file was the first) must be added there too.
+function imageOutputCandidateFiles(options) {
+  if (!options?.imageOut) return [];
+  const expanded = expandImageOutputPaths(options.imageOut, options.count ?? 1);
+  const backups = expanded.map((target) => originalImageBackupPath(target));
+  const unique = [];
+  for (const candidate of [options.imageOut, ...expanded, ...backups]) {
+    if (!unique.some((existing) => samePath(existing, candidate))) unique.push(candidate);
+  }
+  return unique;
+}
 function callerFiles(options) {
-  return [options.brief, ...(options.inputs ?? []), options.expectOutputFile, options.out, options.err].filter(Boolean);
+  return [options.brief, ...(options.inputs ?? []), options.expectOutputFile, options.out, options.err, ...imageOutputCandidateFiles(options)].filter(Boolean);
 }
 function outputConflicts(options) {
-  const outputs = [options.out, options.err].filter(Boolean);
+  const imageTargets = imageOutputCandidateFiles(options);
+  const outputs = [options.out, options.err, ...imageTargets].filter(Boolean);
+  const textOutputs = [options.out, options.err].filter(Boolean);
+  const crossImageConflict = textOutputs.some((textOut) => imageTargets.some((imgTarget) => sameFile(textOut, imgTarget)));
+  const outAndErr = Boolean(options.out && options.err && sameFile(options.out, options.err));
   return {
     brief: outputs.some((output) => sameFile(output, options.brief)),
     input: (options.inputs ?? []).some((input) => outputs.some((output) => sameFile(output, input))),
     expectOutputFile: Boolean(options.expectOutputFile && outputs.some((output) => sameFile(output, options.expectOutputFile))),
-    outputs: Boolean(options.out && options.err && sameFile(options.out, options.err)),
+    outAndErr,
+    imageOutConflict: crossImageConflict,
+    outputs: outAndErr || crossImageConflict,
   };
 }
 function receiptConflicts(options, env, sinks) {
@@ -1576,10 +1638,13 @@ function readBoundedRegularFile(path, tooLargeStatus = "file-too-large") {
     return { data: readFileSync(path, "utf8") };
   } catch { return { status: "read-failed" }; }
 }
-function lastSessionId(stderr) {
-  const matches = [...stderr.matchAll(/^session id:\s*(.*?)\s*$/gim)];
-  const value = matches.at(-1)?.[1];
-  return value && SESSION_ID.test(value) ? value : null;
+function allSessionIds(stderr) {
+  const ids = [];
+  for (const match of stderr.matchAll(/^session id:\s*(.*?)\s*$/gim)) {
+    const value = match[1]?.trim();
+    if (value && SESSION_ID.test(value) && !ids.includes(value)) ids.push(value);
+  }
+  return ids;
 }
 function rolloutFiles(root, sessionId) {
   const found = [];
@@ -1796,28 +1861,55 @@ function collectVendorUsage(options, invoked, env, observation) {
   if (!explicitSessionId && !options.err) return { usage: null, status: "no-err-file" };
   let result = { usage: null, status: "no-session-id", retry: true };
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    let sessionId = explicitSessionId;
-    if (!sessionId) {
+    let sessionIds = explicitSessionId ? [explicitSessionId] : [];
+    if (sessionIds.length === 0) {
       const stderr = readBoundedRegularFile(options.err);
       if (stderr.status) return { usage: null, status: stderr.status };
-      sessionId = lastSessionId(stderr.data);
+      sessionIds = allSessionIds(stderr.data);
     }
-    if (!sessionId) result = { usage: null, status: "no-session-id", retry: true };
+    if (sessionIds.length === 0) result = { usage: null, status: "no-session-id", retry: true };
     else {
       const root = env.CODEX_HOME?.trim() || join(homedir(), ".codex");
-      const matches = rolloutFiles(root, sessionId);
-      if (matches.status) return { usage: null, status: matches.status };
-      if (matches.files.length === 0) result = { usage: null, status: "no-rollout-file", retry: true };
-      else if (matches.files.length > 1) return { usage: null, status: "ambiguous-rollout-file" };
-      else {
+      const collected = [];
+      let terminalError = null;
+      let needsRetry = false;
+      for (const sessionId of sessionIds) {
+        const matches = rolloutFiles(root, sessionId);
+        if (matches.status) { terminalError = { usage: null, status: matches.status }; break; }
+        if (matches.files.length === 0) { result = { usage: null, status: "no-rollout-file", retry: true }; needsRetry = true; break; }
+        if (matches.files.length > 1) { terminalError = { usage: null, status: "ambiguous-rollout-file" }; break; }
         const rollout = readBoundedRegularFile(matches.files[0]);
-        if (rollout.status) return { usage: null, status: rollout.status };
+        if (rollout.status) { terminalError = { usage: null, status: rollout.status }; break; }
         const tokenCount = lastTokenCount(rollout.data);
-        if (!tokenCount) result = { usage: null, status: "no-token-count", retry: true };
-        else {
-          const usage = usageFromTokenCount(tokenCount, rolloutObservedModels(rollout.data));
-          return usage ? { usage, status: "ok" } : { usage: null, status: "invalid-token-fields" };
+        if (!tokenCount) { result = { usage: null, status: "no-token-count", retry: true }; needsRetry = true; break; }
+        const usage = usageFromTokenCount(tokenCount, rolloutObservedModels(rollout.data));
+        if (!usage) { terminalError = { usage: null, status: "invalid-token-fields" }; break; }
+        collected.push(usage);
+      }
+      if (terminalError) return terminalError;
+      if (!needsRetry && collected.length === sessionIds.length) {
+        if (collected.length === 1) return { usage: collected[0], status: "ok" };
+        const mergedModels = [];
+        for (const item of collected) {
+          for (const m of item.actualModels ?? []) {
+            if (!mergedModels.includes(m) && mergedModels.length < 16) mergedModels.push(m);
+          }
         }
+        const last = collected.at(-1);
+        return {
+          status: "ok",
+          usage: {
+            source: "codex-rollout",
+            ...(mergedModels.length > 0 ? { actualModels: mergedModels } : {}),
+            inputTokens: collected.reduce((sum, item) => sum + item.inputTokens, 0),
+            cachedInputTokens: collected.reduce((sum, item) => sum + item.cachedInputTokens, 0),
+            outputTokens: collected.reduce((sum, item) => sum + item.outputTokens, 0),
+            reasoningOutputTokens: collected.reduce((sum, item) => sum + item.reasoningOutputTokens, 0),
+            totalTokens: collected.reduce((sum, item) => sum + item.totalTokens, 0),
+            contextWindow: last.contextWindow,
+            quotaUsedPercent: last.quotaUsedPercent,
+          },
+        };
       }
     }
     if (attempt < 3) waitForRollout();
@@ -1919,9 +2011,12 @@ function writeReceipt(stderr, options, exit, startedAt, invoked, outputCheckStat
       ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
       ...(options.vendorDenial ? { vendorDenial: options.vendorDenial } : {}),
       ...(options.mediaInspection ? { mediaInspection: options.mediaInspection } : {}),
-      attempts: invoked ? 1 : 0,
-      attemptWaitsMs: invoked ? [0] : [],
-      successfulAttempt: invoked && exit === 0 ? 1 : null,
+      ...(options.operation === "image-generate" ? {
+        imageGenerate: options.imageGenerate ?? defaultImageGenerateReceipt(options),
+      } : {}),
+      attempts: options.cliAttempts ?? (invoked ? 1 : 0),
+      attemptWaitsMs: options.cliAttemptWaitsMs ?? (invoked ? [0] : []),
+      successfulAttempt: options.cliSuccessfulAttempt !== undefined ? options.cliSuccessfulAttempt : (invoked && exit === 0 ? 1 : null),
       completionTokenLimit: options.completionTokenLimit ?? { requested: null, status: "not-applicable-cli" },
       failureClass: null,
       failureActor: null,
@@ -1965,9 +2060,9 @@ function writePortableReceipt(stderr, options, exit, startedAt, invoked, outputC
       "cli",
       null,
       options.lensId ?? null,
-      invoked ? 1 : 0,
-      invoked && exit === 0 ? 1 : null,
-      invoked ? [0] : [],
+      options.cliAttempts ?? (invoked ? 1 : 0),
+      options.cliSuccessfulAttempt !== undefined ? options.cliSuccessfulAttempt : (invoked && exit === 0 ? 1 : null),
+      options.cliAttemptWaitsMs ?? (invoked ? [0] : []),
       options.completionTokenLimit ?? { requested: null, status: "not-applicable-cli" },
       null,
       null,
@@ -2204,9 +2299,451 @@ function defaultForceKill(child) {
 
 const OWNED_DEVIN_TEMP_ROOT = Symbol("ownedDevinTempRoot");
 const OWNED_CODEX_MEDIA_TEMP_ROOT = Symbol("ownedCodexMediaTempRoot");
+const OWNED_GROK_PROMPT_TEMP_ROOT = Symbol("ownedGrokPromptTempRoot");
 const CODEX_MEDIA_TEMP_PREFIX = "second-opinion-codex-media-";
 const CODEX_MEDIA_OWNER = "second-opinion";
 const CODEX_MEDIA_OMISSION_RE = /\b(?:audio|image) content omitted\b|could not read the local (?:audio|image)|cannot attach audio/i;
+const ASPECT_RATIO_TOLERANCE = 0.005;
+const GROK_SINGLE_INPUT_RATIO_TOLERANCE = 0.01;
+
+class ImageValidationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ImageValidationError";
+  }
+}
+
+function defaultImageGenerateReceipt(options) {
+  return {
+    aspectRatio: options.aspectRatio ?? null,
+    background: options.background ?? null,
+    count: options.count ?? 1,
+    inputCount: (options.inputs ?? []).length,
+    imageOut: options.imageOut ?? null,
+    outputs: [],
+  };
+}
+
+export function parseAspectRatio(ratio) {
+  if (ratio === undefined || ratio === null || ratio === "auto") return null;
+  const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(String(ratio).trim());
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
+  return { label: String(ratio).trim(), width, height, value: width / height };
+}
+
+// 외부 의존성 없이 PNG, JPEG, GIF, WebP 바이너리 헤더에서 픽셀 크기와 알파 채널 유무를 판독한다.
+export function inspectImageHeader(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 10) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR
+  if (
+    buffer.length >= 26
+    && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47
+    && buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a
+    && buffer.subarray(12, 16).toString("ascii") === "IHDR"
+  ) {
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    const colorType = buffer[25];
+    if (width <= 0 || height <= 0) return null;
+    let hasAlpha = colorType === 4 || colorType === 6;
+    if (!hasAlpha) {
+      let offset = 8;
+      while (offset + 12 <= buffer.length) {
+        const chunkLen = buffer.readUInt32BE(offset);
+        const chunkType = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+        if (chunkType === "tRNS") { hasAlpha = true; break; }
+        if (chunkType === "IDAT" || chunkType === "IEND") break;
+        const next = offset + 12 + chunkLen;
+        if (!Number.isFinite(next) || next <= offset) break;
+        offset = next;
+      }
+    }
+    return { format: "png", width, height, hasAlpha };
+  }
+  // GIF: GIF87a / GIF89a
+  const gifSig = buffer.subarray(0, 6).toString("ascii");
+  if ((gifSig === "GIF87a" || gifSig === "GIF89a") && buffer.length >= 10) {
+    const width = buffer.readUInt16LE(6);
+    const height = buffer.readUInt16LE(8);
+    if (width <= 0 || height <= 0) return null;
+    return { format: "gif", width, height, hasAlpha: false };
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.length >= 30
+    && buffer.subarray(0, 4).toString("ascii") === "RIFF"
+    && buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    const chunk = buffer.subarray(12, 16).toString("ascii");
+    if (chunk === "VP8 " && buffer[23] === 0x9d && buffer[24] === 0x01 && buffer[25] === 0x2a) {
+      const width = buffer.readUInt16LE(26) & 0x3fff;
+      const height = buffer.readUInt16LE(28) & 0x3fff;
+      if (width > 0 && height > 0) return { format: "webp", width, height, hasAlpha: false };
+    } else if (chunk === "VP8L" && buffer[20] === 0x2f) {
+      const bits = buffer.readUInt32LE(21);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >>> 14) & 0x3fff) + 1;
+      const hasAlpha = Boolean((bits >>> 28) & 1);
+      if (width > 0 && height > 0) return { format: "webp", width, height, hasAlpha };
+    } else if (chunk === "VP8X") {
+      const flags = buffer[20];
+      const hasAlpha = Boolean(flags & 0x10);
+      const width = 1 + buffer.readUIntLE(24, 3);
+      const height = 1 + buffer.readUIntLE(27, 3);
+      if (width > 0 && height > 0) return { format: "webp", width, height, hasAlpha };
+    }
+    return null;
+  }
+  // JPEG: FF D8 ... SOFn
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 4 <= buffer.length) {
+      if (buffer[offset] !== 0xff) { offset += 1; continue; }
+      while (offset < buffer.length && buffer[offset] === 0xff) offset += 1;
+      if (offset >= buffer.length) break;
+      const marker = buffer[offset];
+      offset += 1;
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (offset + 2 > buffer.length) break;
+      const segLen = buffer.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buffer.length) break;
+      const isSof = (
+        (marker >= 0xc0 && marker <= 0xc3)
+        || (marker >= 0xc5 && marker <= 0xc7)
+        || (marker >= 0xc9 && marker <= 0xcb)
+        || (marker >= 0xcd && marker <= 0xcf)
+      );
+      if (isSof) {
+        if (segLen < 7 || offset + 7 > buffer.length) return null;
+        const height = buffer.readUInt16BE(offset + 3);
+        const width = buffer.readUInt16BE(offset + 5);
+        if (width <= 0 || height <= 0) return null;
+        return { format: "jpeg", width, height, hasAlpha: false };
+      }
+      offset += segLen;
+    }
+  }
+  return null;
+}
+
+export function inspectImageFile(filePath) {
+  try {
+    const info = statSync(filePath);
+    if (!info.isFile() || info.size < 10) return null;
+    return inspectImageHeader(readFileSync(filePath));
+  } catch {
+    return null;
+  }
+}
+
+export function computeCenterCrop(width, height, targetRatio) {
+  const currentRatio = width / height;
+  let cropW = width;
+  let cropH = height;
+  if (currentRatio > targetRatio) {
+    cropW = Math.max(1, Math.min(width, Math.round(height * targetRatio)));
+  } else {
+    cropH = Math.max(1, Math.min(height, Math.round(width / targetRatio)));
+  }
+  const x = Math.max(0, Math.floor((width - cropW) / 2));
+  const y = Math.max(0, Math.floor((height - cropH) / 2));
+  return { cropW, cropH, x, y };
+}
+
+function validateImageGenerateOptions(options) {
+  const vendor = normalizeVendor(options.vendor);
+  if (options.operation !== "image-generate") {
+    const misplaced = [
+      options.aspectRatio !== undefined ? "--aspect-ratio" : null,
+      options.background !== undefined ? "--background" : null,
+      options.imageOut !== undefined ? "--image-out" : null,
+      options.count !== undefined ? "--count" : null,
+    ].filter(Boolean);
+    if (misplaced.length > 0) {
+      throw new CliError(`${misplaced.join(", ")} require${misplaced.length === 1 ? "s" : ""} --operation image-generate (current: ${options.operation})`);
+    }
+    return;
+  }
+  if (!IMAGE_GENERATE_VENDORS.includes(vendor)) {
+    throw new CliError(`${vendor} does not support --operation image-generate (supported vendors: ${IMAGE_GENERATE_VENDORS.join(", ")})`);
+  }
+  if (options.aspectRatio !== undefined) {
+    const allowedRatios = VENDOR_IMAGE_ASPECT_RATIOS[vendor] ?? [];
+    if (!allowedRatios.includes(options.aspectRatio)) {
+      throw new CliError(`invalid --aspect-ratio: ${options.aspectRatio} (${vendor} accepts ${allowedRatios.join(", ")})`);
+    }
+  }
+  if (options.background !== undefined) {
+    if (vendor !== "codex") {
+      throw new CliError(`--background is supported only for codex (codex accepts ${IMAGE_BACKGROUNDS.join(", ")}; ${vendor} image-generate accepts --aspect-ratio, --input, --image-out, --count)`);
+    }
+    if (!IMAGE_BACKGROUNDS.includes(options.background)) {
+      throw new CliError(`invalid --background: ${options.background} (codex accepts ${IMAGE_BACKGROUNDS.join(", ")})`);
+    }
+  }
+  if (options.count !== undefined) {
+    if (!Number.isInteger(options.count) || options.count < MIN_IMAGE_COUNT || options.count > MAX_IMAGE_COUNT) {
+      throw new CliError(`--count must be an integer from ${MIN_IMAGE_COUNT} to ${MAX_IMAGE_COUNT}`);
+    }
+  }
+  if (options.imageOut !== undefined) {
+    const outExt = extname(String(options.imageOut)).toLowerCase();
+    if (!IMAGE_OUTPUT_EXTENSIONS.includes(outExt)) {
+      throw new CliError(`unsupported --image-out extension ${outExt || "<none>"} (accepted: ${IMAGE_OUTPUT_EXTENSIONS.join(", ")})`);
+    }
+    if (options.background === "transparent" && (outExt === ".jpg" || outExt === ".jpeg")) {
+      throw new CliError(`--background transparent cannot be saved to JPEG (--image-out ${basename(options.imageOut)}); use .png or .webp`);
+    }
+  }
+  const inputs = options.inputs ?? [];
+  if (inputs.length > 0) {
+    const maxInputs = VENDOR_IMAGE_MAX_INPUTS[vendor] ?? 3;
+    if (inputs.length > maxInputs) {
+      throw new CliError(`${vendor} --operation image-generate accepts at most ${maxInputs} --input reference images (got ${inputs.length})`);
+    }
+    const inputHeaders = [];
+    for (const input of inputs) {
+      assertRegularFile(input, "input");
+      const ext = extname(input).toLowerCase();
+      if (!CODEX_IMAGE_EXTENSIONS.includes(ext)) {
+        throw new CliError(`unsupported image-generate --input extension ${ext || "<none>"} for ${basename(input)} (accepted: ${CODEX_IMAGE_EXTENSIONS.join(", ")})`);
+      }
+      const size = statSync(input).size;
+      if (size <= 0) throw new CliError(`image-generate --input must not be empty: ${basename(input)}`);
+      if (size > MAX_IMAGE_GENERATE_INPUT_BYTES) {
+        throw new CliError(`image-generate --input exceeds 50MB limit: ${basename(input)}`);
+      }
+      const header = inspectImageFile(input);
+      if (!header) {
+        throw new CliError(`image-generate --input must be a valid PNG, JPEG, GIF, or WebP image: ${basename(input)}`);
+      }
+      inputHeaders.push(header);
+    }
+    if (vendor === "grok" && inputs.length === 1 && options.aspectRatio !== undefined && options.aspectRatio !== "auto") {
+      const target = parseAspectRatio(options.aspectRatio);
+      const source = inputHeaders[0];
+      if (target && source) {
+        const inputRatio = source.width / source.height;
+        const diff = Math.abs(inputRatio - target.value) / target.value;
+        if (diff > GROK_SINGLE_INPUT_RATIO_TOLERANCE) {
+          throw new CliError(
+            `grok single-image edit locks output to the input image's aspect ratio (${source.width}x${source.height}, requested --aspect-ratio ${options.aspectRatio}). `
+            + "Pass 2 or more --input images, or use --vendor codex or --vendor agy (2+ input images, or use codex / antigravity; 입력 그림 2장 이상, 또는 Codex/AGY 사용)",
+          );
+        }
+      }
+    }
+  }
+}
+
+function pathLookupKey(filePath) {
+  const resolved = resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+// spawn 직전 목표 파일들의 기존 상태(mtimeMs, size, sha256)를 기록해 미갱신 stale 파일 거짓 통과를 차단한다.
+function snapshotImageTargetState(targetPaths) {
+  const map = new Map();
+  for (const filePath of targetPaths) {
+    const resolved = resolve(filePath);
+    const key = pathLookupKey(resolved);
+    try {
+      const info = statSync(resolved);
+      if (info.isFile()) {
+        const sha256 = createHash("sha256").update(readFileSync(resolved)).digest("hex");
+        map.set(key, { exists: true, mtimeMs: info.mtimeMs, size: info.size, sha256 });
+        continue;
+      }
+    } catch { /* 호출 전 미존재 또는 비정규 항목 */ }
+    map.set(key, { exists: false, mtimeMs: 0, size: 0, sha256: null });
+  }
+  return map;
+}
+
+function isStalePreExistingImageTarget(filePath, preSnapshots) {
+  if (!existsSync(filePath) || !preSnapshots) return false;
+  const resolved = resolve(filePath);
+  const pre = preSnapshots.get(pathLookupKey(resolved));
+  if (!pre?.exists) return false;
+  try {
+    const info = statSync(resolved);
+    if (!info.isFile()) return true;
+    if (info.mtimeMs > pre.mtimeMs) return false;
+    if (info.size !== pre.size) return false;
+    const sha256 = createHash("sha256").update(readFileSync(resolved)).digest("hex");
+    return sha256 === pre.sha256;
+  } catch {
+    return true;
+  }
+}
+
+function recoverSavedImagePathsFromOutput(text, options, startedAt, excludedPaths = []) {
+  if (typeof text !== "string" || !text.trim()) return [];
+  const excludedSet = new Set([
+    ...(options.inputs ?? []),
+    ...(options.excludeRecoveredPaths ?? []),
+    ...excludedPaths,
+  ].map((f) => pathLookupKey(f)));
+  const candidates = [];
+  const pattern = /(?:[A-Za-z]:[\\/][^\s"'`<>|*?]+|\/[^\s"'`<>|*?]+|[A-Za-z0-9_./\\-][^\s"'`<>|*?:]*)\.(?:png|jpe?g|webp)/gi;
+  let match;
+  while ((match = pattern.exec(text)) !== null) {
+    const rawCandidate = match[0].replace(/[.,;:)\]]+$/, "");
+    const resolved = isAbsolute(rawCandidate) ? resolve(rawCandidate) : resolve(options.cwd, rawCandidate);
+    const key = pathLookupKey(resolved);
+    if (excludedSet.has(key)) continue;
+    if (candidates.some((c) => samePath(c, resolved))) continue;
+    try {
+      const info = statSync(resolved);
+      if (info.isFile() && info.size >= 10 && info.mtimeMs >= startedAt - 50) {
+        candidates.push(resolved);
+      }
+    } catch { /* ignore non-existent path tokens */ }
+  }
+  return candidates;
+}
+
+function expectedFormatForExtension(ext) {
+  if (ext === ".jpg" || ext === ".jpeg") return "jpeg";
+  if (ext === ".webp") return "webp";
+  if (ext === ".gif") return "gif";
+  return "png";
+}
+
+function processSingleGeneratedImage(filePath, options, spawnSyncImpl) {
+  if (!existsSync(filePath)) {
+    throw new ImageValidationError(`expected generated image was not created: ${filePath}`);
+  }
+  const origHeader = inspectImageFile(filePath);
+  if (!origHeader) {
+    throw new ImageValidationError(`generated image is empty or unreadable header: ${filePath}`);
+  }
+  const targetRatio = options.aspectRatio ? parseAspectRatio(options.aspectRatio) : null;
+  const origRatio = origHeader.width / origHeader.height;
+  const ratioDiff = targetRatio ? Math.abs(origRatio - targetRatio.value) / targetRatio.value : 0;
+  const needsCrop = Boolean(targetRatio && ratioDiff > ASPECT_RATIO_TOLERANCE);
+  const ext = extname(filePath).toLowerCase();
+  const expectedFormat = expectedFormatForExtension(ext);
+  const needsFormatConvert = Boolean(ext && origHeader.format !== expectedFormat);
+
+  let backupPath = null;
+  if (needsCrop) {
+    backupPath = originalImageBackupPath(filePath);
+    copyFileSync(filePath, backupPath);
+    const { cropW, cropH, x, y } = computeCenterCrop(origHeader.width, origHeader.height, targetRatio.value);
+    const tmpPath = join(dirname(filePath), `.tmp-crop-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}${ext || ".png"}`);
+    try {
+      const ffArgs = ["-hide_banner", "-nostdin", "-y", "-i", backupPath, "-vf", `crop=${cropW}:${cropH}:${x}:${y}`, "-frames:v", "1"];
+      if (expectedFormat === "jpeg") ffArgs.push("-q:v", "2");
+      else if (expectedFormat === "png" && (origHeader.hasAlpha || options.background === "transparent")) ffArgs.push("-pix_fmt", "rgba");
+      else if (expectedFormat === "webp") ffArgs.push("-lossless", "1");
+      ffArgs.push(tmpPath);
+      runMediaTool(spawnSyncImpl, "ffmpeg", ffArgs, `center-cropping ${basename(filePath)} to ${options.aspectRatio}`, "image post-processing");
+      renameSync(tmpPath, filePath);
+    } finally {
+      try { if (existsSync(tmpPath)) unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+  } else if (needsFormatConvert) {
+    const tmpPath = join(dirname(filePath), `.tmp-conv-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}${ext}`);
+    try {
+      const ffArgs = ["-hide_banner", "-nostdin", "-y", "-i", filePath, "-frames:v", "1"];
+      if (expectedFormat === "jpeg") ffArgs.push("-q:v", "2");
+      else if (expectedFormat === "png" && (origHeader.hasAlpha || options.background === "transparent")) ffArgs.push("-pix_fmt", "rgba");
+      else if (expectedFormat === "webp") ffArgs.push("-lossless", "1");
+      ffArgs.push(tmpPath);
+      runMediaTool(spawnSyncImpl, "ffmpeg", ffArgs, `converting ${basename(filePath)} to ${expectedFormat}`, "image post-processing");
+      renameSync(tmpPath, filePath);
+    } finally {
+      try { if (existsSync(tmpPath)) unlinkSync(tmpPath); } catch { /* ignore */ }
+    }
+  }
+
+  const finalHeader = inspectImageFile(filePath);
+  if (!finalHeader) {
+    throw new ImageValidationError(`final image failed binary header verification: ${filePath}`);
+  }
+  if (targetRatio) {
+    const finalDiff = Math.abs((finalHeader.width / finalHeader.height) - targetRatio.value) / targetRatio.value;
+    const pixelFloor = 2 / Math.max(1, Math.min(finalHeader.width, finalHeader.height));
+    if (finalDiff > Math.max(ASPECT_RATIO_TOLERANCE, pixelFloor)) {
+      throw new ImageValidationError(`final image ${finalHeader.width}x${finalHeader.height} does not match requested --aspect-ratio ${options.aspectRatio}`);
+    }
+  }
+  if (options.background === "transparent" && !finalHeader.hasAlpha) {
+    throw new ImageValidationError(`--background transparent output lacks an alpha channel: ${filePath}`);
+  }
+  return {
+    path: filePath,
+    format: finalHeader.format,
+    width: finalHeader.width,
+    height: finalHeader.height,
+    hasAlpha: finalHeader.hasAlpha,
+    cropped: needsCrop,
+    originalPath: needsCrop ? backupPath : null,
+    ...(needsCrop ? { originalWidth: origHeader.width, originalHeight: origHeader.height } : {}),
+  };
+}
+
+function finalizeImageGenerateOutputs(options, { stdoutText, grokEnvelopeBuf, startedAt, spawnSyncImpl, preExistingTargets = null }) {
+  const count = options.vendor === "grok" ? (options.count ?? 1) : 1;
+  let textToScan = stdoutText ?? "";
+  if (options.vendor === "grok" && Buffer.isBuffer(grokEnvelopeBuf) && grokEnvelopeBuf.length > 0) {
+    try {
+      const parsed = JSON.parse(grokEnvelopeBuf.toString("utf8").trim());
+      if (typeof parsed?.text === "string") textToScan = parsed.text;
+    } catch { /* ignore */ }
+  }
+  let targetPaths;
+  if (options.imageOut) {
+    targetPaths = expandImageOutputPaths(options.imageOut, count);
+    const isUnfulfilled = (target) => !existsSync(target) || isStalePreExistingImageTarget(target, preExistingTargets);
+    const unfulfilledTargets = targetPaths.filter(isUnfulfilled);
+    if (unfulfilledTargets.length > 0) {
+      // 에이전트가 내장 도구로 세션 폴더에 이미지를 생성하고 응답에 경로만 출력한 채 복사를 생략한 경우,
+      // stale target 자신과 백업 경로는 제외한 신선한 세션 산출물만 회수 복사한다.
+      const excludedForRecovery = [
+        ...targetPaths,
+        ...targetPaths.map((target) => originalImageBackupPath(target)),
+      ];
+      const recovered = recoverSavedImagePathsFromOutput(textToScan, options, startedAt, excludedForRecovery);
+      if (recovered.length >= unfulfilledTargets.length) {
+        for (let idx = 0; idx < unfulfilledTargets.length; idx += 1) {
+          mkdirSync(dirname(unfulfilledTargets[idx]), { recursive: true });
+          copyFileSync(recovered[idx], unfulfilledTargets[idx]);
+        }
+      }
+    }
+  } else {
+    targetPaths = recoverSavedImagePathsFromOutput(textToScan, options, startedAt);
+    if (options.vendor === "grok" && count > 1 && targetPaths.length < count) {
+      throw new ImageValidationError(`expected ${count} generated images for --count ${count}, found ${targetPaths.length}`);
+    }
+  }
+  const outputs = [];
+  for (const filePath of targetPaths) {
+    try {
+      if (options.imageOut && isStalePreExistingImageTarget(filePath, preExistingTargets)) {
+        throw new ImageValidationError(`expected generated image was not updated (pre-existing stale file): ${filePath}`);
+      }
+      outputs.push(processSingleGeneratedImage(filePath, options, spawnSyncImpl));
+    } catch (error) {
+      error.partialOutputs = outputs;
+      throw error;
+    }
+  }
+  return {
+    aspectRatio: options.aspectRatio ?? null,
+    background: options.background ?? null,
+    count: options.count ?? 1,
+    inputCount: (options.inputs ?? []).length,
+    imageOut: options.imageOut ?? null,
+    outputs,
+  };
+}
 
 function initialCodexMediaInspection(options) {
   if (!codexNeedsAppServer(options)) return undefined;
@@ -2265,7 +2802,7 @@ export function cleanupCodexMediaTempRoot(targetDir, baseTmpDir = tmpdir()) {
   return { removed: true };
 }
 
-function runMediaTool(spawnSyncImpl, tool, args, actionLabel) {
+function runMediaTool(spawnSyncImpl, tool, args, actionLabel, purposeLabel = "Codex video/transcoded-audio analysis") {
   const result = spawnSyncImpl(tool, args, {
     shell: false,
     windowsHide: true,
@@ -2275,7 +2812,7 @@ function runMediaTool(spawnSyncImpl, tool, args, actionLabel) {
   });
   if (result?.error) {
     if (result.error.code === "ENOENT") {
-      throw new PolicyError("executable_not_found", `executable_not_found: ${tool} is required for Codex video/transcoded-audio analysis`);
+      throw new PolicyError("executable_not_found", `executable_not_found: ${tool} is required for ${purposeLabel}`);
     }
     throw new PolicyError("invalid_media", `invalid_media: ${tool} failed during ${actionLabel} (${result.error.code ?? result.error.message})`);
   }
@@ -2568,7 +3105,7 @@ function createCodexAppServerSession({ options, briefText, sendLine, closeStdin,
       id: 1,
       method: "initialize",
       params: {
-        clientInfo: { name: "second-opinion", version: "0.9.29" },
+        clientInfo: { name: "second-opinion", version: "0.9.30" },
         capabilities: { experimentalApi: false },
       },
     });
@@ -2758,14 +3295,30 @@ function createCodexAppServerSession({ options, briefText, sendLine, closeStdin,
 
 function prepareVendorRun(options, deps = {}) {
   if (codexNeedsAppServer(options)) return prepareCodexMediaRun(options, deps);
+  if (options.vendor === "grok" && hasImageGenerateControls(options) && !options.dryRun && !options.grokPromptFile) {
+    const baseTmpDir = resolve(deps.baseTmpDir ?? tmpdir());
+    mkdirSync(baseTmpDir, { recursive: true });
+    const grokPromptTempRoot = mkdtempSync(join(baseTmpDir, "second-opinion-grok-prompt-"));
+    const grokPromptFile = join(grokPromptTempRoot, "prompt.md");
+    const composed = composeVendorInput(options, readFileSync(options.brief));
+    writeFileSync(grokPromptFile, composed);
+    return { ...options, grokPromptTempRoot, grokPromptFile, [OWNED_GROK_PROMPT_TEMP_ROOT]: true };
+  }
   if (options.vendor !== "devin" || options.devinTranscript) return options;
   const devinTempRoot = mkdtempSync(join(tmpdir(), "second-opinion-devin-"));
   return { ...options, devinTempRoot, devinTranscript: join(devinTempRoot, "conversation.json"), [OWNED_DEVIN_TEMP_ROOT]: true };
 }
 
+function memoryWriterForSeq() {
+  return { write: () => true };
+}
+
 function cleanupVendorRun(options) {
   if (options?.[OWNED_CODEX_MEDIA_TEMP_ROOT] && options.codexMediaTempRoot) {
     try { cleanupCodexMediaTempRoot(options.codexMediaTempRoot, options.codexMediaBaseTmpDir ?? tmpdir()); } catch { /* best effort */ }
+  }
+  if (options?.[OWNED_GROK_PROMPT_TEMP_ROOT] && options.grokPromptTempRoot) {
+    try { rmSync(options.grokPromptTempRoot, { recursive: true, force: true }); } catch { /* best effort */ }
   }
   if (!options?.[OWNED_DEVIN_TEMP_ROOT] || !options.devinTempRoot) return;
   try { rmSync(options.devinTempRoot, { recursive: true, force: true }); } catch { /* best effort */ }
@@ -3074,14 +3627,16 @@ export async function run(options, deps = { spawn }) {
   const modelRequested = options.modelRequested ?? options.model;
   options = {
     ...options,
+    vendor: normalizeVendor(options.vendor),
     mode: options.mode ?? "default",
     modelRequested,
-    model: options.vendor === "codex" ? resolveCodexModelAlias(options.model, env) : options.model,
+    model: normalizeVendor(options.vendor) === "codex" ? resolveCodexModelAlias(options.model, env) : options.model,
     brief: absoluteFrom(process.cwd(), options.brief),
     inputs: (options.inputs ?? []).map((input) => absoluteFrom(process.cwd(), input)),
     expectOutputFile: options.expectOutputFile ? absoluteFrom(process.cwd(), options.expectOutputFile) : undefined,
     out: options.out ? absoluteFrom(process.cwd(), options.out) : undefined,
     err: options.err ? absoluteFrom(process.cwd(), options.err) : undefined,
+    imageOut: options.imageOut ? absoluteFrom(process.cwd(), options.imageOut) : undefined,
   };
   const spawnImpl = deps.spawn;
   const parentStdout = deps.stdout ?? process.stdout;
@@ -3127,23 +3682,27 @@ export async function run(options, deps = { spawn }) {
   let outputCheckStatus = expectedOutputTokens.length ? "not-evaluated" : "not-requested";
   const conflicts = outputConflicts(options);
   if (conflicts.brief) {
-    parentStderr.write("dispatch validation error: --out/--err must not equal --brief\n");
+    parentStderr.write("dispatch validation error: --out/--err/--image-out must not equal --brief\n");
     return 2;
   }
   if (conflicts.input) {
-    parentStderr.write("dispatch validation error: --out/--err must not equal --input\n");
+    parentStderr.write("dispatch validation error: --out/--err/--image-out must not equal --input\n");
     return 2;
   }
   if (conflicts.expectOutputFile) {
-    parentStderr.write("dispatch validation error: --out/--err must not equal --expect-output-file\n");
+    parentStderr.write("dispatch validation error: --out/--err/--image-out must not equal --expect-output-file\n");
     return 2;
   }
-  if (conflicts.outputs) {
+  if (conflicts.outAndErr) {
     parentStderr.write("dispatch validation error: --out and --err must not refer to the same file\n");
     return 2;
   }
+  if (conflicts.imageOutConflict) {
+    parentStderr.write("dispatch validation error: --image-out must not refer to the same file as --out or --err\n");
+    return 2;
+  }
   if (receiptConflicts(options, env, resolvedReceiptSinks)) {
-    parentStderr.write("dispatch validation error: --out/--err must not equal SECOND_OPINION_RECEIPT\n");
+    parentStderr.write("dispatch validation error: --out/--err/--image-out must not equal SECOND_OPINION_RECEIPT\n");
     return 2;
   }
   const portableError = portableConfigError(options, env, resolvedReceiptSinks);
@@ -3164,8 +3723,12 @@ export async function run(options, deps = { spawn }) {
   const isGitRepo = options.isGitRepo ?? isGitRepository(options.cwd);
   let invocation;
   try {
+    validateImageGenerateOptions(options);
     if (options.vendor === "codex" && isAnalyzeOperation(options.operation)) {
       validateCodexAnalyzeInputs(options, deps);
+    }
+    if (options.operation === "image-generate" && options.imageOut && !options.dryRun) {
+      mkdirSync(dirname(options.imageOut), { recursive: true });
     }
     options = prepareVendorRun(options, deps);
     invocation = buildVendorInvocation({ ...options, isGitRepo });
@@ -3194,6 +3757,107 @@ export async function run(options, deps = { spawn }) {
     cleanupVendorRun(options);
     return 0;
   }
+  // Codex와 AGY는 내장 도구 1회 호출이 1장 고정이므로 --count 2..4 요청을 순차 반복 호출(1..N)로 수행한다.
+  if ((options.vendor === "codex" || options.vendor === "agy") && options.operation === "image-generate" && (options.count ?? 1) > 1 && !options._sequentialIteration) {
+    cleanupVendorRun(options);
+    const total = options.count;
+    const targets = options.imageOut ? expandImageOutputPaths(options.imageOut, total) : Array(total).fill(undefined);
+    const seqTempRoot = mkdtempSync(join(resolve(deps.baseTmpDir ?? tmpdir()), "second-opinion-img-seq-"));
+    const sharedDeadlineMs = options.timeoutDeadlineMs ?? (startedAt + (options.timeout * 1000));
+    const collectedOutputs = [];
+    const stdoutParts = [];
+    let executedAttempts = 0;
+    let totalPromptBytes = 0;
+    let finalExit = 0;
+    try {
+      if (options.out) { mkdirSync(dirname(options.out), { recursive: true }); writeFileSync(options.out, ""); }
+      if (options.err) { mkdirSync(dirname(options.err), { recursive: true }); writeFileSync(options.err, ""); }
+      for (let idx = 0; idx < total; idx += 1) {
+        const iterOut = join(seqTempRoot, `iter-${idx + 1}.out`);
+        const iterErr = join(seqTempRoot, `iter-${idx + 1}.err`);
+        let iterRecord = null;
+        const iterCode = await run({
+          ...options,
+          _sequentialIteration: true,
+          count: 1,
+          imageOut: targets[idx],
+          excludeRecoveredPaths: collectedOutputs.map((output) => output.path),
+          imageSequenceIndex: idx + 1,
+          imageSequenceTotal: total,
+          out: iterOut,
+          err: iterErr,
+          expectOutput: undefined,
+          expectOutputs: undefined,
+          expectedTotal: null,
+          timeoutDeadlineMs: sharedDeadlineMs,
+        }, {
+          ...deps,
+          stdout: memoryWriterForSeq(),
+          stderr: parentStderr,
+          internalReceiptPath: undefined,
+          receiptSinks: { receipt: undefined, portableReceipt: undefined },
+          receiptWriters: {
+            raw: (_s, resolvedOpts, _e, _st, iterInvoked) => { iterRecord = { resolvedOpts, iterInvoked }; },
+            portable: () => {},
+          },
+        });
+        if (iterRecord?.iterInvoked) executedAttempts += 1;
+        if (Number.isFinite(iterRecord?.resolvedOpts?.promptBytes)) totalPromptBytes += iterRecord.resolvedOpts.promptBytes;
+        if (existsSync(iterOut)) {
+          const outBuf = readFileSync(iterOut);
+          if (outBuf.length > 0) {
+            stdoutParts.push(outBuf);
+            if (options.out) appendFileSync(options.out, outBuf);
+            else parentStdout.write(outBuf);
+          }
+        }
+        if (existsSync(iterErr)) {
+          const errBuf = readFileSync(iterErr);
+          if (errBuf.length > 0 && options.err) appendFileSync(options.err, errBuf);
+        }
+        if (Array.isArray(iterRecord?.resolvedOpts?.imageGenerate?.outputs)) {
+          collectedOutputs.push(...iterRecord.resolvedOpts.imageGenerate.outputs);
+        }
+        if (iterCode !== 0) {
+          finalExit = iterCode;
+          break;
+        }
+      }
+    } finally {
+      try { rmSync(seqTempRoot, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+    const combinedStdout = Buffer.concat(stdoutParts);
+    if (expectedOutputTokens.length > 0) {
+      const matchedFlags = expectedOutputTokens.map((token) => combinedStdout.includes(Buffer.from(token, "ascii")));
+      options.outputChecks = expectedOutputTokens.map((token, index) => ({ token, status: matchedFlags[index] ? "matched" : "missing" }));
+      if (finalExit === 0) {
+        const missing = expectedOutputTokens.filter((_, index) => !matchedFlags[index]);
+        outputCheckStatus = missing.length ? "missing" : "matched";
+        if (missing.length) {
+          parentStderr.write(`dispatch output check failed: missing token${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}\n`);
+          finalExit = 4;
+        }
+      }
+    }
+    const anyInvoked = executedAttempts > 0;
+    const seqOptions = {
+      ...options,
+      promptBytes: anyInvoked ? totalPromptBytes : 0,
+      cliAttempts: anyInvoked ? executedAttempts : 0,
+      cliAttemptWaitsMs: Array(anyInvoked ? executedAttempts : 0).fill(0),
+      cliSuccessfulAttempt: anyInvoked && finalExit === 0 ? executedAttempts : null,
+      imageGenerate: {
+        aspectRatio: options.aspectRatio ?? null,
+        background: options.background ?? null,
+        count: total,
+        inputCount: (options.inputs ?? []).length,
+        imageOut: options.imageOut ?? null,
+        outputs: collectedOutputs,
+      },
+    };
+    writeDispatchReceipts(parentStderr, seqOptions, finalExit === 124 ? "timeout" : finalExit, startedAt, anyInvoked, outputCheckStatus, env, null, receiptWriters, internalReceipt, resolvedReceiptSinks);
+    return finalExit;
+  }
   let brief;
   try { brief = composeVendorInput(options, readFileSync(options.brief)); }
   catch (error) {
@@ -3215,6 +3879,9 @@ export async function run(options, deps = { spawn }) {
   options = { ...options, receiptExecutable: redactEvidenceValue(executable, env) };
   let stdoutStream;
   let stderrStream;
+  const preExistingImageTargets = options.operation === "image-generate" && options.imageOut
+    ? snapshotImageTargetState(expandImageOutputPaths(options.imageOut, options.vendor === "grok" ? (options.count ?? 1) : 1))
+    : null;
   const worktreeObservation = startWorktreeObservation(options, resolvedReceiptSinks);
   try {
     stdoutStream = options.out ? openOutput(options.out) : null;
@@ -3241,7 +3908,10 @@ export async function run(options, deps = { spawn }) {
     const validateExplicitOutput = options.mode !== "default";
     const jsonStdoutVendor = options.vendor === "claude" || options.vendor === "grok";
     const codexAppServerMode = codexNeedsAppServer(options);
-    const captureStdout = Boolean(stdoutStream || expectedOutputTokens.length || jsonStdoutVendor || validateExplicitOutput || codexAppServerMode);
+    const captureImageGenStdout = options.operation === "image-generate";
+    const captureStdout = Boolean(stdoutStream || expectedOutputTokens.length || jsonStdoutVendor || validateExplicitOutput || codexAppServerMode || captureImageGenStdout);
+    const imageGenStdoutChunks = [];
+    let imageGenStdoutBytes = 0;
     // A claude call that asked for bypassPermissions writes an event stream. The
     // reader keeps the start event's permission mode and the result line; the rest
     // of this function sees that result line as the child's whole stdout.
@@ -3345,6 +4015,28 @@ export async function run(options, deps = { spawn }) {
           data: Buffer.concat(claudeOutputChunks),
           tooLarge: claudeOutputTooLarge,
         });
+      }
+      if (options.operation === "image-generate") {
+        if (code === 0) {
+          try {
+            options.imageGenerate = finalizeImageGenerateOutputs(options, {
+              stdoutText: Buffer.concat(imageGenStdoutChunks).toString("utf8"),
+              grokEnvelopeBuf: options.vendor === "grok" ? Buffer.concat(claudeOutputChunks) : null,
+              startedAt,
+              spawnSyncImpl: deps.spawnSync ?? spawnSync,
+              preExistingTargets: preExistingImageTargets,
+            });
+          } catch (error) {
+            options.imageGenerate = {
+              ...defaultImageGenerateReceipt(options),
+              outputs: Array.isArray(error?.partialOutputs) ? error.partialOutputs : [],
+            };
+            parentStderr.write(`dispatch image validation failed: ${error.message ?? "image output verification failed"}\n`);
+            code = 4;
+          }
+        } else {
+          options.imageGenerate ??= defaultImageGenerateReceipt(options);
+        }
       }
       const modeNotice = claudeStream ? permissionModeNotice(claudeStream, code) : null;
       if (modeNotice) {
@@ -3523,6 +4215,11 @@ export async function run(options, deps = { spawn }) {
           return;
         }
         outputBytes += chunk.length;
+        if (captureImageGenStdout && imageGenStdoutBytes < 1024 * 1024) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          imageGenStdoutChunks.push(buf);
+          imageGenStdoutBytes += buf.length;
+        }
         if (claudeStream) return;
         if (meaningfulCliPayload(chunk)) armSilenceTimer();
         try { onStdoutChunk?.(chunk); } catch { /* observation must not break dispatch */ }

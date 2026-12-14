@@ -69,6 +69,8 @@ plastic skin, beauty filter` · UGC(의도적 불완전): `professional studio, 
 | 9:16 | 스토리·Reels·Shorts | 3:2 / 2:3 | 인쇄·핀터레스트 |
 | | | 3:4 / 4:3 | 매거진 내지·구형 표준 |
 
+> **디스패처 옵션 역할 분담**: `second-opinion`으로 호출할 때 종횡비(`--aspect-ratio`), 참고 이미지(`--input`), 배경 투명도(Codex `--background transparent`), 최종 저장 경로(`--image-out`), 장수(`--count 1..4`)는 brief 자연어가 아니라 `dispatch.mjs --operation image-generate` CLI 옵션으로 넘긴다(벤더별 지원 비율 목록은 `SKILL.md` 「3b. 이미지 생성」 표와 각 어댑터 문서 참조). brief 본문은 피사체·카메라·조명·스타일·구도 묘사에 집중한다.
+
 ## 8. 텍스트 렌더링 팁 (실패 최다 영역)
 
 - **권장: 요소당 5단어 이내** · **한 이미지 3~5개 요소 이하**(초과분은 후처리 오버레이)

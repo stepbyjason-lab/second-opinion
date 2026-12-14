@@ -99,15 +99,23 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation media-a
 
 ### Antigravity (agy)
 
-**brief 내용 (정본 — Claude가 brief에 담는다)**: image-craft로 채운 프롬프트 + 저장 지시. 예:
+**brief 내용 (정본 — Claude가 brief에 담는다)**: `references/image-craft.md`로 채운 피사체·카메라·조명·구도 묘사. 종횡비·참고 이미지·출력 경로·장수는 디스패처 CLI 옵션으로 넘긴다.
 
-```text
-Generate an image: <프롬프트>. Save it as <파일명>.png.
+```bash
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation image-generate \
+  --brief brief.txt --model gemini --effort high --aspect-ratio 16:9 --image-out out/hero.png \
+  --out out.txt --err err.txt
 ```
 
-**실행 (정본 — 디스패처)**: `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation image-generate --brief brief.txt --model gemini --effort high --out out.txt --err err.txt` — raw `echo … | "$AGY"`는 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
+raw `echo … | "$AGY"`는 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
 
-- 산출 파일이 요청 경로에 있는지 직접 확인한다
+- **지원 옵션과 사전 거절**:
+  - `--aspect-ratio`: 내장 `generate_image`(`AspectRatio`)가 받는 **7종** `1:1`·`2:3`·`3:2`·`3:4`·`4:3`·`9:16`·`16:9` (생략 시 `1:1`; `auto`를 포함한 그 밖의 값은 spawn 전 `exit 2` 거절).
+  - `--input <파일>`: 참고·편집·합성 이미지(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 50MB 이하, 내장 `ImagePaths` 상한 **최대 3장**; 4장 이상은 spawn 전 `exit 2` 거절). 디스패처가 입력·출력 부모 폴더를 `--add-dir`에 자동 결속하고, 참고 이미지 비율에 끌리지 않도록 명시적 `AspectRatio` 전달을 제어 블록으로 함께 지시한다.
+  - `--image-out <파일>`: `.png`·`.jpg`·`.jpeg`·`.webp` 목표 경로(`--count 2..4`이면 `<stem>-1<ext>`..`<stem>-N<ext>`). 명시한 `--aspect-ratio`와 실제 생성 픽셀 비율이 `0.5%` 넘게 어긋나면 원본을 `<stem>.original<ext>`에 보존한 뒤 로컬 `ffmpeg` 가운데 자르기(`center crop`)로 정확한 비율을 맞추고 raw 영수증 `imageGenerate`에 실측 `width`·`height`를 기록한다.
+  - `--count <1..4>`: AGY 내장 `generate_image`는 1회 호출당 1장을 생성하므로 디스패처가 내부 순차 반복 호출(`1..N`)로 처리한다(범위 밖은 `exit 2`).
+  - `--background`: AGY `generate_image` 도구 스키마에 배경 투명도 인자가 없으므로 spawn 전 `exit 2`로 거절한다.
+- 산출 파일이 요청 경로에 있는지 직접(`Read` 도구) 확인한다.
 
 ## 설치·업데이트·복구
 

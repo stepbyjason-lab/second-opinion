@@ -2,7 +2,7 @@
 
 **English** | [한국어](./README.ko.md)
 
-![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.29-informational)
+![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.30-informational)
 
 **Use other AI vendors from inside Claude Code — in plain language.**
 Second opinions, task offloading, and vendor capabilities like image generation and audio/video inspection.
@@ -20,7 +20,7 @@ Three ways people use it:
 
 1. **Opinions** — cross-vendor reviews that break through shared blind spots (the flagship use, and the origin of the name)
 2. **Capacity** — offload work to a vendor's quota when you choose to (the skill never decides this for you)
-3. **Capabilities** — vendor-specific features; image generation is supported on Codex, AGY (Nano Banana 3), and Grok (the vendor may still fail to write to the requested path, so the skill has Claude verify that the target file exists), and audio/video inspection (`--operation media-analyze --input <file>`) is supported on Codex (`--model astra` via subscription `codex app-server --stdio`: native direct audio input, while video inspection is keyframe-and-extracted-audio inspection recorded verbatim as `키프레임과 추출 오디오로 본 검수` in `mediaInspection`) and AGY
+3. **Capabilities** — vendor-specific features; image generation (`--operation image-generate` with `--aspect-ratio`, Codex `--background`, `--input` reference images, `--image-out`, and `--count 1..4`, plus automatic `<stem>.original<ext>` backup and local `ffmpeg` center crop whenever a generated image's pixel ratio drifts from an explicit non-`auto` `--aspect-ratio`) is supported on Codex, AGY (Nano Banana 3), and Grok, and audio/video inspection (`--operation media-analyze --input <file>`) is supported on Codex (`--model astra` via subscription `codex app-server --stdio`: native direct audio input, while video inspection is keyframe-and-extracted-audio inspection recorded verbatim as `키프레임과 추출 오디오로 본 검수` in `mediaInspection`) and AGY
 
 ## Why cross-vendor?
 
@@ -109,7 +109,7 @@ diagnostic cost.
 | A pinned `--vendor` should not let an unpublished `--model` string reach the vendor unresolved | the name is resolved through that one vendor's catalog (`--vendor agy --model opus` → a catalog slug). A Devin slug is forwarded as written, and a Gemini 4 name follows the `--help` rules instead. The contract is in the SKILL.md section named in the row above |
 | Provider catalog checks on every call would waste startup and network time, but a catalog that is never refreshed misses new models | caches model-only metadata at `~/.second-opinion/model-catalog-v1.json` and refreshes it in the background on its own schedule, so a later call can see a different catalog. Check what a name resolved to with `--dry-run` or the receipt's `model` |
 | Codex file reads can fail in the Windows sandbox | the Codex adapter has Codex read files by default and keeps excerpting content into the brief only as the fallback when a read fails |
-| An image-generation vendor reports the file as saved | the skill tells Claude to confirm the file actually exists, and to copy it where you wanted (the dispatcher itself does not find or move files) — a vendor saying "saved" is not treated as success |
+| An image-generation vendor reports the file as saved or drifts to a reference image's aspect ratio | with `--image-out` (and optional `--count 1..4`, writing `<stem>-1<ext>`..`<stem>-N<ext>` when `>1`), the dispatcher fails closed (`exit 4`) unless every target file exists with a valid PNG/JPEG/GIF/WebP binary header, preserves `<stem>.original<ext>` and center-crops with local `ffmpeg` whenever an explicit non-`auto` `--aspect-ratio` differs by more than `0.5%`, and records measured `width` and `height` in the raw receipt's `imageGenerate` field; without `--image-out`, confirm the target file exists yourself — a vendor saying "saved" is not treated as success |
 | "No issues found" is a weak signal | always relayed as "didn't find problems ≠ no problems" |
 | Grok `--tools` with every name unknown fail-open; Grok also loads Claude/Cursor harness config by default | plan/review use `--permission-mode plan` as a floor and force isolation env: Claude 6 + Cursor 6 + `GROK_CODEX_SESSIONS_ENABLED`. Project-root `CLAUDE.md` can still load |
 | AGY reasoning effort | Without effort, a Gemini 4 model gets the High tail. `--effort xhigh` selects the XHigh variant only when the AGY catalog lists it. Give effort either with `--effort` on a base ID or inside a tailed ID, never both: an ID ending in low, medium, high or xhigh plus `--effort` is refused (exit 2). The rules are in the AGY paragraph of `dispatch.mjs --help` |
@@ -329,7 +329,7 @@ the Codex and Claude lists):
   non-TTY contexts on Windows (fixed upstream). Passing `--effort` separately with a base
   model ID needs 1.1.26 or later, where agy took reasoning effort as its own axis.
 - **Grok CLI** — Windows PowerShell: `irm https://x.ai/cli/install.ps1 | iex`,
-  then `grok login` (SuperGrok OAuth). Image generation (`--operation image-generate`) is supported on Windows (Git Bash) when `--mode` is omitted and `--model`, `--out`, and `--err` are provided; explicit `--mode`, `--operation image-analyze`, and `--operation media-analyze` are rejected. Check account/subscription billing status before calling, and verify the output file at the target path (Grok's `image_gen` tool can write JPEG under its session directory unless the brief specifies converting/saving to the target path).
+  then `grok login` (SuperGrok OAuth). Image generation (`--operation image-generate`) is supported on Windows (Git Bash) when `--mode` is omitted and `--model`, `--out`, and `--err` are provided (`--aspect-ratio` accepts 14 values: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `2:1`, `1:2`, `19.5:9`, `9:19.5`, `20:9`, `9:20`, `auto`; `--input` accepts up to 3 reference images via `image_edit`, refusing a single `--input` with a different `--aspect-ratio` at `exit 2` before spawn because single-image edits lock to the input ratio — pass 2+ `--input` images or use Codex/AGY; `--count 1..4` uses parallel built-in tool calls; `--background` exits `2`); explicit `--mode`, `--operation image-analyze`, and `--operation media-analyze` are rejected. Check account/subscription billing status before calling, and pass `--image-out` (or verify the output file at the target path).
 - **Devin CLI** — install and sign in with Devin OAuth. Text only; call it explicitly
   with `--vendor devin`. Windows fallback: `%LOCALAPPDATA%\devin\cli\bin\devin.exe` (Devin CLI 3000.10.31).
   Devin has no `--effort`; name the desired model slug explicitly.

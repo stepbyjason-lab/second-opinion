@@ -110,12 +110,20 @@ Harness Compatibility
 ## 파일 산출물 과업 — 이미지 생성
 
 호출 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로 프롬프트를 채우고, 구독 로그인 상태(`grok models` 및 `~/.grok/config.toml`)와 과금 조건을 먼저 확인한다.
-Grok의 내장 `image_gen` 도구는 기본적으로 세션 폴더(`~/.grok/sessions/.../images/`)에 JPEG를 생성하는 경우가 있으므로, brief에 **원하는 `--cwd` 목표 경로와 파일 형식(예: PNG)으로 저장·변환**하도록 명시한다. 호출 후에는 `text` 보고만 믿지 말고 목표 파일 존재와 내용을 직접(`Read` 도구) 확인한다(`--no-host-hooks`는 codex·claude 전용이라 Grok에 넘기면 exit 2로 거부되므로 쓰지 않는다).
 
 ```bash
 node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation image-generate \
-  --brief brief.txt --cwd <작업 repo> --model grok --out grok-result.json --err grok-stderr.txt
+  --brief brief.txt --cwd <작업 repo> --model grok --aspect-ratio 16:9 --image-out out/hero.jpg \
+  --out grok-result.json --err grok-stderr.txt
 ```
+
+- **지원 옵션과 사전 거절**:
+  - `--aspect-ratio`: **14종** `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`2:1`·`1:2`·`19.5:9`·`9:19.5`·`20:9`·`9:20`·`auto` (생략 시 `auto`, 그 밖의 값은 spawn 전 `exit 2` 거절).
+  - `--input <파일>`: 참고·편집 이미지(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 50MB 이하, 최대 3장; 초과 시 `exit 2`). 지정하면 내장 `image_gen` 대신 `image_edit` 도구를 호출한다(Grok 데몬 세션은 `--add-dir`를 받지 않고 `--cwd` 안에서만 세션을 열므로 디스패처는 `--cwd`만 전달한다). **단일 이미지 편집(`--input` 1장)은 Grok 내장 `image_edit`가 입력 이미지 비율로 출력을 고정하므로, `--input` 1장과 입력 비율과 다른 `--aspect-ratio`(`auto` 제외)를 함께 주면 spawn 전 `exit 2`로 거절**하고 「입력 그림 2장 이상, 또는 Codex/AGY 사용(`Pass 2 or more --input images, or use --vendor codex or --vendor agy`)」을 안내한다.
+  - `--image-out <파일>`: `.png`·`.jpg`·`.jpeg`·`.webp` 목표 경로(`--count 2..4`이면 `<stem>-1<ext>`..`<stem>-N<ext>`). Grok 내장 도구가 세션 폴더(`~/.grok/sessions/.../images/`)에 JPEG를 먼저 저장하더라도 목표 경로 복사와 포맷 정합을 수행하며, 명시한 비율(`auto` 제외)과 픽셀 비율이 `0.5%` 넘게 어긋나면 원본을 `<stem>.original<ext>`에 보존한 뒤 로컬 `ffmpeg` 가운데 자르기(`center crop`)로 맞춘다.
+  - `--count <1..4>`: Grok은 1회 CLI 실행 안에서 내장 병렬 `image_gen`/`image_edit` 도구 호출로 `1..4`장을 생성한다(범위 밖은 `exit 2`).
+  - `--background`: Grok 구독 CLI 도구 스키마에 배경 투명도 옵션이 없으므로 spawn 전 `exit 2`로 거절한다(`--no-host-hooks`도 codex·claude 전용이라 Grok에 넘기면 `exit 2` 거절).
+- 이미지 생성 제어 옵션이 하나라도 주어지면 디스패처는 원본 `--brief` 파일을 수정하지 않고 격리 임시 폴더에 제어 블록을 결합한 프롬프트 파일을 만들어 `--prompt-file`로 넘긴 뒤 종료 시 삭제한다. 호출 후에는 `text` 보고만 믿지 말고 목표 파일 존재와 내용을 직접(`Read` 도구) 확인한다.
 
 ## 모델
 

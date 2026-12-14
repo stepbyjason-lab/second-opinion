@@ -151,28 +151,27 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation media
 
 ## 파일 산출물 과업 — 이미지 생성
 
-### Codex (image_gen)
+### Codex (`image_gen` 구독 내장 도구)
 
-**brief 내용 (정본 — Claude가 brief에 담는다)**: 먼저 `references/image-craft.md`로 프롬프트를 채운 뒤, brief에 아래 image_gen 지시를 담는다:
+**brief 내용 (정본 — Claude가 brief에 담는다)**: 먼저 `references/image-craft.md`로 피사체·카메라·조명·구도 묘사를 채운다. 구독 CLI 내장 `image_gen`(`image_gen.imagegen`) 도구가 직접 받는 인자는 `prompt`·`transparent_background`·`referenced_image_paths`이며, 픽셀 고정 크기나 품질 등급 인자는 내장 도구 스키마에 없다. 종횡비·배경 투명도·참고 이미지·출력 경로·생성 장수는 아래 디스패처 CLI 옵션으로 넘긴다.
 
-```text
-Use the built-in image_gen tool. Prompt: '<프롬프트>'. Size: 1024x1024 (또는 1024x1536/1536x1024/auto). Quality: auto (또는 low/medium/high). Count: 1 (여러 장이면 원하는 장수). 저장 파일명: 1장이면 '<타임스탬프 절대경로>.png', 2장 이상이면 '<타임스탬프 절대경로>-1.png'/'-2.png' 식 suffix (확장자 .png는 한 번만, 기존 파일 덮어쓰지 말 것). print the saved path(s).
+```bash
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image-generate \
+  --brief brief.txt --model luna --aspect-ratio 16:9 --image-out out/hero.png \
+  --out out.txt --err err.txt
 ```
 
-**실행 (정본 — 디스패처)**: `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image-generate --brief brief.txt [--model <라벨> --effort <레벨>] --out out.txt --err err.txt` — 디스패처가 `-s workspace-write`를 자동 삽입한다. raw `echo … | codex exec -s workspace-write …`는 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
-
-- **`-s workspace-write` 필수** — 기본 샌드박스에선 이미지 과업을 수행하지 못하고
-  NO-IMAGE-CAPABILITY 응답이 돌아온다
-- 산출물 원본은 `~/.codex/generated_images/<세션>/`에 생성된다(codex-cli 0.169.0 기준). 그 폴더에서 최신
-  파일을 직접 회수해 원하는 위치로 복사한다
-
-- **프롬프트 품질**: 이미지 생성 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로
-  프롬프트를 채운다 — 조명·카메라·스타일·구도를 구체화하면 결과가 확연히 좋아진다.
-- **네거티브 프롬프트**: gpt-image-2(image_gen이 쓰는 모델)에는 별도 negative prompt 매개변수가 없다 — 제외할 것은 프롬프트 본문에
-  「no extra text」처럼 적는다(OpenAI 이미지 프롬프팅 가이드 기준).
-- **이미지 에러 처리**: 모델 접근 거부 → OpenAI 플랜의 이미지 모델 접근 권한 확인 ·
-  생성 timeout(2분+) → `quality`를 낮춰(예: low) 재시도 · rate limit → 잠시 후 재시도.
-- **비용(대략, OpenAI 계정 청구)**: 1024x1024 low ~$0.02 · 1024x1024 high ~$0.04 · 1024x1536 high ~$0.06.
+- **지원 옵션**:
+  - `--aspect-ratio`: `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`auto` (생략 시 `auto`, 미지원 값은 spawn 전 `exit 2` 거절). 내장 도구에 별도 비율 인자가 없으므로 디스패처가 제어 블록으로 프롬프트 구도를 지시하고, 생성된 픽셀 비율이 명시한 비율(`auto` 제외)과 `0.5%` 넘게 어긋나면 원본을 `<stem>.original<ext>`로 옆에 보존한 뒤 로컬 `ffmpeg` 가운데 자르기(`center crop`, PNG RGBA 알파 보존)로 정확한 비율을 맞춘다.
+  - `--background`: `transparent`·`opaque`·`auto` (Codex 전용; `transparent`는 내장 `transparent_background: true`로 매핑되며 `.jpg`/`.jpeg` `--image-out`과 함께 주면 `exit 2` 거절).
+  - `--input <파일>`: 참고·편집할 로컬 이미지(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 50MB 이하, 최대 5장; 초과 시 `exit 2`). 디스패처가 `-i` 대신 내장 `referenced_image_paths` 제어 블록으로 전달하며 참고 그림의 비율에 끌리지 않도록 목표 비율 프레이밍을 함께 지시한다.
+  - `--image-out <파일>`: `.png`·`.jpg`·`.jpeg`·`.webp` 저장 경로. `--count 2..4`와 함께 주면 `<stem>-1<ext>`..`<stem>-N<ext>`로 저장한다.
+  - `--count <1..4>`: 생성 장수(범위 밖은 `exit 2`). Codex 내장 도구는 1회 호출당 1장을 생성하므로 디스패처가 내부 순차 반복 호출(`1..N`)로 수행한다.
+- **`-s workspace-write` 자동 부착**: 기본 샌드박스에서는 이미지 생성·파일 복사를 수행하지 못해 디스패처가 `-s workspace-write`를 자동 삽입한다. raw `codex exec -s workspace-write` 직접 호출은 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
+- 산출물 원본은 `~/.codex/generated_images/` 아래 생성된 뒤 `--image-out` 목표 경로로 복사되며, raw 영수증(`SECOND_OPINION_RECEIPT`)의 `imageGenerate`에 실측 `width`·`height`·`format`·`cropped`·`originalPath`가 기록된다.
+- **프롬프트 품질**: 이미지 생성 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로 조명·카메라·스타일·구도를 구체화한다.
+- **네거티브 프롬프트**: gpt-image-2(image_gen이 쓰는 모델)에는 별도 negative prompt 매개변수가 없다 — 제외할 것은 프롬프트 본문에 「no extra text」처럼 적는다(OpenAI 이미지 프롬프팅 가이드 기준).
+- **이미지 에러 처리**: 모델 접근 거부 → OpenAI 플랜의 이미지 모델 접근 권한 확인 · 생성 timeout → 프롬프트 복잡도를 줄여 재시도 · rate limit → 잠시 후 재시도.
 
 ## 설치·업데이트·복구
 

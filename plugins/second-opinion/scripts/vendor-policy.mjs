@@ -1,10 +1,22 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { basename, dirname, extname, resolve } from "node:path";
+import { basename, dirname, extname, parse as parsePath, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const VENDORS = Object.freeze(["codex", "agy", "claude", "grok", "devin"]);
 export const OPERATIONS = Object.freeze(["text", "image-analyze", "media-analyze", "image-generate"]);
 export const DISPATCH_MODES = Object.freeze(["default", "plan", "review"]);
+export const IMAGE_GENERATE_VENDORS = Object.freeze(["codex", "agy", "grok"]);
+export const VENDOR_IMAGE_ASPECT_RATIOS = Object.freeze({
+  agy: Object.freeze(["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"]),
+  grok: Object.freeze(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "2:1", "1:2", "19.5:9", "9:19.5", "20:9", "9:20", "auto"]),
+  codex: Object.freeze(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "auto"]),
+});
+export const IMAGE_BACKGROUNDS = Object.freeze(["transparent", "opaque", "auto"]);
+export const IMAGE_OUTPUT_EXTENSIONS = Object.freeze([".png", ".jpg", ".jpeg", ".webp"]);
+export const VENDOR_IMAGE_MAX_INPUTS = Object.freeze({ codex: 5, grok: 3, agy: 3 });
+export const MAX_IMAGE_GENERATE_INPUT_BYTES = 50 * 1024 * 1024;
+export const MIN_IMAGE_COUNT = 1;
+export const MAX_IMAGE_COUNT = 4;
 export const AGY_NATIVE_READONLY_PROFILE = "agy-native-readonly/v1";
 export const CODEX_VIDEO_DISCLOSURE = "키프레임과 추출 오디오로 본 검수";
 export const CODEX_AUDIO_DISCLOSURE = "네이티브 오디오 직접 입력";
@@ -151,10 +163,156 @@ export function effectiveInputProfile(options) {
     ? AGY_NATIVE_READONLY_PROFILE
     : "none";
 }
+
+// 이미지 생성 전용 CLI 옵션이 하나라도 지정되었는지 판별한다.
+// 아무 옵션도 없는 기존 호출은 제어 블록과 argv를 이전과 바이트 단위로 동일하게 유지한다.
+export function hasImageGenerateControls(options) {
+  return options?.operation === "image-generate" && Boolean(
+    (options.inputs?.length ?? 0) > 0
+    || options.aspectRatio !== undefined
+    || options.background !== undefined
+    || options.imageOut !== undefined
+    || options.count !== undefined,
+  );
+}
+
+// --image-out과 --count(1..4)에 대응하는 최종 이미지 저장 경로 배열을 계산한다.
+export function expandImageOutputPaths(imageOut, count = 1) {
+  const resolved = resolve(imageOut);
+  const total = count ?? 1;
+  if (total <= 1) return [resolved];
+  const parsed = parsePath(resolved);
+  return Array.from({ length: total }, (_, index) => resolve(parsed.dir, `${parsed.name}-${index + 1}${parsed.ext}`));
+}
+
+// 가운데 자르기(center crop) 전 원본 이미지를 옆에 보존할 파일 경로(<stem>.original<ext>)를 반환한다.
+export function originalImageBackupPath(targetPath) {
+  const parsed = parsePath(resolve(targetPath));
+  return resolve(parsed.dir, `${parsed.name}.original${parsed.ext}`);
+}
+
+function aspectOrientationHint(ratio) {
+  if (!ratio || ratio === "auto") return "automatic framing";
+  const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(ratio);
+  if (!match) return ratio;
+  const w = Number(match[1]);
+  const h = Number(match[2]);
+  if (Math.abs(w - h) < 1e-6) return "square 1:1";
+  return w > h ? `horizontal landscape (${ratio})` : `vertical portrait (${ratio})`;
+}
+
+// 벤더별 구독 CLI 내장 이미지 생성 도구 스키마에 맞춘 제어 지시 블록을 생성한다.
+export function composeImageGenerateControl(options) {
+  const vendor = normalizeVendor(options.vendor);
+  const inputs = (options.inputs ?? []).map((file) => resolve(file));
+  const count = vendor === "grok" ? (options.count ?? 1) : 1;
+  const targets = options.imageOut ? expandImageOutputPaths(options.imageOut, count) : [];
+  const ratio = options.aspectRatio;
+  const lines = ["<second-opinion-image-control>"];
+
+  if (vendor === "codex") {
+    lines.push("Use ONLY the built-in `image_gen` (`image_gen.imagegen`) tool in this subscription session and generate 1 image.");
+    lines.push("Do NOT invoke fallback API scripts, do NOT require `OPENAI_API_KEY`, and do NOT install external Python packages.");
+    if (options.background === "transparent") {
+      lines.push("Set built-in `image_gen` argument `transparent_background: true` (output must preserve transparent RGBA alpha).");
+    } else if (options.background === "opaque") {
+      lines.push("Set built-in `image_gen` argument `transparent_background: false`.");
+    }
+    if (inputs.length > 0) {
+      lines.push(`Pass these exact local reference image path(s) in \`referenced_image_paths\` (omit \`num_last_images_to_include\`): ${JSON.stringify(inputs)}.`);
+    }
+    if (ratio && ratio !== "auto") {
+      lines.push(`CRITICAL ASPECT RATIO: Compose and generate the output canvas strictly in ${ratio} (${aspectOrientationHint(ratio)}) aspect ratio.`);
+      if (inputs.length > 0) {
+        lines.push(`Do NOT inherit or copy the aspect ratio or canvas dimensions of the reference image(s); use them for subject/style content only and reframe the output canvas to ${ratio}.`);
+      }
+    }
+    if (options.imageSequenceTotal > 1) {
+      lines.push(`This call generates variation ${options.imageSequenceIndex ?? 1} of ${options.imageSequenceTotal}.`);
+    }
+    if (targets.length === 1) {
+      lines.push(`REQUIRED FILE SAVE: Copy the generated image file bytes directly from Codex's generated_images folder to this exact absolute path (overwrite if present): ${targets[0]}`);
+      lines.push("Print the saved absolute file path in your final response.");
+    }
+  } else if (vendor === "grok") {
+    const useEdit = inputs.length > 0;
+    const toolName = useEdit ? "image_edit" : "image_gen";
+    lines.push(`Use ONLY the built-in \`${toolName}\` tool in this subscription session. Do NOT call external paid HTTP APIs or install packages.`);
+    if (useEdit) {
+      lines.push(`Pass these exact local reference image path(s) in \`image\`: ${JSON.stringify(inputs)}.`);
+    }
+    if (ratio) {
+      lines.push(`Set \`${toolName}\` argument \`aspect_ratio\` to "${ratio}".`);
+      if (useEdit && ratio !== "auto") {
+        lines.push(`Compose the output strictly in ${ratio} (${aspectOrientationHint(ratio)}) aspect ratio rather than inheriting any single reference image's framing.`);
+      }
+    }
+    if (count > 1) {
+      lines.push(`Emit ${count} parallel \`${toolName}\` tool calls in one step (give each \`image_gen\` call a distinct plain \`filename\` such as "gen_1.jpg".."gen_${count}.jpg").`);
+      if (targets.length === count) {
+        lines.push(`REQUIRED FILE SAVE: After all ${count} tool calls return their saved file paths, copy each generated image file directly in order to these exact ${count} absolute paths:`);
+        targets.forEach((target, idx) => lines.push(`  ${idx + 1}. ${target}`));
+        lines.push("Print all saved target paths in your final response.");
+      }
+    } else {
+      lines.push(`Emit 1 \`${toolName}\` tool call.`);
+      if (targets.length === 1) {
+        if (!useEdit) lines.push(`Pass a plain filename (no directory) such as "${parsePath(targets[0]).name}.jpg" to \`filename\`.`);
+        lines.push(`REQUIRED FILE SAVE: Copy the generated image file returned by \`${toolName}\` directly to this exact absolute path (overwrite if present): ${targets[0]}`);
+        lines.push("Print the saved absolute file path in your final response.");
+      }
+    }
+  } else if (vendor === "agy") {
+    const effectiveRatio = ratio ?? "1:1";
+    const seqIdx = options.imageSequenceIndex ?? 1;
+    lines.push("Use the built-in `generate_image` tool (or `image-generator` subagent calling `generate_image`, powered by Nano Banana) to generate 1 image.");
+    lines.push(`Set \`generate_image\` parameter \`AspectRatio\` to "${effectiveRatio}".`);
+    lines.push(`Set \`generate_image\` parameter \`ImageName\` to "generated_output_${seqIdx}".`);
+    if (inputs.length > 0) {
+      lines.push(`Set \`generate_image\` parameter \`ImagePaths\` to ${JSON.stringify(inputs)}.`);
+      lines.push(`CRITICAL ASPECT RATIO: Use \`ImagePaths\` for visual/style/subject reference only — do NOT inherit the reference image's aspect ratio; ensure \`AspectRatio\` is explicitly "${effectiveRatio}".`);
+    }
+    if (options.imageSequenceTotal > 1) {
+      lines.push(`This call generates variation ${seqIdx} of ${options.imageSequenceTotal}.`);
+    }
+    if (targets.length === 1) {
+      lines.push(`REQUIRED FILE SAVE: Once \`generate_image\` returns the saved artifact path, copy that generated image file directly (using shell/command copy, without installing image packages) to this exact absolute path: ${targets[0]}`);
+      lines.push("Print the final saved absolute file path in your final response.");
+    }
+  }
+
+  lines.push("</second-opinion-image-control>", "");
+  const prefix = Buffer.from(`${lines.join("\n")}\n<user-brief>\n`, "utf8");
+  const reminderLines = [
+    "",
+    "</user-brief>",
+    "",
+    "<second-opinion-image-control-reminder>",
+  ];
+  if (ratio && ratio !== "auto") {
+    reminderLines.push(`Enforce target aspect ratio "${ratio}" (${aspectOrientationHint(ratio)}). Do not let reference images override "${ratio}".`);
+  }
+  if (vendor === "codex" && options.background === "transparent") {
+    reminderLines.push("Ensure `transparent_background: true` is passed to `image_gen` so the PNG retains an alpha channel.");
+  }
+  if (targets.length > 0) {
+    reminderLines.push(`Verify every required target file exists on disk before finishing: ${targets.join(", ")}`);
+  }
+  reminderLines.push("</second-opinion-image-control-reminder>", "");
+  const suffix = Buffer.from(reminderLines.join("\n"), "utf8");
+  return { prefix, suffix };
+}
+
 export function composeVendorInput(options, brief) {
   const input = Buffer.isBuffer(brief) ? brief : Buffer.from(brief);
-  if (effectiveInputProfile(options) === "none") return input;
-  return Buffer.concat([AGY_NATIVE_READONLY_PREFIX, input, AGY_NATIVE_READONLY_SUFFIX]);
+  if (effectiveInputProfile(options) !== "none") {
+    return Buffer.concat([AGY_NATIVE_READONLY_PREFIX, input, AGY_NATIVE_READONLY_SUFFIX]);
+  }
+  if (hasImageGenerateControls(options)) {
+    const { prefix, suffix } = composeImageGenerateControl(options);
+    return Buffer.concat([prefix, input, suffix]);
+  }
+  return input;
 }
 export function executableName(vendor) {
   const normalized = normalizeVendor(vendor);
@@ -479,10 +637,13 @@ export function buildVendorInvocation(options) {
     if (!options.brief) {
       throw new PolicyError("invalid_mode", "invalid_mode: grok requires a brief file path");
     }
-    const before = ["--prompt-file", resolve(options.brief), "--output-format", "json"];
+    const promptPath = resolve(options.grokPromptFile ?? options.brief);
+    const before = ["--prompt-file", promptPath, "--output-format", "json"];
     if (model) before.push("-m", model);
     if (effort) before.push("--effort", effort);
     if (options.cwd) before.push("--cwd", options.cwd);
+    // Grok CLI 데몬 세션 생성기는 additionalDirectories(--add-dir)를 지원하지 않고
+    // "additionalDirectories is not supported: a session works only in its cwd" 오류로 거부하므로 --cwd만 전달한다.
     // default stays bypassPermissions (headless, no prompt). plan/review use
     // native `plan` as a floor: --tools names that all miss fail-open, and
     // bypassPermissions would then approve writes. Measured grok 1.0.5.
@@ -554,7 +715,15 @@ export function buildVendorInvocation(options) {
   // in dispatch.mjs's name resolution; with --effort low|medium|high it arrives as a
   // base ID plus effort.)
   if (effort) after.push("--effort", effort);
-  const directories = [options.cwd, ...(isAnalyzeOperation(operation) ? inputs.map((input) => dirname(input)) : [])].filter(Boolean);
+  const extraAgyDirs = isAnalyzeOperation(operation)
+    ? inputs.map((input) => dirname(input))
+    : operation === "image-generate"
+      ? [
+        ...inputs.map((input) => dirname(input)),
+        ...(options.imageOut ? [dirname(options.imageOut)] : []),
+      ]
+      : [];
+  const directories = [options.cwd, ...extraAgyDirs].filter(Boolean);
   const seen = new Set();
   for (const directory of directories) {
     const key = process.platform === "win32" ? resolve(directory).toLowerCase() : resolve(directory);

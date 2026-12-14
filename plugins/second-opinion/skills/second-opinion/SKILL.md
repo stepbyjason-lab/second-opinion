@@ -14,7 +14,7 @@ description: >
 
 # second-opinion — 외부 AI 어댑터
 
-**버전 0.9.29** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달(이미지·오디오·영상) 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
+**버전 0.9.30** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달(이미지·오디오·영상) 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
 
 이 스킬은 **호출자를 막지 않는다** — 중개(relay)만 한다. 디스패처는 지원하지 않는 인자·조합을 실행 전에 거절하지만, 호출자의 다른 경로를 차단하지는 않는다. "Claude가 디스패처를 반드시 거치게" 강제하는 것은 **부르는 쪽(caller)의 책임**이다 → [references/enforcement.md](references/enforcement.md).
 
@@ -304,7 +304,7 @@ Codex CLI가 제공하는 권한 축소 수단은 샌드박스(`-s read-only`)�
 돈다. 쓰기는 brief로 금지하고 사후 관측으로 센다.
 Claude·AGY의 review와 강도가 다르니 같은 안전장치로 취급하지 말 것.
 
-이미지·오디오·영상 과업은 `--operation media-analyze`(또는 하위호환 `image-analyze`, 입력 `--input <파일>`)·`--operation image-generate`를 쓴다. Codex 정적 이미지 단독 입력은 `codex exec -i`를 유지하고, 오디오·영상 입력은 구독 기반 `codex app-server --stdio`(`--model astra` 등 `audio` 모달리티 모델 필수)로 실행한다. Codex 영상 검수는 네이티브 영상 디코더가 없어 `ffprobe`/`ffmpeg`가 키프레임(최대 8장)과 추출 오디오를 임시 폴더에 뽑아 주입하고 종료 시 삭제하는 **「키프레임과 추출 오디오로 본 검수」** 다 — 상세는 `references/adapter-codex.md`.
+이미지·오디오·영상 과업은 `--operation media-analyze`(또는 하위호환 `image-analyze`, 입력 `--input <파일>`)·`--operation image-generate`를 쓴다. Codex 정적 이미지 단독 입력은 `codex exec -i`를 유지하고, 오디오·영상 입력은 구독 기반 `codex app-server --stdio`(`--model astra` 등 `audio` 모달리티 모델 필수)로 실행한다. Codex 영상 검수는 네이티브 영상 디코더가 없어 `ffprobe`/`ffmpeg`가 키프레임(최대 8장)과 추출 오디오를 임시 폴더에 뽑아 주입하고 종료 시 삭제하는 **「키프레임과 추출 오디오로 본 검수」** 다. Codex 이미지 생성(`--operation image-generate`)은 `--aspect-ratio` (`1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`auto`), `--background` (`transparent`·`opaque`·`auto`), `--input` (참고·편집 이미지 최대 5장), `--image-out`, `--count` (`1..4`, 순차 반복 호출)를 받는다 — 상세는 `references/adapter-codex.md`.
 
 정본은 `scripts/vendor-policy.mjs`다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
 timeout이 나면 먼저 직접 자식에 `child.kill()`을 보내고, 유예가 끝날 때까지 자식이 정리되지 않으면 강제 종료를 시도한다(Windows는 `taskkill /T /F`로 트리를 끊으려 하며 실패해도 무시, POSIX는 직접 자식에 `SIGKILL`만 보낸다). 벤더가 만든 자손 프로세스가 남을 수 있다.
@@ -350,7 +350,7 @@ stderr 마지막 16KB에 agy의 거부 문장(또는 auto-denied·denied permiss
 탐지하지 못한다). exit 4는 agy가 0으로 끝났을 때이고, agy가 0이 아닌 코드로 끝나면 그 코드가 그대로다.
 리뷰에 필요한 파일은 `--cwd` 안에 두거나 brief에 싣는다.
 
-이미지·미디어 분석은 `--operation image-analyze` 또는 `--operation media-analyze`(입력 `--input <파일>`), 이미지 생성(나노바나나3)은 `--operation image-generate`(`--mode` 생략)를 사용한다 — 상세는 `references/adapter-antigravity.md`.
+이미지·미디어 분석은 `--operation image-analyze` 또는 `--operation media-analyze`(입력 `--input <파일>`), 이미지 생성(나노바나나3)은 `--operation image-generate`(`--mode` 생략; `--aspect-ratio` `1:1`·`2:3`·`3:2`·`3:4`·`4:3`·`9:16`·`16:9`, `--input` 참고 이미지 최대 3장, `--image-out`, `--count` `1..4` 순차 반복 지원, `--background`는 exit 2 거절)를 사용한다 — 상세는 `references/adapter-antigravity.md`.
 
 정본은 `scripts/vendor-policy.mjs`다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
 
@@ -447,7 +447,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation text \
 
 예시의 `--model grok`이 어느 ID로 풀렸는지는 `--dry-run`의 `modelRequested`→`model`로 확인한다.
 
-읽기 전용 plan/review는 `--mode plan|review`를 붙인다. 이미지 생성은 `--mode`를 생략하고 `--operation image-generate`와 `--model`·`--out`·`--err`를 함께 전달하며, 세션 이미지 폴더 기본 저장(JPEG 포함)을 피하려면 brief에 목표 경로 저장·형식 변환을 적고 산출 파일 존재를 확인한다(상세는 `references/adapter-grok.md`). 이미지·미디어 분석(`--operation image-analyze`·`media-analyze`)은 거부한다.
+읽기 전용 plan/review는 `--mode plan|review`를 붙인다. 이미지 생성은 `--mode`를 생략하고 `--operation image-generate`와 `--model`·`--out`·`--err`를 함께 전달하며, `--aspect-ratio` 14종(`1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`2:1`·`1:2`·`19.5:9`·`9:19.5`·`20:9`·`9:20`·`auto`), `--input`(최대 3장, 다중 이미지 `image_edit` 전환; 입력 1장과 다른 비율 지정은 단일 편집이 입력 비율로 고정되므로 spawn 전 exit 2 거절), `--image-out`, `--count`(`1..4`, 내장 병렬 도구 호출)를 지원한다(`--background`는 exit 2 거절, 상세는 `references/adapter-grok.md`). 이미지·미디어 분석(`--operation image-analyze`·`media-analyze`)은 거부한다.
 
 - brief는 `--prompt-file`로만 전달된다. stdin에는 넣지 않는다. `-p "프롬프트"` argv는 쓰지 않는다.
 - Grok CLI의 `--effort`는 선택값이지만, **리뷰 표준 예시는 가성비 기준 `--effort medium`**을
@@ -516,6 +516,19 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 
 텍스트가 아니라 **파일**을 만들어야 하는 과업. 채널별 호출 조건과 산출물 위치는 각 어댑터를 따른다.
 
+### 3b. 이미지 생성 (`--operation image-generate`) 공통 옵션과 비율 정합
+
+`--operation image-generate`는 **Codex·AGY·Grok** 세 구독 CLI 벤더를 지원하며(`--mode` 생략 필수; Claude·Devin 및 다른 `--operation`에 이미지 생성 전용 플래그를 주면 spawn 전 `exit 2` 거절), 다섯 옵션을 통합 이름으로 제공한다.
+
+| 옵션 | 지원 벤더 및 허용 값 | 비고 |
+|---|---|---|
+| `--aspect-ratio <비율>` | **AGY**: `1:1`·`2:3`·`3:2`·`3:4`·`4:3`·`9:16`·`16:9` (생략 시 `1:1`)<br>**Grok**: `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`2:1`·`1:2`·`19.5:9`·`9:19.5`·`20:9`·`9:20`·`auto` (생략 시 `auto`)<br>**Codex**: `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`auto` (생략 시 `auto`) | 미지원 비율 값은 spawn 전 `exit 2`로 거절하고 해당 벤더 허용 목록을 stderr에 안내 |
+| `--background <모드>` | **Codex 전용**: `transparent`·`opaque`·`auto` | Grok·AGY에 주거나 `transparent`를 `.jpg`/`.jpeg` `--image-out`과 함께 주면 spawn 전 `exit 2` 거절 |
+| `--input <파일>` | 반복 가능(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 파일당 50MB 이하): **Codex 최대 5장**, **Grok·AGY 최대 3장** | AGY는 입력·출력 부모 폴더를 `--add-dir`에 자동 추가(Grok 세션은 `--add-dir`를 받지 않고 `--cwd`로만 열림). Grok에서 `--input` 1장과 입력 픽셀 비율과 다른 `--aspect-ratio`(`auto` 제외)를 함께 주면 단일 편집이 입력 비율로 고정되므로 spawn 전 `exit 2` 거절(입력 그림 2장 이상 또는 Codex/AGY 사용 안내) |
+| `--image-out <파일>` | `.png`·`.jpg`·`.jpeg`·`.webp` 목표 경로 (`--brief`·`--input`·`--out`·`--err`·영수증 경로와 충돌 시 `exit 2`) | `--count 1`(또는 생략)은 `<dir>/<stem><ext>`, `--count 2..4`는 `<dir>/<stem>-1<ext>`..`<dir>/<stem>-N<ext>`로 저장 |
+| `--count <1..4>` | 정수 `1..4` (범위 밖·비정수는 spawn 전 `exit 2` 거절) | **Grok**은 1회 실행 안에서 내장 병렬 도구 호출로 처리하고, **Codex·AGY**는 디스패처가 내부 순차 반복 호출(`1..N`)로 생성 |
+
+- **정확한 비율 맞춤(가운데 자르기와 원본 보존)**: 명시한 `--aspect-ratio`(`auto` 제외)와 실제 생성 이미지의 픽셀 비율이 `0.5%` 넘게 어긋나면(참고 이미지 비율 끌림이나 벤더 프리셋 비율 스냅 포함), 세 벤더 공통으로 원본을 `<dir>/<stem>.original<ext>`(다중 장수는 `<dir>/<stem>-i.original<ext>`)에 먼저 보존한 뒤 로컬 `ffmpeg` 가운데 자르기(`center crop`, PNG는 RGBA 알파 보존)로 정확한 비율 파일을 목표 경로에 기록하고 순수 Node 바이너리 헤더 파서로 픽셀 크기를 재검증한다(검증 실패 시 fail-closed `exit 4`). raw 영수증(`SECOND_OPINION_RECEIPT`)은 `imageGenerate`에 요청 옵션과 파일별 `width`·`height`·`format`·`cropped`·`originalPath`를 기록한다.
 - **성공 판정은 벤더의 주장이 아니라 파일 존재로** — 실제 아티팩트 위치를 직접 확인하고,
   사용자에게 검증된 실경로(또는 복사해 둔 최종 경로)를 보고한다
 - 산출물을 사용자가 원한 위치까지 옮기는 것이 어댑터의 일 — "벤더 폴더에 있어요"로 끝내지 않는다

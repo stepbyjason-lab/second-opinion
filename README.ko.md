@@ -5,7 +5,7 @@
 Claude Code 안에서 **다른 벤더의 AI**(Codex/GPT, Antigravity/Gemini, Claude, Grok, Devin)를 일상어로 부려 쓰는
 어댑터 스킬 — 점검·리뷰·의견부터 작업 오프로드, 이미지 생성, 오디오·영상 검수까지.
 
-**버전 0.9.29**
+**버전 0.9.30**
 
 > "이 설계 코덱스로 점검받고 싶어" / "안티그래비티한테 물어봐" / "그록으로 봐줘" / "데빈으로 봐줘" / "교차 검증해줘"
 > "코덱스한테 로고 시안 이미지 만들어달라고 해줘" / "클로드 사용량 아끼게 이 번역은 제미나이로"
@@ -13,7 +13,7 @@ Claude Code 안에서 **다른 벤더의 AI**(Codex/GPT, Antigravity/Gemini, Cla
 
 쓰임 세 축: ① **의견** — 공유 맹점을 뚫는 교차 리뷰 (대표 용도이자 이름의 유래)
 ② **용량** — 원할 때 작업을 벤더 quota로 오프로드 (언제 돌릴지는 항상 사용자가 결정)
-③ **능력** — 벤더 고유 기능. 이미지 생성은 Codex·AGY(나노바나나3)·Grok에서 지원(목표 경로 파일 존재 여부를 호출자가 직접 확인)하고, 오디오·영상 검수(`--operation media-analyze --input <파일>`)는 Codex(`--model astra`, 구독 `codex app-server --stdio` 경로: 오디오는 네이티브 오디오 직접 입력, 영상은 **키프레임과 추출 오디오로 본 검수**)·AGY에서 지원
+③ **능력** — 벤더 고유 기능. 이미지 생성(`--operation image-generate`: `--aspect-ratio`, Codex 전용 `--background`, 참고 그림 `--input`, `--image-out`, `--count 1..4`, 그리고 명시한 비율과 픽셀 비율이 어긋날 때 `<stem>.original<ext>` 원본 보존 후 로컬 `ffmpeg` 가운데 자르기)은 Codex·AGY(나노바나나3)·Grok에서 지원하고, 오디오·영상 검수(`--operation media-analyze --input <파일>`)는 Codex(`--model astra`, 구독 `codex app-server --stdio` 경로: 오디오는 네이티브 오디오 직접 입력, 영상은 **키프레임과 추출 오디오로 본 검수**)·AGY에서 지원
 
 ## 왜
 
@@ -82,7 +82,7 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
 | 박힌 `--vendor`라도 그 벤더가 게시하지 않는 이름이 그대로 넘어가면 안 됨 | 그 **한 벤더의 카탈로그로만** `--model`을 푼다(`--vendor agy --model opus` → 카탈로그 slug). Devin 슬러그는 풀지 않고 쓴 그대로 전달하고, Gemini 4 이름은 대신 `--help`의 규칙을 따른다. 계약은 위 행이 가리키는 SKILL.md 절에 있다 |
 | 호출마다 공급자 카탈로그를 조회하면 시작·네트워크 시간이 낭비되고, 갱신하지 않으면 새 모델을 놓침 | 모델 메타데이터만 `~/.second-opinion/model-catalog-v1.json`에 캐시하고, 디스패처가 정한 때에 백그라운드에서 갱신한다. 그래서 나중 호출은 다른 카탈로그를 볼 수 있다. 이름이 어느 ID로 풀렸는지는 `--dry-run`이나 영수증 `model`로 확인한다 |
 | Windows에서 codex sandbox의 **파일 읽기 불능** | Codex 어댑터는 기본으로 Codex가 파일을 읽게 하고, 읽기가 실패했을 때만 내용을 brief에 발췌해 넣는 방법을 폴백으로 둔다 |
-| 이미지 생성 벤더가 "저장했다"고 보고함 | 산출 파일의 존재를 직접 확인한 뒤 원한 위치로 옮김 — 벤더의 "저장했다"를 성공으로 안 침 |
+| 이미지 생성 벤더가 "저장했다"고 보고하거나 참고 그림 비율에 끌림 | `--image-out`(및 `--count 1..4`, 2장 이상이면 `<stem>-1<ext>`..`<stem>-N<ext>`)을 주면 모든 목표 파일의 바이너리 헤더(`width`·`height`)를 검증해 누락·손상 시 exit 4로 막고, 명시한 `--aspect-ratio`(`auto` 제외)와 `0.5%` 넘게 어긋나면 `<stem>.original<ext>`에 원본을 보존한 뒤 로컬 `ffmpeg` 가운데 자르기로 비율을 맞춰 raw 영수증 `imageGenerate`에 기록한다. `--image-out`을 생략한 호출은 산출 파일을 직접 확인 — 벤더의 "저장했다"를 성공으로 안 침 |
 | "이상 없음"은 약한 신호 | "문제를 못 찾음 ≠ 문제 없음" 명시 전달 |
 | Grok `--tools`는 이름이 전부 틀리면 조용히 열린다. Grok은 Claude/Cursor 하네스 설정을 기본으로 읽는다 | plan/review는 `--permission-mode plan`을 바닥으로 쓰고 격리 env 13개 강제(Claude 6 + Cursor 6 + `GROK_CODEX_SESSIONS_ENABLED`). 프로젝트 루트 `CLAUDE.md`는 남을 수 있다 (Grok 1.0.5 기준) |
 | AGY 추론 수준 선택 | effort를 생략하면 Gemini 4 모델에는 High 꼬리가 붙는다. `--effort xhigh`는 AGY 카탈로그에 그 XHigh 변형이 있을 때만 해당 ID로 바꾼다. effort는 기본 ID에 `--effort`로 주거나 꼬리가 붙은 ID에 담아 주되 둘을 함께 주지 않는다 — low·medium·high·xhigh로 끝나는 ID에 `--effort`를 함께 주면 exit 2로 거절한다. 규칙은 `dispatch.mjs --help`의 AGY 문단에 있다 |
@@ -255,7 +255,7 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
   **v1.0.15 이상 필수** — 그보다 낮은 버전은 Windows 비-TTY에서 출력이 조용히 유실된다. 기본 모델 ID에
   `--effort`를 따로 주는 호출은 agy가 effort를 별도 축으로 받기 시작한 1.1.26 이상이 필요하다
 - **Grok CLI** — Windows PowerShell: `irm https://x.ai/cli/install.ps1 | iex` 후
-  `grok login` (SuperGrok OAuth). `--mode`를 생략하고 `--model`·`--out`·`--err`를 함께 주면 Windows(Git Bash)에서 `--operation image-generate`로 이미지 생성이 동작한다(명시적 `--mode`와 `--operation image-analyze`·`media-analyze`는 거부). 호출 전 구독/과금 상태를 확인하고, Grok 내장 `image_gen`이 세션 폴더에 JPEG로 저장하는 기본 동작에 대비해 brief에 목표 경로 저장·변환을 명시한 뒤 산출 파일을 직접 확인한다.
+  `grok login` (SuperGrok OAuth). `--mode`를 생략하고 `--model`·`--out`·`--err`를 함께 주면 Windows(Git Bash)에서 `--operation image-generate`로 이미지 생성이 동작한다(`--aspect-ratio` 14종 `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`2:1`·`1:2`·`19.5:9`·`9:19.5`·`20:9`·`9:20`·`auto`, `--input` 참고 이미지 최대 3장 — 단일 `--input` 1장과 입력 비율과 다른 `--aspect-ratio`는 단일 편집이 입력 비율로 고정되므로 spawn 전 `exit 2`로 거절하고 입력 그림 2장 이상 또는 Codex/AGY 사용을 안내, `--image-out`, `--count 1..4` 내장 병렬 도구 호출 지원, `--background`는 `exit 2` 거절; 명시적 `--mode`와 `--operation image-analyze`·`media-analyze`는 거부). 호출 전 구독/과금 상태를 확인하고 `--image-out`을 지정하거나 산출 파일을 직접 확인한다.
 - **Devin CLI** — Devin OAuth 로그인 후 `--vendor devin`으로 명시 호출한다. 텍스트만이며 Windows
   fallback은 `%LOCALAPPDATA%\devin\cli\bin\devin.exe`다(Devin CLI 3000.10.31 기준). Devin에는 `--effort`가 없으므로 원하는 모델 슬러그를 직접 지명한다.
   실제로 돈 모델이 영수증에 어떻게 남는지는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정하고, 현재 목록은 `devin models list`로 확인한다.
