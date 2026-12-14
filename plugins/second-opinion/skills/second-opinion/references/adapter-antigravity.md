@@ -91,7 +91,9 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation image-a
 
 ## 파일 산출물 과업 — 이미지 생성
 
-이미지 생성 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로 프롬프트를 채운다. AGY의 이미지 생성 백엔드는 **나노바나나3(Nano Banana 3)**이며, AGY CLI stdout과 디스패처 영수증의 `model`은 호출로 넘긴 Gemini 모델 ID를 기록할 뿐 백엔드 이미지 모델 ID를 따로 보고하지 않는다(`--mode`는 생략하고 산출 파일 존재와 내용을 직접 확인한다).
+실제 백엔드 이미지 모델 ID는 `gemini-nano-banana-3`(나노바나나3)이다. 이는 `12-10 11:09` `image-generator` 호출 때 Google 서버가 돌려준 `503` 오류 원문에 찍힌 모델 ID에 근거하며, 앱 화면 배지에는 「Neon Banana」로 표시된다.
+
+이미지 생성 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로 프롬프트를 채운다. AGY CLI stdout과 디스패처 영수증의 `model`은 호출로 넘긴 Gemini 모델 ID를 기록할 뿐 백엔드 이미지 모델 ID(`gemini-nano-banana-3`)를 따로 보고하지 않는다(`--mode`는 생략하고 산출 파일 존재와 내용을 직접 확인한다).
 
 ### Antigravity (agy)
 

@@ -15,6 +15,7 @@ Planned release version: 0.9.28
 - 보안 패치: `--request-json` 생성 경로(`generation-dispatch`)가 오류 메시지를 300자로 자른 **뒤에** 알려진 API 키를 가렸다. 그래서 키가 300자 경계에 걸리면 잘린 키 앞부분이 반환되는 오류 메시지(응답 JSON의 `message`)에 남을 수 있었다(사고 대장 2026-11-19). 이제는 키를 먼저 가린 뒤에 자르고, 분류되지 않은 오류도 비밀값 목록이 없는 자리에서 미리 자르지 않는다. 같은 가림에 있던 노출 셋도 함께 막았다. 공백 정규화로 공백 낀 키가 다시 만들어지던 것, 짧은 키가 긴 키 안에 있으면 긴 키 앞부분이 남던 것, `dispatchGeneration`이 던지는 오류 객체의 `stack`과 `retryAfter`에 원문 키가 남던 것이다. 300자 안에 담기는 원문 양은 `[REDACTED]` 길이만큼 달라질 수 있다. 성공 응답, 재시도 분류, 영수증 필드 구조는 그대로다.
 - **Grok·AGY 이미지 생성 정비**: Grok `--operation image-generate`를 `--mode` 생략 시 허용하고(`--model`·`--out`·`--err` 필수, 명시적 `--mode`와 `--operation image-analyze`는 거부), Windows(Git Bash)에서 AGY(백엔드 나노바나나3 / Nano Banana 3)와 Grok 이미지 생성 실동작 및 `grok-result-json`·양쪽 영수증 기록을 확인해 공개 문서·도움말·회귀 테스트를 현행화했다.
 - **통합 릴리스 예외(0.9.28)**: 긴급 보안 패치와 기능·문서 변경(AGY Gemini 4 Neon, Grok·AGY 이미지 생성 정비)을 한 릴리스로 묶어 통합 검증·배포한다.
+- 도움말: AGY 이미지 모델 근거 보강
 
 ## 0.9.27 — 2026-11-16
 
