@@ -45,7 +45,7 @@ Devin에는 effort 인자가 없다. **effort는 슬러그 끝으로 고른다**
   hook의 block 이유가
   자식에게 돌아가므로 세션은 계속된다. 두 mode의
   권한 자세는 같고 receipt identity만 plan/review로 보존한다.
-- image-analyze/image-generate와 `--effort`는 spawn 전에 거부한다.
+- image-analyze/media-analyze/image-generate와 `--effort`는 spawn 전에 거부한다.
 
 ## 호스트 격리
 

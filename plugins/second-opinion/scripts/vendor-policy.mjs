@@ -1,13 +1,41 @@
 import { accessSync, constants, statSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const VENDORS = Object.freeze(["codex", "agy", "claude", "grok", "devin"]);
-export const OPERATIONS = Object.freeze(["text", "image-analyze", "image-generate"]);
+export const OPERATIONS = Object.freeze(["text", "image-analyze", "media-analyze", "image-generate"]);
 export const DISPATCH_MODES = Object.freeze(["default", "plan", "review"]);
 export const AGY_NATIVE_READONLY_PROFILE = "agy-native-readonly/v1";
+export const CODEX_VIDEO_DISCLOSURE = "키프레임과 추출 오디오로 본 검수";
+export const CODEX_AUDIO_DISCLOSURE = "네이티브 오디오 직접 입력";
+export const CODEX_IMAGE_EXTENSIONS = Object.freeze([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+export const CODEX_DIRECT_AUDIO_EXTENSIONS = Object.freeze([".wav", ".mp3", ".m4a", ".ogg"]);
+export const CODEX_TRANSCODE_AUDIO_EXTENSIONS = Object.freeze([".flac", ".aac", ".opus", ".wma"]);
+export const CODEX_VIDEO_EXTENSIONS = Object.freeze([".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"]);
 export const DEVIN_ISOLATION_CONFIG = fileURLToPath(new URL("./devin-isolated-config.json", import.meta.url));
 export const DEVIN_READONLY_CONFIG = fileURLToPath(new URL("./devin-readonly-config.json", import.meta.url));
+
+export function isAnalyzeOperation(operation) {
+  return operation === "image-analyze" || operation === "media-analyze";
+}
+
+export function classifyCodexMediaExtension(filePath) {
+  const ext = extname(String(filePath ?? "")).toLowerCase();
+  if (CODEX_IMAGE_EXTENSIONS.includes(ext)) return "image";
+  if (CODEX_DIRECT_AUDIO_EXTENSIONS.includes(ext)) return "direct-audio";
+  if (CODEX_TRANSCODE_AUDIO_EXTENSIONS.includes(ext)) return "transcode-audio";
+  if (CODEX_VIDEO_EXTENSIONS.includes(ext)) return "video";
+  return null;
+}
+
+export function codexNeedsAppServer(options) {
+  return normalizeVendor(options?.vendor) === "codex"
+    && isAnalyzeOperation(options?.operation)
+    && (options?.inputs ?? []).some((input) => {
+      const kind = classifyCodexMediaExtension(input);
+      return kind === "direct-audio" || kind === "transcode-audio" || kind === "video";
+    });
+}
 
 // Grok reads foreign harness config by default (`[compat.*]` cells, env > toml).
 // Forced cells: Claude 6 + Cursor 6 + Codex sessions (1). Codex skills/rules/
@@ -96,8 +124,8 @@ export function effectiveVendorMode(options) {
   const vendor = normalizeVendor(options.vendor);
   const mode = options.mode ?? "default";
   if (!DISPATCH_MODES.includes(mode)) throw new PolicyError("invalid_mode", `invalid_mode: unsupported dispatch mode ${mode}`);
-  if (vendor === "grok" && options.operation === "image-analyze") {
-    throw new PolicyError("mode_unsupported", "mode_unsupported: grok does not support image-analyze");
+  if (vendor === "grok" && isAnalyzeOperation(options.operation)) {
+    throw new PolicyError("mode_unsupported", `mode_unsupported: grok does not support ${options.operation}`);
   }
   if (vendor === "devin" && options.operation !== "text") {
     throw new PolicyError("mode_unsupported", "mode_unsupported: devin supports text only");
@@ -423,6 +451,9 @@ export function buildVendorInvocation(options) {
     hostIsolation,
   });
   if (vendor === "codex") {
+    if (codexNeedsAppServer({ ...options, vendor })) {
+      return assemble(["app-server"], ["--stdio"]);
+    }
     // `exec review` picks a review workflow, not a permission level — unlike the
     // Claude branch below, nothing here narrows what the vendor may touch. The
     // Codex CLI has no tool allowlist; it restricts only through its sandbox (the
@@ -437,13 +468,13 @@ export function buildVendorInvocation(options) {
     if (!isGitRepo) after.push("--skip-git-repo-check");
     if (model) after.push("-m", model);
     if (effort) after.push("-c", `model_reasoning_effort="${effort}"`);
-    if (operation === "image-analyze") for (const input of inputs) after.push("-i", input);
+    if (isAnalyzeOperation(operation)) for (const input of inputs) after.push("-i", input);
     after.push("-");
     return assemble(before, after);
   }
   if (vendor === "grok") {
-    if (operation === "image-analyze") {
-      throw new PolicyError("mode_unsupported", "mode_unsupported: grok does not support image-analyze");
+    if (isAnalyzeOperation(operation)) {
+      throw new PolicyError("mode_unsupported", `mode_unsupported: grok does not support ${operation}`);
     }
     if (!options.brief) {
       throw new PolicyError("invalid_mode", "invalid_mode: grok requires a brief file path");
@@ -523,7 +554,7 @@ export function buildVendorInvocation(options) {
   // in dispatch.mjs's name resolution; with --effort low|medium|high it arrives as a
   // base ID plus effort.)
   if (effort) after.push("--effort", effort);
-  const directories = [options.cwd, ...(operation === "image-analyze" ? inputs.map((input) => dirname(input)) : [])].filter(Boolean);
+  const directories = [options.cwd, ...(isAnalyzeOperation(operation) ? inputs.map((input) => dirname(input)) : [])].filter(Boolean);
   const seen = new Set();
   for (const directory of directories) {
     const key = process.platform === "win32" ? resolve(directory).toLowerCase() : resolve(directory);

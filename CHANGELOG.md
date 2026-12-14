@@ -9,7 +9,14 @@
 
 ## Unreleased
 
-Planned release version: 0.9.28
+## 0.9.29 — 2026-12-14
+
+- **Codex 오디오·영상 검수 지원(`--operation media-analyze`, 구독 `app-server` 경로)**: `OPERATIONS`에 `media-analyze`를 추가하고(기존 `image-analyze`도 하위호환으로 동일 미디어 입력을 받음), Codex 호출에 오디오·영상 `--input`이 포함되면 추가 유료 API 키 없이 구독 기반 `codex app-server --stdio`(`localImage` + `localAudio`)로 실행한다. 정적 이미지만 있는 Codex 호출은 기존 `codex exec -i` argv를 바이트 단위로 유지한다. 오디오·영상 호출은 `--model`을 반드시 명시해야 하며 활성 `CODEX_HOME/models_cache.json`에서 `audio` 입력 모달리티를 광고하는 모델(예: `--model astra`, 현재 카탈로그에서는 `gpt-6.3-astra` 슬러그에만 있는 모달리티)이 아니면 spawn 전에 `exit 2`로 거절한다.
+- **정직한 영상 검수 표기(「키프레임과 추출 오디오로 본 검수」)와 장면 전환 우선 추출**: Codex CLI에는 네이티브 영상 디코더가 없으므로 로컬 영상(`.mp4`·`.mov`·`.mkv`·`.webm`·`.avi`·`.m4v`, 원본 512 MiB 이하) 검수는 `ffprobe`/`ffmpeg`가 격리 임시 폴더(`os.tmpdir()/second-opinion-codex-media-*`)에 장면 전환 기준 키프레임(`select='eq(n,0)+gt(scene,0.25)'`, 최대 8장; 장면 전환 프레임이 2장 미만인 정적·완만 클립만 균등 간격 최대 8장 보충)과 64kbps 모노 24kHz MP3 오디오 트랙(무음 영상은 프레임만)을 추출해 전달하고 모든 종료 경로에서 임시 폴더를 완전히 삭제하는 **「키프레임과 추출 오디오로 본 검수」** 다. 직접 지원 오디오(`.wav`·`.mp3`·`.m4a`·`.ogg`, 20 MiB 이하)는 무변환 첨부하고 대용량 원본이나 `.flac`·`.aac`·`.opus`·`.wma`는 압축 MP3로 격리 변환한다. raw·portable 양쪽 영수증의 선택 필드 `mediaInspection`(`mode`, `disclosure`, `keyframesExtracted`, `audioAttached`)과 `[dispatch]` stderr 요약 줄에 영상은 `"키프레임과 추출 오디오로 본 검수"`, 오디오 단독은 `"네이티브 오디오 직접 입력"`으로 기록한다(비-미디어 호출은 기존 영수증 키 집합과 `inputProfile: "none"`을 그대로 유지).
+- **미디어 생략 경고 fail-closed·비대화형 요청 자동 거절·rollout 모델 회수**: `app-server`가 미디어 생략·읽기 실패 경고를 내면 턴이 완료되어도 거짓 통과를 막기 위해 `exit 4`로 실패시키고, 비대화형 승인 요청(`ServerRequest`)은 즉시 거절 응답해 멈추지 않는다. Codex rollout 로그에 `token_usage_record` 모델명이 기록되어 있으면 `vendorUsage` 회수 시 참고 모델 목록도 함께 채운다.
+- **릴리스 모델 스냅샷 현행화**: `release-models.json`과 영·한 README 지원 모델 표에 `codex`의 `gpt-6.3-astra`를 동기화했다.
+
+## 0.9.28 — 2026-12-14
 
 - AGY에서 Gemini 4 Neon을 Carbon과 같은 규칙으로 받는다. `neon`·`gemini-4-neon`과 effort 꼬리(`gemini-4-neon-medium`), `--effort`(카탈로그에 있으면 `xhigh`도)를 쓸 수 있고, effort를 생략하면 High ID로 나간다. 이름을 적을 때만 불리며 `gemini`와 모델 생략은 그대로 Hydrogen이다. 이전에는 `gemini-4-neon`이 exit 2로 거부됐다. Orchestrator는 정식 ID `gemini-pro-orchestrator`·`gemini-pro-orchestrator-argon`·`gemini-pro-orchestrator-neon`으로 부르며, 도움말과 지원표를 이 세 ID로 맞췄다.
 - 보안 패치: `--request-json` 생성 경로(`generation-dispatch`)가 오류 메시지를 300자로 자른 **뒤에** 알려진 API 키를 가렸다. 그래서 키가 300자 경계에 걸리면 잘린 키 앞부분이 반환되는 오류 메시지(응답 JSON의 `message`)에 남을 수 있었다(사고 대장 2026-11-19). 이제는 키를 먼저 가린 뒤에 자르고, 분류되지 않은 오류도 비밀값 목록이 없는 자리에서 미리 자르지 않는다. 같은 가림에 있던 노출 셋도 함께 막았다. 공백 정규화로 공백 낀 키가 다시 만들어지던 것, 짧은 키가 긴 키 안에 있으면 긴 키 앞부분이 남던 것, `dispatchGeneration`이 던지는 오류 객체의 `stack`과 `retryAfter`에 원문 키가 남던 것이다. 300자 안에 담기는 원문 양은 `[REDACTED]` 길이만큼 달라질 수 있다. 성공 응답, 재시도 분류, 영수증 필드 구조는 그대로다.

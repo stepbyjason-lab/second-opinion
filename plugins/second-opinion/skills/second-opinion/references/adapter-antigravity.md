@@ -86,8 +86,10 @@ dispatcher의 3600초 비용 백스톱 아래 백그라운드로 관찰하고, `
 
 ```bash
 FILE="<이미지 또는 영상 파일의 절대경로>"
-node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation image-analyze --brief brief.txt --cwd "$(dirname "$FILE")" --input "$FILE" --model gemini --effort high --out out.txt --err err.txt
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation media-analyze --brief brief.txt --cwd "$(dirname "$FILE")" --input "$FILE" --model gemini --effort high --out out.txt --err err.txt
 ```
+
+(`--operation image-analyze`도 동일하게 동작한다.)
 
 ## 파일 산출물 과업 — 이미지 생성
 

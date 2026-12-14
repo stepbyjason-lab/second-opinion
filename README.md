@@ -2,10 +2,10 @@
 
 **English** | [한국어](./README.ko.md)
 
-![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.28-informational)
+![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.29-informational)
 
 **Use other AI vendors from inside Claude Code — in plain language.**
-Second opinions, task offloading, and vendor capabilities like image generation.
+Second opinions, task offloading, and vendor capabilities like image generation and audio/video inspection.
 Subscription vendors: Codex, Antigravity, Claude, Grok (SuperGrok OAuth, checked on Grok 1.0.5), and Devin.
 
 > "Have Codex review this auth logic."
@@ -20,7 +20,7 @@ Three ways people use it:
 
 1. **Opinions** — cross-vendor reviews that break through shared blind spots (the flagship use, and the origin of the name)
 2. **Capacity** — offload work to a vendor's quota when you choose to (the skill never decides this for you)
-3. **Capabilities** — vendor-specific features; image generation is supported on Codex, AGY (Nano Banana 3), and Grok (the vendor may still fail to write to the requested path, so the skill has Claude verify that the target file exists)
+3. **Capabilities** — vendor-specific features; image generation is supported on Codex, AGY (Nano Banana 3), and Grok (the vendor may still fail to write to the requested path, so the skill has Claude verify that the target file exists), and audio/video inspection (`--operation media-analyze --input <file>`) is supported on Codex (`--model astra` via subscription `codex app-server --stdio`: native direct audio input, while video inspection is keyframe-and-extracted-audio inspection recorded verbatim as `키프레임과 추출 오디오로 본 검수` in `mediaInspection`) and AGY
 
 ## Why cross-vendor?
 
@@ -157,7 +157,7 @@ the Codex and Claude lists):
   names every missing token on stderr (a claude/grok result that fails its format check exits `4`
   first, without the list), and leaves `--out` as written: the vendor's stdout, except that a
   claude call that requested bypassPermissions writes only its result line (nothing when the
-  stream had none).
+  stream had none) and a Codex audio/video `app-server` call writes only its extracted final answer text.
   `outputCheckStatus` remains the aggregate compatibility value. Both receipts
   always include `outputChecks`: ordered `{ token, status }` records for requested
   tokens, or `null` when no output check was requested.
@@ -319,7 +319,7 @@ the Codex and Claude lists):
 - **Codex CLI** — Windows PowerShell:
   `powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"`
   (the official standalone installer), then `codex login`
-  (ChatGPT account or API key) (codex-cli 0.169.0)
+  (ChatGPT account or API key) (codex-cli 0.177.4). Audio/video inspection (`--operation media-analyze --input <file>`, or backward-compatible `image-analyze`) runs through subscription `codex app-server --stdio` and requires an explicit `--model` whose catalog entry advertises `audio` input modalities (such as `--model astra`; static-image-only calls keep `codex exec -i`). Codex CLI has no native video decoder: video inspection is keyframe-and-extracted-audio inspection (`키프레임과 추출 오디오로 본 검수`, requiring local `ffprobe`/`ffmpeg` to extract up to 8 scene-change keyframes, supplementing with uniform frames only when fewer than 2 scenes appear, plus a 64 kbps mono MP3 track into an isolated temp directory cleaned up on exit), recorded in `mediaInspection` across both receipts (pure audio records `네이티브 오디오 직접 입력`).
 - **Antigravity CLI (`agy`)** — Windows PowerShell:
   `irm https://antigravity.google/cli/install.ps1 | iex`
   (macOS/Linux: `curl -fsSL https://antigravity.google/cli/install.sh | bash` /
@@ -329,7 +329,7 @@ the Codex and Claude lists):
   non-TTY contexts on Windows (fixed upstream). Passing `--effort` separately with a base
   model ID needs 1.1.26 or later, where agy took reasoning effort as its own axis.
 - **Grok CLI** — Windows PowerShell: `irm https://x.ai/cli/install.ps1 | iex`,
-  then `grok login` (SuperGrok OAuth). Image generation (`--operation image-generate`) is supported on Windows (Git Bash) when `--mode` is omitted and `--model`, `--out`, and `--err` are provided; explicit `--mode` and `--operation image-analyze` are rejected. Check account/subscription billing status before calling, and verify the output file at the target path (Grok's `image_gen` tool can write JPEG under its session directory unless the brief specifies converting/saving to the target path).
+  then `grok login` (SuperGrok OAuth). Image generation (`--operation image-generate`) is supported on Windows (Git Bash) when `--mode` is omitted and `--model`, `--out`, and `--err` are provided; explicit `--mode`, `--operation image-analyze`, and `--operation media-analyze` are rejected. Check account/subscription billing status before calling, and verify the output file at the target path (Grok's `image_gen` tool can write JPEG under its session directory unless the brief specifies converting/saving to the target path).
 - **Devin CLI** — install and sign in with Devin OAuth. Text only; call it explicitly
   with `--vendor devin`. Windows fallback: `%LOCALAPPDATA%\devin\cli\bin\devin.exe` (Devin CLI 3000.10.31).
   Devin has no `--effort`; name the desired model slug explicitly. The table below includes Devin models only when a receipt reports the actual model.
@@ -391,6 +391,7 @@ Release maintainers can create a new snapshot with `node plugins/second-opinion/
 | codex | `gpt-6.1-terra` | catalog | unverified | — | — |
 | codex | `gpt-6.2-astra` | catalog | unverified | — | — |
 | codex | `gpt-6.2-sol` | catalog | unverified | — | — |
+| codex | `gpt-6.3-astra` | catalog | unverified | — | — |
 | grok | `grok-4.5` | catalog | unverified | — | — |
 | grok | `grok-4.6` | catalog | unverified | — | — |
 | grok | `grok-4.7` | catalog | unverified | — | — |

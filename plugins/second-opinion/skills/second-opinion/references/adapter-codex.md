@@ -115,21 +115,39 @@ dry-run 행에는 계획, 영수증을 쓰는 그 밖의 spawn 전 실패 행에
 > brief는 `--brief <파일>`로 주고, 시간 제한은 디스패처 `--timeout`(기본 3600초)이 맡는다.
 > 호스트가 자체 실행시간 제한을 두고 있으면 그 한도가 먼저 걸릴 수 있다.
 
-## 파일 입력 과업 — 이미지·영상 분석
+## 파일 입력 과업 — 이미지·오디오·영상 분석
 
-이미지는 `-i`로 붙이고 분석 지시는 stdin으로 준다(codex-cli 0.169.0 기준).
+디스패처 호출(`--operation media-analyze` 또는 하위호환 `image-analyze`, `--input <파일>` 최대 16개 반복 가능)이 정본이다. 브리프 본문 안에 파일 경로 문자열만 적으면 멀티모달 첨부가 되지 않으므로 반드시 `--input`으로 명시한다.
 
-```bash
-codex exec -i <이미지파일> - < brief.txt
-```
+### 1. 정적 이미지 단독 분석 (`codex exec -i`)
 
-영상은 Codex CLI에 전용 입력 옵션이 없고(`-i, --image`만 있음, codex-cli 0.169.0 기준) ffmpeg가 필요하다. 먼저 프레임을 추출하고, 대표 프레임들을 각각 `-i`로 모델에 전달한다.
+`--input`이 모두 정적 이미지(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 파일당 20 MiB 이하)이면 기존 `codex exec -i <이미지파일> ... -` 경로를 그대로 사용한다(codex-cli 0.177.4 기준).
 
 ```bash
-mkdir -p frames
-ffmpeg -i <영상파일> -vf "fps=1/5" frames/frame-%03d.png
-codex exec -i frames/frame-001.png -i frames/frame-002.png - < brief.txt
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image-analyze \
+  --brief brief.txt --input screen.png --model astra --effort low --out out.txt --err err.txt
 ```
+
+### 2. 오디오·영상 분석 (`codex app-server --stdio`, 구독 경로)
+
+오디오나 영상 파일이 하나라도 `--input`에 포함되면 디스패처는 추가 유료 API 키 없이 구독 기반 `codex app-server --stdio`(`localImage` + `localAudio`)로 실행한다(codex-cli 0.177.4 기준). `--no-host-hooks`·`--no-host-docs` 격리 플래그도 동일하게 전달된다.
+
+```bash
+# 오디오 직접 검수 (네이티브 오디오 직접 입력)
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation media-analyze \
+  --brief brief.txt --input sample.mp3 --model astra --effort low \
+  --no-host-hooks --no-host-docs --out out.txt --err err.txt
+
+# 영상 검수 (키프레임과 추출 오디오로 본 검수 — 로컬 ffprobe/ffmpeg 필요)
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation media-analyze \
+  --brief brief.txt --input clip.mp4 --model astra --effort low \
+  --no-host-hooks --no-host-docs --out out.txt --err err.txt
+```
+
+- **모델 조건(사전 차단)**: 오디오·영상 호출은 `--model` 명시가 필수이며, 활성 `CODEX_HOME/models_cache.json`에서 `input_modalities`에 `audio`가 광고된 모델만 허용한다(가족 이름 `--model astra` 권장; 현재 카탈로그에서는 `audio` 모달리티가 `gpt-6.3-astra` 슬러그에만 있는 기능이기 때문에 미지원 모델이나 `--model` 생략은 spawn 전 `exit 2`로 거절한다).
+- **오디오 입력(`"네이티브 오디오 직접 입력"`)**: `.wav`·`.mp3`·`.m4a`·`.ogg`(20 MiB 이하)는 무변환 `localAudio`로 직결하고, 20 MiB 초과(원본 512 MiB 이하) 또는 `.flac`·`.aac`·`.opus`·`.wma`는 `ffmpeg`로 64kbps 모노 24kHz MP3로 격리 변환해 전달한다.
+- **영상 입력(「키프레임과 추출 오디오로 본 검수」)**: Codex CLI에는 네이티브 영상 디코더가 없으므로 로컬 영상(`.mp4`·`.mov`·`.mkv`·`.webm`·`.avi`·`.m4v`, 원본 512 MiB 이하) 검수는 **「키프레임과 추출 오디오로 본 검수」** 다. 디스패처가 격리 임시 폴더(`os.tmpdir()/second-opinion-codex-media-*`)에 `ffprobe` 스트림 검사 뒤 ① 장면 전환 우선 키프레임(`select='eq(n,0)+gt(scene,0.25)'`, 최대 8장; 2장 미만 정적·완만 클립만 균등 간격 최대 8장 보충, 가로 최대 1280px JPG)과 ② 64kbps 모노 24kHz MP3 오디오 트랙(무음 영상은 프레임만 첨부하고 매니페스트에 무음 명시)을 추출해 `localImage`+`localAudio`로 주입하며, 정상·실패·타임아웃 모든 종료 경로에서 임시 폴더를 삭제한다.
+- **검증·영수증**: raw·portable 양쪽 영수증에 선택 필드 `mediaInspection`(`mode`, `disclosure`, `keyframesExtracted`, `audioAttached`)이 기록되고 `[dispatch]` stderr 요약 줄 끝에도 `media="키프레임과 추출 오디오로 본 검수"`(오디오 단독은 `media="네이티브 오디오 직접 입력"`)가 출력된다. `--out`에는 JSON-RPC 원시 이벤트가 아니라 최종 응답 텍스트만 기록된다. 런타임 미디어 생략·읽기 실패 경고가 관측되면 거짓 통과를 막기 위해 `exit 4`로 실패하며, 비대화형 승인 요청(`ServerRequest`)은 즉시 거절해 멈추지 않는다. rollout에서 읽는 토큰·참고 모델 규칙은 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다.
 
 ## 파일 산출물 과업 — 이미지 생성
 

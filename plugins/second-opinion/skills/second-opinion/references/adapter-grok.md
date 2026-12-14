@@ -105,7 +105,7 @@ Harness Compatibility
   - `text`, `stopReason`, `usage.input_tokens` / `output_tokens` / `total_tokens`
   - `modelUsage`의 키(요청 slug에 `-build` 같은 실행 접미사가 붙을 수 있다)
   - `total_cost_usd`가 있으면 사용하고, 없으면 토큰 필드로만 귀속한다.
-- `--operation image-generate`는 Windows(Git Bash)에서 동작한다. **`--mode`는 반드시 생략**한다(`--mode default`·`plan`·`review`는 exit 2 거부). **`--model`·`--out`·`--err`는 필수**이며, `--operation image-analyze`는 spawn 전 exit 2로 거부한다.
+- `--operation image-generate`는 Windows(Git Bash)에서 동작한다. **`--mode`는 반드시 생략**한다(`--mode default`·`plan`·`review`는 exit 2 거부). **`--model`·`--out`·`--err`는 필수**이며, `--operation image-analyze`·`media-analyze`는 spawn 전 exit 2로 거부한다.
 
 ## 파일 산출물 과업 — 이미지 생성
 

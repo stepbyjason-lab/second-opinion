@@ -10,6 +10,8 @@ import { pbkdf2 } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   AGY_NATIVE_READONLY_PROFILE,
+  CODEX_AUDIO_DISCLOSURE,
+  CODEX_VIDEO_DISCLOSURE,
   DEVIN_ISOLATION_CONFIG,
   DEVIN_READONLY_CONFIG,
   GROK_HARNESS_ISOLATION_ENV,
@@ -26,7 +28,7 @@ import {
   hostIsolationRecord,
   resolveExecutable,
 } from "./vendor-policy.mjs";
-import { MAX_VENDOR_USAGE_BYTES, agyHeadlessDenial, appendStderrTail, executeCli, gemini4Request, parseCli, resolveCodexModelAlias, resolveModelRoute, resolveVendorForModel, resolveVendorModelAlias, run, splitModelEffort, usageText } from "./dispatch.mjs";
+import { MAX_VENDOR_USAGE_BYTES, agyHeadlessDenial, appendStderrTail, cleanupCodexMediaTempRoot, executeCli, gemini4Request, parseCli, resolveCodexModelAlias, resolveModelRoute, resolveVendorForModel, resolveVendorModelAlias, run, splitModelEffort, usageText } from "./dispatch.mjs";
 import { GenerationDispatchError, HTTP_PROVIDERS, createSubscriptionAdapter, dispatchGeneration, executeGenerationCli } from "./generation-dispatch.mjs";
 
 const scriptsDirectory = dirname(fileURLToPath(import.meta.url));
@@ -874,12 +876,12 @@ test("skill resolves the catalog path directly before declaring it missing", () 
   assert.match(skill, /검색 결과가 비었다는 이유만으로 설치 누락이나 카탈로그 오류라고 단정하지 않는다/);
 });
 
-test("0.9.28 public help and documentation describe cache-first ranked routing", () => {
+test("0.9.29 public help and documentation describe cache-first ranked routing", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const publicReadmeUrls = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)];
   const publicReadmes = publicReadmeUrls.filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
-  assert.equal(plugin.version, "0.9.28");
+  assert.equal(plugin.version, "0.9.29");
   assert.ok(publicReadmes.length === 0 || publicReadmes.length === 2, "public snapshot must carry both README files");
   // Derived from plugin.json rather than written out again: the literal was a
   // third place a release had to edit, and a bump that missed it failed here
@@ -1265,10 +1267,10 @@ test("Devin config-hook unit: each configured name returns a block reason; remov
   }
 });
 
-test("the 0.9.28 plugin bundle carries every Devin runtime and adapter asset", () => {
+test("the 0.9.29 plugin bundle carries every Devin runtime and adapter asset", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const marketplace = JSON.parse(readFileSync(new URL("../../../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  assert.equal(plugin.version, "0.9.28");
+  assert.equal(plugin.version, "0.9.29");
   assert.match(plugin.description, /Devin/);
   assert.match(marketplace.plugins.find(({ name }) => name === "second-opinion")?.description ?? "", /Grok, Devin/);
   for (const asset of [
@@ -7125,5 +7127,657 @@ test("canonical facts: READMEs and the adapters point at the SKILL.md section an
   for (const path of [...pointing, refs("adapter-antigravity"), refs("enforcement"), refs("image-craft")]) {
     const text = read(path);
     for (const pattern of copies) assert.doesNotMatch(text, pattern, `${path} copies a canonical fact again: ${pattern}`);
+  }
+});
+
+// R041 (0.9.29): Codex gpt-6.3-astra 구독 app-server 기반 오디오·영상 검수 회귀 시험 (T1~T10)
+function writeCodexAudioCatalogHome(dir) {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "models_cache.json"), JSON.stringify({
+    models: [
+      {
+        slug: "gpt-6.2-sol",
+        display_name: "GPT 6.2 Sol",
+        input_modalities: ["text", "image"],
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+      },
+      {
+        slug: "gpt-6.2-astra",
+        display_name: "GPT 6.2 Astra",
+        input_modalities: ["text", "image"],
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+      },
+      {
+        slug: "gpt-6.3-astra",
+        display_name: "GPT 6.3 Astra",
+        input_modalities: ["text", "image", "audio"],
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "xhigh" }],
+      },
+    ],
+  }), "utf8");
+  return dir;
+}
+
+function mockCodexAppServerSpawn({
+  threadId = "0199f2c8-7a11-7b22-8c33-445566778899",
+  finalAnswer = "MEDIA_VERIFIED: green-to-blue visual transition and low-to-high audio tone",
+  commentary = "inspecting attached media",
+  turnStatus = "completed",
+  turnError = null,
+  warningText = null,
+  stderrWarning = null,
+  rpcErrorOnId = null,
+  serverRequests = [],
+  closeBeforeTurnComplete = false,
+  hangOnTurn = false,
+  onReceived,
+} = {}) {
+  const received = [];
+  const spawnFn = (_exe, argv, spawnOptions) => fakeChild((child) => {
+    let buffer = "";
+    child.stdin.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        received.push(msg);
+        onReceived?.(msg, { argv, spawnOptions, child });
+
+        if (Object.hasOwn(msg, "id") && rpcErrorOnId === msg.id) {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, error: { code: -32602, message: `rejected request ${msg.id}` } })}\n`);
+          continue;
+        }
+        if (msg.id === 1 && msg.method === "initialize") {
+          child.stdout.write(`${JSON.stringify({ method: "configWarning", params: { message: "PRIVATE_HOST_CONFIG_PATH=C:\\secret\\config.toml" } })}\n`);
+          child.stdout.write(`${JSON.stringify({ id: 1, result: { userAgent: "codex-cli/0.177.4" } })}\n`);
+        } else if (msg.id === 2 && msg.method === "thread/start") {
+          child.stdout.write(`${JSON.stringify({ id: 2, result: { thread: { id: threadId }, model: msg.params?.model ?? "gpt-6.3-astra" } })}\n`);
+        } else if (msg.id === 3 && msg.method === "turn/start") {
+          child.stdout.write(`${JSON.stringify({ id: 3, result: { turn: { id: "turn-1", status: "inProgress" } } })}\n`);
+          if (hangOnTurn) return;
+          if (stderrWarning) child.stderr.write(`${stderrWarning}\n`);
+          if (warningText) child.stdout.write(`${JSON.stringify({ method: "warning", params: { message: warningText } })}\n`);
+          if (serverRequests.length > 0) {
+            const first = serverRequests[0];
+            child.stdout.write(`${JSON.stringify(first)}\n`);
+            return;
+          }
+          finishTurn(child);
+        } else if (Object.hasOwn(msg, "id") && !msg.method) {
+          // 클라이언트의 ServerRequest 거절 응답 수신 후 다음 ServerRequest 또는 턴 종료 진행
+          const idx = serverRequests.findIndex((req) => req.id === msg.id);
+          if (idx >= 0 && idx + 1 < serverRequests.length) {
+            child.stdout.write(`${JSON.stringify(serverRequests[idx + 1])}\n`);
+          } else {
+            finishTurn(child);
+          }
+        }
+      }
+    });
+    child.stdin.on("end", () => {
+      if (!hangOnTurn) {
+        child.stdout.end();
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", turnStatus === "completed" && !rpcErrorOnId ? 0 : 1, null));
+      }
+    });
+    function finishTurn(c) {
+      if (closeBeforeTurnComplete) {
+        c.stdout.end();
+        c.stderr.end();
+        queueMicrotask(() => c.emit("close", 0, null));
+        return;
+      }
+      if (commentary) {
+        c.stdout.write(`${JSON.stringify({ method: "item/completed", params: { item: { id: "m0", type: "agentMessage", phase: "commentary", text: commentary } } })}\n`);
+      }
+      if (finalAnswer !== null) {
+        c.stdout.write(`${JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: "m1", delta: finalAnswer } })}\n`);
+        c.stdout.write(`${JSON.stringify({ method: "item/completed", params: { item: { id: "m1", type: "agentMessage", phase: "final_answer", text: finalAnswer } } })}\n`);
+      }
+      c.stdout.write(`${JSON.stringify({
+        method: "turn/completed",
+        params: {
+          threadId,
+          turn: {
+            id: "turn-1",
+            status: turnStatus,
+            ...(turnError ? { error: { message: turnError } } : {}),
+            items: [],
+          },
+        },
+      })}\n`);
+    }
+  });
+  return { spawn: spawnFn, received };
+}
+
+function hasLocalFfmpeg() {
+  const probe = spawnSync("ffmpeg", ["-version"], { shell: false, windowsHide: true, encoding: "utf8" });
+  const ffprobe = spawnSync("ffprobe", ["-version"], { shell: false, windowsHide: true, encoding: "utf8" });
+  return probe.status === 0 && ffprobe.status === 0;
+}
+
+test("R041 T1: static-image Codex calls keep byte-identical codex exec -i argv and omit mediaInspection", async () => {
+  const dir = makeTempDir("second-opinion-r041-t1-");
+  const codexHome = writeCodexAudioCatalogHome(join(dir, "codex-home"));
+  const png = join(dir, "static.png");
+  const rawReceipt = join(dir, "raw.jsonl");
+  const portableReceipt = join(dir, "portable.jsonl");
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]));
+
+  for (const op of ["image-analyze", "media-analyze"]) {
+    const inv = buildVendorInvocation({
+      vendor: "codex",
+      operation: op,
+      model: "gpt-6.3-astra",
+      effort: "low",
+      inputs: [png],
+      isGitRepo: false,
+      cwd: dir,
+    });
+    assert.deepEqual(inv.argv, ["exec", "--skip-git-repo-check", "-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=\"low\"", "-i", png, "-"]);
+  }
+
+  const stderr = memoryWriter();
+  const code = await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--effort", "low",
+    "--brief", brief, "--input", png, "--dry-run",
+  ], {
+    cwd: dir,
+    stdout: memoryWriter().stream,
+    stderr: stderr.stream,
+    env: { CODEX_HOME: codexHome, SECOND_OPINION_RECEIPT: rawReceipt, SECOND_OPINION_PORTABLE_RECEIPT: portableReceipt },
+  });
+  assert.equal(code, 0, stderr.value());
+  assert.doesNotMatch(stderr.value(), /\bmedia=/);
+  const [rawRow] = receiptLines(rawReceipt);
+  const [portRow] = receiptLines(portableReceipt);
+  assert.equal(Object.hasOwn(rawRow, "mediaInspection"), false);
+  assert.equal(Object.hasOwn(portRow, "mediaInspection"), false);
+});
+
+test("R041 T2/T3: media-analyze enforces extensions, modality, explicit model, modes, vendors, and file collisions", async () => {
+  const dir = makeTempDir("second-opinion-r041-t23-");
+  const codexHome = writeCodexAudioCatalogHome(join(dir, "codex-home"));
+  const audio = join(dir, "clip.mp3");
+  const secretEnv = join(dir, ".env");
+  const emptyAudio = join(dir, "empty.wav");
+  writeFileSync(audio, Buffer.from("ID3-mock-audio-bytes"));
+  writeFileSync(secretEnv, "OPENAI_API_KEY=sk-secret-do-not-attach\n", "utf8");
+  writeFileSync(emptyAudio, Buffer.alloc(0));
+
+  const deps = { env: { CODEX_HOME: codexHome }, cachePath: emptyModelCatalog(join(dir, "catalog.json")) };
+
+  // --model astra 최신 gpt-6.3-astra 해석 통과
+  const parsed = parseCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--effort", "low",
+    "--brief", brief, "--input", audio,
+  ], dir, deps);
+  assert.equal(parsed.model, "gpt-6.3-astra");
+  assert.equal(parsed.operation, "media-analyze");
+
+  // audio 미지원 모델(sol -> gpt-6.2-sol, 구버전 gpt-6.2-astra) 및 --model 생략 거절
+  assert.throws(
+    () => parseCli(["--vendor", "codex", "--operation", "media-analyze", "--brief", brief, "--input", audio], dir, deps),
+    /requires an explicit --model/,
+  );
+  assert.throws(
+    () => parseCli(["--vendor", "codex", "--operation", "media-analyze", "--model", "sol", "--brief", brief, "--input", audio], dir, deps),
+    /audio input_modalities/,
+  );
+  assert.throws(
+    () => parseCli(["--vendor", "codex", "--operation", "image-analyze", "--model", "gpt-6.2-astra", "--brief", brief, "--input", audio], dir, deps),
+    /audio input_modalities/,
+  );
+
+  // 시크릿/비미디어 확장자, 빈 오디오, --input 누락, plan/review 모드, 미지원 벤더 거절
+  assert.throws(
+    () => parseCli(["--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief, "--input", secretEnv], dir, deps),
+    /unsupported codex media-analyze --input extension/,
+  );
+  assert.throws(
+    () => parseCli(["--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief, "--input", emptyAudio], dir, deps),
+    /must not be empty/,
+  );
+  assert.throws(
+    () => parseCli(["--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief], dir, deps),
+    /media-analyze requires at least one --input/,
+  );
+  assert.throws(
+    () => parseCli(["--vendor", "codex", "--operation", "media-analyze", "--mode", "review", "--model", "astra", "--brief", brief, "--input", audio], dir, deps),
+    /mode_unsupported/,
+  );
+  for (const rejectedArgs of [
+    ["--vendor", "claude", "--operation", "media-analyze", "--model", "opus", "--effort", "low", "--brief", brief, "--input", audio, "--out", join(dir, "c.out"), "--err", join(dir, "c.err")],
+    ["--vendor", "grok", "--operation", "media-analyze", "--model", "grok", "--brief", brief, "--input", audio, "--out", join(dir, "g.out"), "--err", join(dir, "g.err")],
+    ["--vendor", "devin", "--operation", "media-analyze", "--model", "swe-2-max", "--brief", brief, "--input", audio],
+    ["--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief, "--input", audio, "--out", audio],
+  ]) {
+    let spawned = false;
+    const status = await executeCli(rejectedArgs, {
+      cwd: dir,
+      stderr: memoryWriter().stream,
+      env: { CODEX_HOME: codexHome },
+      cachePath: deps.cachePath,
+      spawn: () => { spawned = true; throw new Error("must not spawn"); },
+    });
+    assert.equal(status, 2, JSON.stringify(rejectedArgs));
+    assert.equal(spawned, false);
+  }
+});
+
+test("R041 T4: app-server hostIsolation, --dry-run no-ffmpeg invariant, and mediaInspection receipt disclosure", async () => {
+  const dir = makeTempDir("second-opinion-r041-t4-");
+  const codexHome = writeCodexAudioCatalogHome(join(dir, "codex-home"));
+  const fakeMp4 = join(dir, "video.mp4");
+  const rawReceipt = join(dir, "raw.jsonl");
+  const portableReceipt = join(dir, "portable.jsonl");
+  writeFileSync(fakeMp4, Buffer.from("fake-mp4-header-for-dry-run"));
+
+  let ffmpegCalled = false;
+  const stdout = memoryWriter();
+  const stderr = memoryWriter();
+  const status = await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--effort", "low",
+    "--no-host-hooks", "--no-host-docs", "--brief", brief, "--input", fakeMp4, "--dry-run",
+  ], {
+    cwd: dir,
+    stdout: stdout.stream,
+    stderr: stderr.stream,
+    spawnSync: () => { ffmpegCalled = true; throw new Error("dry-run must not invoke ffprobe/ffmpeg"); },
+    env: { CODEX_HOME: codexHome, SECOND_OPINION_RECEIPT: rawReceipt, SECOND_OPINION_PORTABLE_RECEIPT: portableReceipt },
+  });
+  assert.equal(status, 0, stderr.value());
+  assert.equal(ffmpegCalled, false);
+  const dry = JSON.parse(stdout.value().trim());
+  assert.deepEqual(dry.argv, ["app-server", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "--stdio"]);
+  assert.equal(dry.model, "gpt-6.3-astra");
+  assert.equal(dry.inputProfile, "none");
+  assert.match(stderr.value(), new RegExp(`media=${JSON.stringify(CODEX_VIDEO_DISCLOSURE)}`));
+
+  for (const sink of [rawReceipt, portableReceipt]) {
+    const [row] = receiptLines(sink);
+    assert.equal(row.invoked, false);
+    assert.equal(row.promptBytes, 0);
+    assert.equal(row.inputProfile, "none");
+    assert.deepEqual(row.hostIsolation.argv, ["--disable", "hooks", "-c", "project_doc_max_bytes=0"]);
+    assert.deepEqual(row.mediaInspection, {
+      mode: "video-keyframes-audio",
+      disclosure: CODEX_VIDEO_DISCLOSURE,
+      keyframesExtracted: 0,
+      audioAttached: false,
+    });
+  }
+});
+
+test("R041 T5/T9: app-server JSON-RPC full turn strips internal events, matches expect-output, and collects rollout actualModels", async () => {
+  const dir = makeTempDir("second-opinion-r041-t59-");
+  const codexHome = writeCodexAudioCatalogHome(join(dir, "codex-home"));
+  const threadId = "0199f2c8-aaaa-7bbb-8ccc-112233445566";
+  const sessionsDir = join(codexHome, "sessions", "2026", "12", "14");
+  mkdirSync(sessionsDir, { recursive: true });
+  writeFileSync(join(sessionsDir, `rollout-2026-12-14T14-00-00-${threadId}.jsonl`), [
+    JSON.stringify({ type: "token_usage_record", payload: { model: "gpt-6.3-astra", input_tokens: 120, output_tokens: 30 } }),
+    JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "token_count",
+        info: {
+          model_context_window: 272000,
+          total_token_usage: {
+            input_tokens: 120,
+            cached_input_tokens: 20,
+            output_tokens: 30,
+            reasoning_output_tokens: 10,
+            total_tokens: 150,
+          },
+        },
+        rate_limits: { primary: { used_percent: 4.5 } },
+      },
+    }),
+  ].join("\n") + "\n", "utf8");
+
+  const img = join(dir, "frame.png");
+  const aud = join(dir, "voice.mp3");
+  const out = join(dir, "out.txt");
+  const rawReceipt = join(dir, "raw.jsonl");
+  const portableReceipt = join(dir, "portable.jsonl");
+  writeFileSync(img, Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9]));
+  writeFileSync(aud, Buffer.from("ID3-direct-audio"));
+
+  const mock = mockCodexAppServerSpawn({
+    threadId,
+    commentary: "INTERMEDIATE_COMMENTARY_ONLY",
+    finalAnswer: "FINAL_AUDIO_CHECK_OK: three beeps then high tone",
+  });
+  const stderr = memoryWriter();
+  // --err 없이 실행해도 app-server thread.id로 rollout usage + actualModels를 회수해야 한다.
+  const code = await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--effort", "low",
+    "--no-host-hooks", "--no-host-docs", "--brief", brief,
+    "--input", img, "--input", aud,
+    "--out", out, "--expect-output", "FINAL_AUDIO_CHECK_OK",
+  ], {
+    cwd: dir,
+    spawn: mock.spawn,
+    stderr: stderr.stream,
+    env: { CODEX_HOME: codexHome, SECOND_OPINION_RECEIPT: rawReceipt, SECOND_OPINION_PORTABLE_RECEIPT: portableReceipt },
+  });
+  assert.equal(code, 0, stderr.value());
+
+  const methods = mock.received.map((m) => m.method ?? `resp:${m.id}`);
+  assert.deepEqual(methods, ["initialize", "initialized", "thread/start", "turn/start"]);
+  const threadStart = mock.received.find((m) => m.method === "thread/start");
+  assert.deepEqual(threadStart.params.config, { project_doc_max_bytes: 0 });
+  assert.equal(threadStart.params.ephemeral, false);
+
+  const turnStart = mock.received.find((m) => m.method === "turn/start");
+  assert.equal(turnStart.params.model, "gpt-6.3-astra");
+  assert.equal(turnStart.params.effort, "low");
+  assert.equal(turnStart.params.input.length, 3);
+  assert.deepEqual(turnStart.params.input[0], { type: "localImage", path: img });
+  assert.deepEqual(turnStart.params.input[1], { type: "localAudio", path: aud });
+  assert.equal(turnStart.params.input[2].type, "text");
+
+  const outContent = readFileSync(out, "utf8");
+  assert.equal(outContent, "FINAL_AUDIO_CHECK_OK: three beeps then high tone\n");
+  assert.doesNotMatch(outContent, /PRIVATE_HOST_CONFIG_PATH|INTERMEDIATE_COMMENTARY_ONLY/);
+
+  for (const sink of [rawReceipt, portableReceipt]) {
+    const [row] = receiptLines(sink);
+    assert.equal(row.exit, 0);
+    assert.equal(row.modelReported, "observed");
+    assert.deepEqual(row.vendorUsage.actualModels, ["gpt-6.3-astra"]);
+    assert.equal(row.vendorUsage.inputTokens, 120);
+    assert.equal(row.vendorUsage.totalTokens, 150);
+    assert.deepEqual(row.mediaInspection, {
+      mode: "native-audio",
+      disclosure: CODEX_AUDIO_DISCLOSURE,
+      keyframesExtracted: 0,
+      audioAttached: true,
+    });
+  }
+
+  // 하위호환: token_usage_record가 없는 구형 rollout은 기존처럼 modelReported: "none" 유지
+  const legacyThreadId = "0199f2c8-bbbb-7ccc-8ddd-112233445577";
+  writeFileSync(join(sessionsDir, `rollout-2026-12-14T14-01-00-${legacyThreadId}.jsonl`), JSON.stringify({
+    type: "event_msg",
+    payload: {
+      type: "token_count",
+      info: {
+        model_context_window: 272000,
+        total_token_usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5, reasoning_output_tokens: 0, total_tokens: 15 },
+      },
+    },
+  }) + "\n", "utf8");
+  const legacyRaw = join(dir, "legacy-raw.jsonl");
+  const legacyMock = mockCodexAppServerSpawn({ threadId: legacyThreadId, finalAnswer: "OK" });
+  assert.equal(await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief, "--input", aud,
+  ], {
+    cwd: dir,
+    spawn: legacyMock.spawn,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { CODEX_HOME: codexHome, SECOND_OPINION_RECEIPT: legacyRaw },
+  }), 0);
+  const [legacyRow] = receiptLines(legacyRaw);
+  assert.equal(legacyRow.modelReported, "none");
+  assert.equal(Object.hasOwn(legacyRow.vendorUsage, "actualModels"), false);
+});
+
+test("R041 T6: app-server auto-declines ServerRequests and fails closed on media omission, rpc/turn failure, premature close, and timeout", async () => {
+  const dir = makeTempDir("second-opinion-r041-t6-");
+  const codexHome = writeCodexAudioCatalogHome(join(dir, "codex-home"));
+  const aud = join(dir, "sample.wav");
+  writeFileSync(aud, Buffer.from("RIFF-mock-wav"));
+  const baseArgs = ["--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief, "--input", aud];
+
+  // 1) ServerRequest 자동 거절 후 정상 완료 (hang 0)
+  const approvalMock = mockCodexAppServerSpawn({
+    serverRequests: [
+      { id: "srv-1", method: "item/commandExecution/requestApproval", params: { threadId: "t", turnId: "u", itemId: "i" } },
+      { id: "srv-2", method: "item/tool/requestUserInput", params: { threadId: "t", turnId: "u", itemId: "i2", questions: [] } },
+    ],
+    finalAnswer: "CONTINUED_WITHOUT_SHELL",
+  });
+  const outApproval = join(dir, "approval.out");
+  assert.equal(await executeCli([...baseArgs, "--out", outApproval], {
+    cwd: dir, spawn: approvalMock.spawn, stderr: memoryWriter().stream, env: { CODEX_HOME: codexHome },
+  }), 0);
+  assert.equal(readFileSync(outApproval, "utf8").trim(), "CONTINUED_WITHOUT_SHELL");
+  const resp1 = approvalMock.received.find((m) => m.id === "srv-1");
+  const resp2 = approvalMock.received.find((m) => m.id === "srv-2");
+  assert.deepEqual(resp1.result, { decision: "decline" });
+  assert.deepEqual(resp2.result, { answers: {} });
+
+  // 2) 무음 생략 경고(JSON-RPC warning 및 stderr) -> turn completed여도 exit 4
+  for (const omitOpt of [
+    { warningText: "audio content omitted because it exceeded the supported size limit" },
+    { stderrWarning: "WARN codex_core: Codex could not read the local audio attachment" },
+  ]) {
+    const omitMock = mockCodexAppServerSpawn({ ...omitOpt, finalAnswer: "LOOKS_FINE_FAKE_SUCCESS" });
+    const errWriter = memoryWriter();
+    const status = await executeCli(baseArgs, {
+      cwd: dir, spawn: omitMock.spawn, stdout: memoryWriter().stream, stderr: errWriter.stream, env: { CODEX_HOME: codexHome },
+    });
+    assert.equal(status, 4);
+    assert.match(errWriter.value(), /dispatch Codex media validation failed/);
+  }
+
+  // 3) turn.status === "failed" 및 JSON-RPC error -> exit 1
+  const failedTurnMock = mockCodexAppServerSpawn({ turnStatus: "failed", turnError: "quota exceeded", finalAnswer: null });
+  assert.equal(await executeCli(baseArgs, {
+    cwd: dir, spawn: failedTurnMock.spawn, stdout: memoryWriter().stream, stderr: memoryWriter().stream, env: { CODEX_HOME: codexHome },
+  }), 1);
+
+  const rpcErrMock = mockCodexAppServerSpawn({ rpcErrorOnId: 2 });
+  assert.equal(await executeCli(baseArgs, {
+    cwd: dir, spawn: rpcErrMock.spawn, stdout: memoryWriter().stream, stderr: memoryWriter().stream, env: { CODEX_HOME: codexHome },
+  }), 1);
+
+  // 4) turn/completed 도달 전 파이프 조기 단절 -> exit 3
+  const earlyCloseMock = mockCodexAppServerSpawn({ closeBeforeTurnComplete: true });
+  assert.equal(await executeCli(baseArgs, {
+    cwd: dir, spawn: earlyCloseMock.spawn, stdout: memoryWriter().stream, stderr: memoryWriter().stream, env: { CODEX_HOME: codexHome },
+  }), 3);
+
+  // 5) 타임아웃 -> exit 124
+  const hangMock = mockCodexAppServerSpawn({ hangOnTurn: true });
+  assert.equal(await executeCli([...baseArgs, "--timeout", "1"], {
+    cwd: dir, spawn: hangMock.spawn, stdout: memoryWriter().stream, stderr: memoryWriter().stream, env: { CODEX_HOME: codexHome },
+  }), 124);
+});
+
+test("R041 T7: local ffmpeg extracts <=8 scene keyframes, supplements static clips, handles silent video/FLAC, and leaves 0 temp dirs", async (t) => {
+  if (!hasLocalFfmpeg()) {
+    t.skip("local ffmpeg/ffprobe not installed");
+    return;
+  }
+  const dir = makeTempDir("second-opinion-r041-t7-");
+  const mediaTmpBase = join(dir, "isolated-tmp");
+  mkdirSync(mediaTmpBase, { recursive: true });
+  const codexHome = writeCodexAudioCatalogHome(join(dir, "codex-home"));
+
+  // 1) 장면 전환 MP4 (초록 -> 파랑 -> 빨강, 1.8초 + 440Hz 오디오)
+  const sceneMp4 = join(dir, "scene.mp4");
+  const mkScene = spawnSync("ffmpeg", [
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "color=c=green:s=320x240:d=0.6:r=10",
+    "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=0.6:r=10",
+    "-f", "lavfi", "-i", "color=c=red:s=320x240:d=0.6:r=10",
+    "-f", "lavfi", "-i", "sine=frequency=440:duration=1.8",
+    "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+    "-map", "[v]", "-map", "3:a",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+    sceneMp4,
+  ], { shell: false, windowsHide: true, encoding: "utf8" });
+  assert.equal(mkScene.status, 0, mkScene.stderr);
+
+  // 2) 정적 단색 MP4 (장면 전환 < 2 -> 균등 간격 보충 경로 검증, 무음 영상 겸용)
+  const staticSilentMp4 = join(dir, "static-silent.mp4");
+  const mkStatic = spawnSync("ffmpeg", [
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "color=c=navy:s=320x240:d=1.6:r=10",
+    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+    staticSilentMp4,
+  ], { shell: false, windowsHide: true, encoding: "utf8" });
+  assert.equal(mkStatic.status, 0, mkStatic.stderr);
+
+  // 3) 변환 필요 오디오 (.flac)
+  const flacAudio = join(dir, "tone.flac");
+  const mkFlac = spawnSync("ffmpeg", [
+    "-hide_banner", "-nostdin", "-y",
+    "-f", "lavfi", "-i", "sine=frequency=660:duration=1.0",
+    "-c:a", "flac", flacAudio,
+  ], { shell: false, windowsHide: true, encoding: "utf8" });
+  assert.equal(mkFlac.status, 0, mkFlac.stderr);
+
+  // 실행 A: 장면 전환 유음 MP4
+  let capturedSceneInputs = null;
+  const sceneRaw = join(dir, "scene-raw.jsonl");
+  const scenePortable = join(dir, "scene-portable.jsonl");
+  const sceneMock = mockCodexAppServerSpawn({
+    onReceived: (msg) => {
+      if (msg.method === "turn/start") {
+        capturedSceneInputs = msg.params.input;
+        for (const item of capturedSceneInputs) {
+          if (item.type === "localImage" || item.type === "localAudio") {
+            assert.equal(existsSync(item.path), true, `extracted file must exist during turn: ${item.path}`);
+          }
+        }
+      }
+    },
+  });
+  assert.equal(await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--effort", "low",
+    "--brief", brief, "--input", sceneMp4,
+  ], {
+    cwd: dir,
+    baseTmpDir: mediaTmpBase,
+    spawn: sceneMock.spawn,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { CODEX_HOME: codexHome, SECOND_OPINION_RECEIPT: sceneRaw, SECOND_OPINION_PORTABLE_RECEIPT: scenePortable },
+  }), 0);
+
+  const sceneImages = capturedSceneInputs.filter((i) => i.type === "localImage");
+  const sceneAudios = capturedSceneInputs.filter((i) => i.type === "localAudio");
+  assert.ok(sceneImages.length >= 2 && sceneImages.length <= 8, `expected 2..8 scene keyframes, got ${sceneImages.length}`);
+  assert.ok(sceneImages.every((i) => i.path.includes("-scene-")), "distinct scene changes must use 1st-pass scene keyframes without uniform fallback");
+  assert.equal(sceneAudios.length, 1);
+  assert.match(capturedSceneInputs.at(-1).text, new RegExp(CODEX_VIDEO_DISCLOSURE));
+  assert.equal(readdirSync(mediaTmpBase).length, 0, "temp dir must be 100% cleaned after success");
+  for (const sink of [sceneRaw, scenePortable]) {
+    const [row] = receiptLines(sink);
+    assert.deepEqual(row.mediaInspection, {
+      mode: "video-keyframes-audio",
+      disclosure: CODEX_VIDEO_DISCLOSURE,
+      keyframesExtracted: sceneImages.length,
+      audioAttached: true,
+    });
+  }
+
+  // 실행 B: 정적 무음 MP4 (장면 전환 < 2 -> 균등 보충 >= 2..8장 + 무음 audioAttached: false)
+  let capturedStaticInputs = null;
+  const staticRaw = join(dir, "static-raw.jsonl");
+  const staticMock = mockCodexAppServerSpawn({
+    onReceived: (msg) => { if (msg.method === "turn/start") capturedStaticInputs = msg.params.input; },
+  });
+  assert.equal(await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief, "--input", staticSilentMp4,
+  ], {
+    cwd: dir,
+    baseTmpDir: mediaTmpBase,
+    spawn: staticMock.spawn,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { CODEX_HOME: codexHome, SECOND_OPINION_RECEIPT: staticRaw },
+  }), 0);
+  const staticImages = capturedStaticInputs.filter((i) => i.type === "localImage");
+  const staticAudios = capturedStaticInputs.filter((i) => i.type === "localAudio");
+  assert.ok(staticImages.length >= 2 && staticImages.length <= 8, `expected 2..8 uniform keyframes, got ${staticImages.length}`);
+  assert.ok(staticImages.every((i) => i.path.includes("-uniform-")), "static clip (<2 scenes) must supplement with uniform keyframes");
+  assert.equal(staticAudios.length, 0);
+  assert.equal(readdirSync(mediaTmpBase).length, 0, "temp dir must be 100% cleaned after silent video");
+  assert.deepEqual(receiptLines(staticRaw)[0].mediaInspection, {
+    mode: "video-keyframes-audio",
+    disclosure: CODEX_VIDEO_DISCLOSURE,
+    keyframesExtracted: staticImages.length,
+    audioAttached: false,
+  });
+
+  // 실행 C: FLAC 변환 오디오 + 실패 종료 경로에서도 임시 폴더 0개 잔류 확인
+  const failMock = mockCodexAppServerSpawn({ turnStatus: "failed", turnError: "simulated turn error", finalAnswer: null });
+  assert.equal(await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--brief", brief, "--input", flacAudio,
+  ], {
+    cwd: dir,
+    baseTmpDir: mediaTmpBase,
+    spawn: failMock.spawn,
+    stdout: memoryWriter().stream,
+    stderr: memoryWriter().stream,
+    env: { CODEX_HOME: codexHome },
+  }), 1);
+  assert.equal(readdirSync(mediaTmpBase).length, 0, "temp dir must be 100% cleaned even when turn fails");
+});
+
+test("R041 T8: cleanupCodexMediaTempRoot deletes 0 files outside owned temp boundary", () => {
+  const outer = makeTempDir("second-opinion-r041-t8-");
+  const baseTmp = join(outer, "base-tmp");
+  const outsideDir = join(outer, "second-opinion-codex-media-outside");
+  const wrongPrefix = join(baseTmp, "not-our-folder-123");
+  const missingOwner = join(baseTmp, "second-opinion-codex-media-no-owner");
+  const wrongOwner = join(baseTmp, "second-opinion-codex-media-wrong-owner");
+  const validOwned = join(baseTmp, "second-opinion-codex-media-valid");
+
+  for (const d of [baseTmp, outsideDir, wrongPrefix, missingOwner, wrongOwner, validOwned]) {
+    mkdirSync(d, { recursive: true });
+    writeFileSync(join(d, "sentinel.txt"), "keep", "utf8");
+  }
+  writeFileSync(join(outsideDir, ".owner"), "second-opinion\n", "utf8");
+  writeFileSync(join(wrongPrefix, ".owner"), "second-opinion\n", "utf8");
+  writeFileSync(join(wrongOwner, ".owner"), "foreign-project\n", "utf8");
+  writeFileSync(join(validOwned, ".owner"), "second-opinion\n", "utf8");
+
+  for (const forbidden of [
+    "relative/second-opinion-codex-media-x",
+    join(baseTmp, "..", "second-opinion-codex-media-outside"),
+    baseTmp,
+    process.cwd(),
+    outsideDir,
+    wrongPrefix,
+    missingOwner,
+    wrongOwner,
+  ]) {
+    const res = cleanupCodexMediaTempRoot(forbidden, baseTmp);
+    assert.equal(res.removed, false, `must refuse ${forbidden}`);
+  }
+  for (const survived of [outsideDir, wrongPrefix, missingOwner, wrongOwner]) {
+    assert.equal(existsSync(join(survived, "sentinel.txt")), true, `${survived} must remain untouched (0 files deleted)`);
+  }
+
+  const ok = cleanupCodexMediaTempRoot(validOwned, baseTmp);
+  assert.deepEqual(ok, { removed: true });
+  assert.equal(existsSync(validOwned), false);
+});
+
+test("R041 T10: every public surface discloses honest Codex keyframe+audio video inspection without claiming native video_read", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const surfaces = [
+    ["--help", usageText()],
+    ["SKILL.md", read("../skills/second-opinion/SKILL.md")],
+    ["references/adapter-codex.md", read("../skills/second-opinion/references/adapter-codex.md")],
+    ["README.md", read("../../../README.md")],
+    ["README.ko.md", read("../../../README.ko.md")],
+    ["CHANGELOG.md", read("../../../CHANGELOG.md")],
+  ];
+  for (const [name, text] of surfaces) {
+    assert.ok(text.includes(CODEX_VIDEO_DISCLOSURE), `${name} must include verbatim "${CODEX_VIDEO_DISCLOSURE}"`);
+    assert.doesNotMatch(text, /영상 직접 읽기|\bvideo_read\b/, `${name} must never claim native video_read`);
   }
 });

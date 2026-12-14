@@ -14,7 +14,7 @@ description: >
 
 # second-opinion — 외부 AI 어댑터
 
-**버전 0.9.28** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
+**버전 0.9.29** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달(이미지·오디오·영상) 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
 
 이 스킬은 **호출자를 막지 않는다** — 중개(relay)만 한다. 디스패처는 지원하지 않는 인자·조합을 실행 전에 거절하지만, 호출자의 다른 경로를 차단하지는 않는다. "Claude가 디스패처를 반드시 거치게" 강제하는 것은 **부르는 쪽(caller)의 책임**이다 → [references/enforcement.md](references/enforcement.md).
 
@@ -32,7 +32,7 @@ Claude Code 안에서 **다른 벤더의 AI**를 일상어로 부려 쓴다. Cod
    바꾸는 것은 다른 축이다.
 2. **용량** — 사용자가 원할 때 작업을 외부 벤더 quota로 오프로드. **언제 돌릴지는
    사용자/호출자가 정한다** — 이 스킬은 채널만 제공하고 작업을 어느 벤더로 돌릴지 스스로 정하지 않는다. (`--vendor`를 생략하면 디스패처가 모델 이름으로 벤더를 고르는 기계적 라우팅은 있다. 아래 「벤더 선택」은 호출자가 벤더를 안 정했을 때의 제안이다.)
-3. **능력** — 벤더 고유 기능 사용. 이미지 생성 · 이미지/영상 분석 입력 · 대용량 파일 입력을
+3. **능력** — 벤더 고유 기능 사용. 이미지 생성 · 이미지/오디오/영상 분석 입력 · 대용량 파일 입력을
    지원한다.
 
 ## 실행 모드 — 호출자가 명시할 때만
@@ -158,12 +158,13 @@ review는 권한을 좁히지도 않으므로(아래 ⚠, codex-cli 0.169.0 기�
 | 빠른 다각 점검·문서 검토·아이디어 브레인스토밍·볼륨 호출 | **Antigravity** (Gemini) |
 | 최대 신뢰가 필요한 판단 | 둘 다 병렬 → 결과 대조 |
 | 이미지 생성 (사용자가 요청한 경우; 아래 "파일 산출물 과업" — 채널별 조건 상이) | **Codex·AGY(나노바나나3, `gemini-nano-banana-3`)·Grok** 가능 (Claude·Devin 거부) |
+| 오디오·영상 검수 (`--operation media-analyze --input <파일>`) | **Codex (`--model astra`)** (오디오는 네이티브 오디오 직접 입력, 영상은 **키프레임과 추출 오디오로 본 검수**) 또는 **Antigravity (`--model gemini`)** (Claude·Grok·Devin 거부) |
 
 ## 공통: brief 파일 먼저
 
 **`--operation`은 생략하면 `text`다.** 아래 벤더별 예시는 `--operation text`를 명시하지만, 텍스트
-호출에서는 빼도 같은 호출이다(영수증에도 `text`로 남는다). 이미지 과업(`image-analyze`·
-`image-generate`)만 명시해야 한다 — 생략을 이미지로 읽는 경로는 없고, `--operation` 없이
+호출에서는 빼도 같은 호출이다(영수증에도 `text`로 남는다). 이미지·미디어 과업(`image-analyze`·`media-analyze`·
+`image-generate`)만 명시해야 한다 — 생략을 이미지·미디어로 읽는 경로는 없고, `--operation` 없이
 `--input`을 주면 추론하지 않고 거절한다.
 
 프롬프트+대상 콘텐츠를 **임시 brief 파일**로 만든다(스크래치패드 디렉토리).
@@ -303,7 +304,7 @@ Codex CLI가 제공하는 권한 축소 수단은 샌드박스(`-s read-only`)�
 돈다. 쓰기는 brief로 금지하고 사후 관측으로 센다.
 Claude·AGY의 review와 강도가 다르니 같은 안전장치로 취급하지 말 것.
 
-이미지 과업은 `--operation image-analyze`(입력 `--input <파일>`)·`--operation image-generate` — 상세는 `references/adapter-codex.md`.
+이미지·오디오·영상 과업은 `--operation media-analyze`(또는 하위호환 `image-analyze`, 입력 `--input <파일>`)·`--operation image-generate`를 쓴다. Codex 정적 이미지 단독 입력은 `codex exec -i`를 유지하고, 오디오·영상 입력은 구독 기반 `codex app-server --stdio`(`--model astra` 등 `audio` 모달리티 모델 필수)로 실행한다. Codex 영상 검수는 네이티브 영상 디코더가 없어 `ffprobe`/`ffmpeg`가 키프레임(최대 8장)과 추출 오디오를 임시 폴더에 뽑아 주입하고 종료 시 삭제하는 **「키프레임과 추출 오디오로 본 검수」** 다 — 상세는 `references/adapter-codex.md`.
 
 정본은 `scripts/vendor-policy.mjs`다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
 timeout이 나면 먼저 직접 자식에 `child.kill()`을 보내고, 유예가 끝날 때까지 자식이 정리되지 않으면 강제 종료를 시도한다(Windows는 `taskkill /T /F`로 트리를 끊으려 하며 실패해도 무시, POSIX는 직접 자식에 `SIGKILL`만 보낸다). 벤더가 만든 자손 프로세스가 남을 수 있다.
@@ -349,7 +350,7 @@ stderr 마지막 16KB에 agy의 거부 문장(또는 auto-denied·denied permiss
 탐지하지 못한다). exit 4는 agy가 0으로 끝났을 때이고, agy가 0이 아닌 코드로 끝나면 그 코드가 그대로다.
 리뷰에 필요한 파일은 `--cwd` 안에 두거나 brief에 싣는다.
 
-이미지 분석은 `--operation image-analyze`(입력 `--input <파일>`), 이미지 생성(나노바나나3)은 `--operation image-generate`(`--mode` 생략)를 사용한다 — 상세는 `references/adapter-antigravity.md`.
+이미지·미디어 분석은 `--operation image-analyze` 또는 `--operation media-analyze`(입력 `--input <파일>`), 이미지 생성(나노바나나3)은 `--operation image-generate`(`--mode` 생략)를 사용한다 — 상세는 `references/adapter-antigravity.md`.
 
 정본은 `scripts/vendor-policy.mjs`다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
 
@@ -446,7 +447,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation text \
 
 예시의 `--model grok`이 어느 ID로 풀렸는지는 `--dry-run`의 `modelRequested`→`model`로 확인한다.
 
-읽기 전용 plan/review는 `--mode plan|review`를 붙인다. 이미지 생성은 `--mode`를 생략하고 `--operation image-generate`와 `--model`·`--out`·`--err`를 함께 전달하며, 세션 이미지 폴더 기본 저장(JPEG 포함)을 피하려면 brief에 목표 경로 저장·형식 변환을 적고 산출 파일 존재를 확인한다(상세는 `references/adapter-grok.md`). 이미지 분석(`--operation image-analyze`)은 거부한다.
+읽기 전용 plan/review는 `--mode plan|review`를 붙인다. 이미지 생성은 `--mode`를 생략하고 `--operation image-generate`와 `--model`·`--out`·`--err`를 함께 전달하며, 세션 이미지 폴더 기본 저장(JPEG 포함)을 피하려면 brief에 목표 경로 저장·형식 변환을 적고 산출 파일 존재를 확인한다(상세는 `references/adapter-grok.md`). 이미지·미디어 분석(`--operation image-analyze`·`media-analyze`)은 거부한다.
 
 - brief는 `--prompt-file`로만 전달된다. stdin에는 넣지 않는다. `-p "프롬프트"` argv는 쓰지 않는다.
 - Grok CLI의 `--effort`는 선택값이지만, **리뷰 표준 예시는 가성비 기준 `--effort medium`**을
@@ -482,7 +483,7 @@ config의 전권 자세다. 세 호출 모두 비대화형 `dangerous`를 써 �
   넘긴다. `devin skills list`에는 Devin 기본 항목만 남고 `devin mcp list`에는 호출자 MCP가 없다(Devin CLI 3000.10.31 기준, `references/adapter-devin.md`).
   프로젝트/사용자 `AGENTS.md` 같은 Devin 상시 지시 문서는 CLI가 운영체제 경로로 직접 읽어 남는다.
 - 내부 `--export` 대화 기록에서 읽는 사용량 필드(`vendorUsage`·`actualModels`·`vendorUsageStatus`)는 아래 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절의 Devin 항목.
-- 이미지 operation과 `--effort`는 호출 전에 거부한다. 모델 카탈로그·클라우드 세션·ACP는 이 경로에 없다.
+- 이미지·미디어 operation(`image-analyze`·`media-analyze`·`image-generate`)과 `--effort`는 호출 전에 거부한다. 모델 카탈로그·클라우드 세션·ACP는 이 경로에 없다.
 - **모델 — effort는 슬러그 끝으로 고른다.** SWE-2: `swe-2-high` · `swe-2-medium` · `swe-2-max`
   (Free, 262K — Devin CLI 3000.10.31 기준. 슬러그 끝이 effort를 정하므로 버전이 슬러그에 들어간다). 별칭 `swe`는 `SWE-2 High`로 돈다. 영수증 `actualModels`는 참고값이니 정본 절을 보고, 목록 변경은 `devin models list`로 확인한다. 표는 adapter-devin.md 「모델」 절.
 - Windows PATH에서 못 찾으면 `%LOCALAPPDATA%\devin\cli\bin\devin.exe`를 찾는다.
@@ -503,9 +504,9 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 
 대용량 텍스트는 파일로 두고 읽을 경로를 지시한다. codex는 로컬 파일을 직접 읽고, agy는
 디스패처가 `--cwd`를 `--add-dir`로 허용해 그 안의 경로를 참조하거나, brief를 디스패처가 무-플래그 stdin으로 넣어 받는다.
-이미지·영상 분석은 호출자가 `--operation image-analyze`와 `--input <파일>`(반복 가능)을 주면 디스패처가 agy에는 입력 파일의 디렉토리를
-`--add-dir`로 허용하고, codex에는 `-i <파일>`로 전달한다. `--add-dir`·`-i`는 디스패처가 내부에서 조립하는 벤더 인자라 호출자가
-직접 주지 않는다. codex 영상 입력은 호출자가 ffmpeg로 프레임을 추출한 뒤 그 프레임들을 `--input`으로 넘긴다(상세 커맨드는 각 어댑터 참고).
+이미지·오디오·영상 분석은 호출자가 `--operation media-analyze`(또는 하위호환 `image-analyze`)와 `--input <파일>`(반복 가능)을 주면 디스패처가 agy에는 입력 파일의 디렉토리를
+`--add-dir`로 허용하고, codex에는 정적 이미지 단독이면 `-i <파일>`(`codex exec`)로, 오디오·영상이 포함되면 `codex app-server --stdio`의 `localImage`·`localAudio`로 전달한다. `--add-dir`·`-i`·`app-server`는 디스패처가 내부에서 조립하는 벤더 인자라 호출자가
+직접 주지 않는다. Codex 오디오·영상 입력은 `--model`에 `audio` 입력 모달리티를 광고하는 모델(예: `--model astra`)을 반드시 지정해야 하며, Codex CLI에는 네이티브 영상 디코더가 없어 영상 검수는 디스패처가 `ffprobe`/`ffmpeg`로 장면 전환 우선 키프레임(최대 8장, 2장 미만 클립만 균등 간격 보충)과 64kbps 모노 MP3 오디오를 격리 임시 폴더에 추출해 전달하고 종료 시 삭제하는 **「키프레임과 추출 오디오로 본 검수」** 다(순수 오디오는 `"네이티브 오디오 직접 입력"`, 두 영수증의 `mediaInspection`과 stderr 요약에 그대로 기록; 상세는 각 어댑터 참고).
 
 - 기존 공통 데이터 경계를 그대로 적용한다 — 외부 벤더에 보낼 필요가 있는 파일만 허용한다
 - **입력 과업의 성공 판정은 회신이 실제 파일 내용을 반영하는지로** 한다. 파일명만 읊거나
@@ -583,7 +584,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 ### 영수증 필드
 
 - **`vendorUsage`·`vendorUsageStatus`** — `vendorUsage`는 벤더가 알린 사용량이다. 사용량을 못 읽거나 벤더(provider)가 주지 않으면 `null`이고, 이유는 `vendorUsageStatus`가 남긴다. `null`은 호출하지 않았다는 뜻이 아니라 수집하지 못했다는 뜻일 수 있다(호출 여부는 `invoked`). 벤더별로는 이렇다.
-  - **Codex** — Codex 자신의 세션 로그(rollout)에서 읽은 실측 토큰(입력·캐시된 입력·출력·추론·총계·컨텍스트창·쿼터 소진율). `--err`가 있고 세션 로그를 제때 찾았을 때만 남는다.
+  - **Codex** — Codex 자신의 세션 로그(rollout)에서 읽은 실측 토큰(입력·캐시된 입력·출력·추론·총계·컨텍스트창·쿼터 소진율)과, rollout에 `token_usage_record` 모델명이 기록된 경우 참고값 `actualModels`. `codex exec`는 `--err`의 세션 ID로, `codex app-server` 미디어 호출은 수신한 스레드 ID(및 `--err` 기록)로 세션 로그를 제때 찾았을 때 남는다.
   - **Claude·Grok** — result JSON의 token usage·cost. 캐시는 `cacheCreationInputTokens`·`cacheReadInputTokens`로 따로 남고 `cachedInputTokens`는 없다(portable에서는 `null`).
   - **Devin** — 내부 `--export` transcript의 `final_metrics`에서 스텝별 합계 prompt/completion/cache token과 session ID를 읽는다(Devin CLI 3000.10.31 기준). 한 프롬프트의 크기가 아니라 모든 step의 합계다. `total_prompt_tokens`→`inputTokens`, `total_completion_tokens`→`outputTokens`, `total_cached_tokens`→`cachedInputTokens`, prompt+completion→`totalTokens`, `session_id`→`vendorUsage.sessionId`로 대응한다. transcript를 읽지 못하면 `vendorUsage`가 `null`이고 이유가 `vendorUsageStatus`에 남으며, 이 실패가 이미 성공한 자식 결과를 실패로 바꾸지는 않는다.
   - **agy** — 토큰을 수집하지 않아 `vendorUsage`는 `unsupported-vendor`로 빈다.

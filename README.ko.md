@@ -3,9 +3,9 @@
 [English](./README.md) | **한국어**
 
 Claude Code 안에서 **다른 벤더의 AI**(Codex/GPT, Antigravity/Gemini, Claude, Grok, Devin)를 일상어로 부려 쓰는
-어댑터 스킬 — 점검·리뷰·의견부터 작업 오프로드, 이미지 생성까지.
+어댑터 스킬 — 점검·리뷰·의견부터 작업 오프로드, 이미지 생성, 오디오·영상 검수까지.
 
-**버전 0.9.28**
+**버전 0.9.29**
 
 > "이 설계 코덱스로 점검받고 싶어" / "안티그래비티한테 물어봐" / "그록으로 봐줘" / "데빈으로 봐줘" / "교차 검증해줘"
 > "코덱스한테 로고 시안 이미지 만들어달라고 해줘" / "클로드 사용량 아끼게 이 번역은 제미나이로"
@@ -13,7 +13,7 @@ Claude Code 안에서 **다른 벤더의 AI**(Codex/GPT, Antigravity/Gemini, Cla
 
 쓰임 세 축: ① **의견** — 공유 맹점을 뚫는 교차 리뷰 (대표 용도이자 이름의 유래)
 ② **용량** — 원할 때 작업을 벤더 quota로 오프로드 (언제 돌릴지는 항상 사용자가 결정)
-③ **능력** — 벤더 고유 기능. 이미지 생성은 Codex·AGY(나노바나나3)·Grok에서 지원 (목표 경로 파일 존재 여부를 호출자가 직접 확인)
+③ **능력** — 벤더 고유 기능. 이미지 생성은 Codex·AGY(나노바나나3)·Grok에서 지원(목표 경로 파일 존재 여부를 호출자가 직접 확인)하고, 오디오·영상 검수(`--operation media-analyze --input <파일>`)는 Codex(`--model astra`, 구독 `codex app-server --stdio` 경로: 오디오는 네이티브 오디오 직접 입력, 영상은 **키프레임과 추출 오디오로 본 검수**)·AGY에서 지원
 
 ## 왜
 
@@ -123,7 +123,7 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
   모든 token을 stdout에서
   literal 검사하며 벤더가 exit 0인데 하나라도 없으면 exit 4, stderr에 빠진 token 이름 전부를 낸다(claude·grok 결과가
   형식 검사에 걸리면 목록 없이 그 exit 4가 먼저다. 벤더가 실패하면 그 벤더의 exit 코드가 유지된다). `--out`은 쓰인 그대로 둔다 — 벤더 stdout이고,
-  bypassPermissions를 요청한 claude 호출만 결과 줄 하나를 쓴다(스트림에 결과 줄이 없었으면 비어 있다). `outputCheckStatus`는 기존 집계 호환값으로 남기고, raw·portable 영수증은 항상
+  bypassPermissions를 요청한 claude 호출만 결과 줄 하나를 쓰며(스트림에 결과 줄이 없었으면 비어 있다) Codex 오디오·영상 `app-server` 호출은 추출된 최종 응답 텍스트만 쓴다. `outputCheckStatus`는 기존 집계 호환값으로 남기고, raw·portable 영수증은 항상
   명령줄 순서의 `{ token, status }` `outputChecks`를 남긴다. output check가 없으면 빈 배열이 아닌
   `null`이다.
   이 기록에는 token 원문이 남으므로 두 영수증 sink를 벤더가 읽을 수 있는 `--cwd` 아래에 두거나 다음
@@ -248,14 +248,14 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
 ## 요구사항
 
 - **Claude Code** (스킬 실행 호스트)
-- **Codex CLI** — Windows PowerShell: `powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"`(공식 standalone installer) 후 `codex login` (ChatGPT 계정 또는 API 키) (codex-cli 0.169.0 기준)
+- **Codex CLI** — Windows PowerShell: `powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"`(공식 standalone installer) 후 `codex login` (ChatGPT 계정 또는 API 키) (codex-cli 0.177.4 기준). 오디오·영상 검수(`--operation media-analyze --input <파일>` 또는 하위호환 `image-analyze`)는 구독 기반 `codex app-server --stdio`로 실행되며 카탈로그에 `audio` 입력 모달리티가 광고된 `--model`(예: `--model astra`) 명시가 필수다(정적 이미지만 있을 때는 기존 `codex exec -i` 유지). Codex CLI에는 네이티브 영상 디코더가 없으므로 영상 검수는 로컬 `ffprobe`/`ffmpeg`가 장면 전환 키프레임(최대 8장, 2장 미만 클립만 균등 간격 보충)과 64kbps 모노 MP3 오디오를 격리 임시 폴더에 추출해 주입하고 종료 시 삭제하는 **「키프레임과 추출 오디오로 본 검수」** 이며, 두 영수증의 `mediaInspection`과 stderr 요약에 그대로 기록된다(순수 오디오는 `"네이티브 오디오 직접 입력"`).
 - **Antigravity CLI (`agy`)** — Windows PowerShell: `irm https://antigravity.google/cli/install.ps1 | iex`
   (macOS/Linux: `curl -fsSL https://antigravity.google/cli/install.sh | bash` /
   Windows CMD: `curl -fsSL https://antigravity.google/cli/install.cmd -o install.cmd && install.cmd && del install.cmd`) 후 Google 계정 로그인 (agy 1.5.11 기준).
   **v1.0.15 이상 필수** — 그보다 낮은 버전은 Windows 비-TTY에서 출력이 조용히 유실된다. 기본 모델 ID에
   `--effort`를 따로 주는 호출은 agy가 effort를 별도 축으로 받기 시작한 1.1.26 이상이 필요하다
 - **Grok CLI** — Windows PowerShell: `irm https://x.ai/cli/install.ps1 | iex` 후
-  `grok login` (SuperGrok OAuth). `--mode`를 생략하고 `--model`·`--out`·`--err`를 함께 주면 Windows(Git Bash)에서 `--operation image-generate`로 이미지 생성이 동작한다(명시적 `--mode`와 `--operation image-analyze`는 거부). 호출 전 구독/과금 상태를 확인하고, Grok 내장 `image_gen`이 세션 폴더에 JPEG로 저장하는 기본 동작에 대비해 brief에 목표 경로 저장·변환을 명시한 뒤 산출 파일을 직접 확인한다.
+  `grok login` (SuperGrok OAuth). `--mode`를 생략하고 `--model`·`--out`·`--err`를 함께 주면 Windows(Git Bash)에서 `--operation image-generate`로 이미지 생성이 동작한다(명시적 `--mode`와 `--operation image-analyze`·`media-analyze`는 거부). 호출 전 구독/과금 상태를 확인하고, Grok 내장 `image_gen`이 세션 폴더에 JPEG로 저장하는 기본 동작에 대비해 brief에 목표 경로 저장·변환을 명시한 뒤 산출 파일을 직접 확인한다.
 - **Devin CLI** — Devin OAuth 로그인 후 `--vendor devin`으로 명시 호출한다. 텍스트만이며 Windows
   fallback은 `%LOCALAPPDATA%\devin\cli\bin\devin.exe`다(Devin CLI 3000.10.31 기준). Devin에는 `--effort`가 없으므로 원하는 모델 슬러그를 직접 지명한다. 아래 표에는 실제 모델을 보고한 영수증이 있는 Devin 모델만 적는다.
   실제로 돈 모델이 영수증에 어떻게 남는지는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정하고, 현재 목록은 `devin models list`로 확인한다.
@@ -315,6 +315,7 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
 | codex | `gpt-6.1-terra` | catalog | unverified | — | — |
 | codex | `gpt-6.2-astra` | catalog | unverified | — | — |
 | codex | `gpt-6.2-sol` | catalog | unverified | — | — |
+| codex | `gpt-6.3-astra` | catalog | unverified | — | — |
 | grok | `grok-4.5` | catalog | unverified | — | — |
 | grok | `grok-4.6` | catalog | unverified | — | — |
 | grok | `grok-4.7` | catalog | unverified | — | — |

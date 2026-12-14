@@ -6,7 +6,7 @@
 // and needs review before sharing.
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { AGY_NATIVE_READONLY_PROFILE, DISPATCH_MODES, OPERATIONS, VENDORS, reviewerShellDenyRules } from "./vendor-policy.mjs";
+import { AGY_NATIVE_READONLY_PROFILE, CODEX_AUDIO_DISCLOSURE, CODEX_VIDEO_DISCLOSURE, DISPATCH_MODES, OPERATIONS, VENDORS, reviewerShellDenyRules } from "./vendor-policy.mjs";
 
 // Shared parser/help/portable boundary prevents divergent acceptance. The token
 // length limit is exported for the same reason the count is: the parser rejects
@@ -160,6 +160,22 @@ function vendorDenialRecord(value) {
   return { tool, source: label(value.source, new Set(["agy-stderr"])) };
 }
 
+const MEDIA_INSPECTION_MODES = new Set(["video-keyframes-audio", "native-audio"]);
+const MEDIA_INSPECTION_DISCLOSURES = new Set([CODEX_VIDEO_DISCLOSURE, CODEX_AUDIO_DISCLOSURE]);
+function mediaInspectionRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
+  if (Object.keys(value).some((key) => !["mode", "disclosure", "keyframesExtracted", "audioAttached"].includes(key))) invalid();
+  const mode = label(value.mode, MEDIA_INSPECTION_MODES);
+  const disclosure = label(value.disclosure, MEDIA_INSPECTION_DISCLOSURES);
+  if ((mode === "video-keyframes-audio") !== (disclosure === CODEX_VIDEO_DISCLOSURE)) invalid();
+  return {
+    mode,
+    disclosure,
+    keyframesExtracted: integer(value.keyframesExtracted, { maximum: 64 }),
+    audioAttached: boolean(value.audioAttached),
+  };
+}
+
 function usageRecord(value) {
   if (value === null) return null;
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
@@ -267,6 +283,7 @@ export function buildPortableReceipt(
   worktreeObservation = null,
   permissionMode = null,
   vendorDenial = null,
+  mediaInspection = null,
 ) {
   const timestamp = string(ts, { max: 32 });
   try { if (new Date(timestamp).toISOString() !== timestamp) invalid(); } catch { invalid(); }
@@ -315,6 +332,7 @@ export function buildPortableReceipt(
     } } : {}),
     ...(permissionMode ? { permissionMode: permissionModeRecord(permissionMode) } : {}),
     ...(vendorDenial ? { vendorDenial: vendorDenialRecord(vendorDenial) } : {}),
+    ...(mediaInspection ? { mediaInspection: mediaInspectionRecord(mediaInspection) } : {}),
     attempts: attemptsValue,
     attemptWaitsMs: waitValues,
     successfulAttempt: successfulAttemptValue,

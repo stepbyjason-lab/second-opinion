@@ -23,8 +23,8 @@
 //
 //   CALLING IT (brief is a file; Codex/AGY/Claude receive its contents on stdin,
 //   while Grok/Devin receive the file path.
-//   --operation is omitted below because omitting it means text; the two image
-//   operations are the ones that have to be named.)
+//   --operation is omitted below because omitting it means text; image-analyze,
+//   media-analyze and image-generate have to be named.)
 //     node <dispatch> --vendor codex  --brief b.txt --cwd <dir> --out o.txt --err e.txt
 //     node <dispatch> --vendor agy    --brief b.txt --cwd <dir> --model gemini --effort medium --out o.txt --err e.txt
 //     node <dispatch> --vendor claude --brief b.txt --cwd <dir> --model sonnet --effort low --out o.txt --err e.txt
@@ -55,15 +55,19 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, createWriteStream, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse as parsePath, relative, resolve, sep } from "node:path";
 import { TextDecoder } from "node:util";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_BYPASS_MODE, DISPATCH_MODES, OPERATIONS, PolicyError, VENDORS, applyGrokHarnessIsolationEnv, applyVendorHostIsolationEnv, buildVendorInvocation, claudeRequestsBypass, composeVendorInput, effectiveInputProfile, effectiveVendorMode, executableName, grokNeedsHarnessIsolation, hostIsolationRecord, normalizeVendor, resolveExecutable } from "./vendor-policy.mjs";
+import { CLAUDE_BYPASS_MODE, CODEX_AUDIO_DISCLOSURE, CODEX_DIRECT_AUDIO_EXTENSIONS, CODEX_IMAGE_EXTENSIONS, CODEX_TRANSCODE_AUDIO_EXTENSIONS, CODEX_VIDEO_DISCLOSURE, CODEX_VIDEO_EXTENSIONS, DISPATCH_MODES, OPERATIONS, PolicyError, VENDORS, applyGrokHarnessIsolationEnv, applyVendorHostIsolationEnv, buildVendorInvocation, classifyCodexMediaExtension, claudeRequestsBypass, codexNeedsAppServer, composeVendorInput, effectiveInputProfile, effectiveVendorMode, executableName, grokNeedsHarnessIsolation, hostIsolationRecord, isAnalyzeOperation, normalizeVendor, resolveExecutable } from "./vendor-policy.mjs";
 import { appendPortableReceipt, buildPortableReceipt, MAX_EXPECT_OUTPUTS, MAX_EXPECT_TOTAL, MAX_FREE_STRING, preparePortableUsage } from "./portable-receipt.mjs";
 
 export const MAX_BRIEF_BYTES = 8 * 1024 * 1024;
 export const MAX_VENDOR_USAGE_BYTES = 64 * 1024 * 1024;
+export const MAX_CODEX_INLINE_MEDIA_BYTES = 20 * 1024 * 1024;
+export const MAX_CODEX_MEDIA_SOURCE_BYTES = 512 * 1024 * 1024;
+export const MAX_CODEX_VIDEO_KEYFRAMES = 8;
+export const MAX_CODEX_MEDIA_IMAGES = 16;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MODEL_SHORTHAND_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
 const MODEL_CATALOG_SCHEMA = 1;
@@ -209,10 +213,16 @@ export function usageText() {
     "    instruction, not a tool list the dispatcher enforces). Do not count on either running git. Put",
     "    the exact diff and changed-file list in the brief; never ask them to discover .git.",
     "",
-    "  --brief is a FILE; Codex/AGY/Claude receive it on stdin, Grok/Devin via --prompt-file.",
-    "  Omit --operation for a text call; image-analyze and image-generate must be explicit.",
-    "  Grok image-generate works when --mode is omitted (explicit --mode and image-analyze are rejected); verify the output file.",
-    "  Omission is never read as an image call: an omitted operation with --input is rejected, not inferred.",
+    "  --brief is a FILE; Codex/AGY/Claude receive it on stdin (Codex audio/video app-server calls send it in turn/start), Grok/Devin via --prompt-file.",
+    "  Omit --operation for a text call; image-analyze, media-analyze and image-generate must be explicit.",
+    "  Codex audio/video --input (media-analyze or image-analyze) runs codex app-server --stdio (localImage + localAudio)",
+    "  and requires an explicit --model whose catalog entry advertises audio input_modalities (for example --model astra).",
+    `  Codex has no native video input: video inspection is ${CODEX_VIDEO_DISCLOSURE} (ffprobe/ffmpeg extracts up to`,
+    "  8 scene-change keyframes, supplementing with uniform frames only when fewer than 2 scenes appear, plus a 64 kbps",
+    "  mono MP3 audio track into an isolated temporary folder removed on exit), recorded as mediaInspection in both receipts",
+    `  (pure audio inputs record ${CODEX_AUDIO_DISCLOSURE}). Static-image-only Codex calls keep codex exec -i.`,
+    "  Grok image-generate works when --mode is omitted (explicit --mode, image-analyze and media-analyze are rejected); verify the output file.",
+    "  Omission is never read as an image or media call: an omitted operation with --input is rejected, not inferred.",
     // The sibling above taught its own omission and this one did not, so a caller who
     // read that line reached for --mode default and got a validation error instead.
     // What each mode does per vendor is further down; this is only what omitting means.
@@ -739,6 +749,11 @@ function catalogRecord(vendor, value) {
       canonical,
       aliases: uniqueStrings([canonical, ...value.aliases]),
       efforts: uniqueStrings(value.efforts ?? []).map(normalizeEffort),
+      ...(Array.isArray(value.inputModalities)
+        ? { inputModalities: uniqueStrings(value.inputModalities).map((m) => m.toLowerCase()) }
+        : Array.isArray(value.input_modalities)
+          ? { inputModalities: uniqueStrings(value.input_modalities).map((m) => m.toLowerCase()) }
+          : {}),
       family: value.family ? normalizeModelKey(value.family) : undefined,
       latestAlias: value.latestAlias ? normalizeModelKey(value.latestAlias) : null,
     };
@@ -752,6 +767,9 @@ function catalogRecord(vendor, value) {
       canonical,
       aliases: uniqueStrings([canonical, value.display_name, withoutProvider, lastPart && !/^\d+$/.test(lastPart) ? lastPart : ""]),
       efforts: uniqueStrings((value.supported_reasoning_levels ?? []).map((row) => row?.effort)).map(normalizeEffort),
+      ...(Array.isArray(value.input_modalities)
+        ? { inputModalities: uniqueStrings(value.input_modalities).map((m) => m.toLowerCase()) }
+        : {}),
     };
   }
   if (vendor === "agy") {
@@ -1152,6 +1170,66 @@ function validateModelValue(model) {
   }
 }
 
+const SUPPORTED_CODEX_ANALYZE_EXTENSIONS = Object.freeze([
+  ...CODEX_IMAGE_EXTENSIONS,
+  ...CODEX_DIRECT_AUDIO_EXTENSIONS,
+  ...CODEX_TRANSCODE_AUDIO_EXTENSIONS,
+  ...CODEX_VIDEO_EXTENSIONS,
+]);
+
+function assertCodexAudioModality(model, deps = {}) {
+  if (!model) {
+    throw new CliError("codex audio/video inspection requires an explicit --model whose catalog entry advertises audio input_modalities (for example --model astra)");
+  }
+  let catalog = [];
+  try { catalog = availableVendorCatalog("codex", deps, true); } catch { catalog = []; }
+  if (catalog.length === 0) {
+    throw new CliError(`codex model catalog is unavailable to verify audio input_modalities for --model ${model}`);
+  }
+  const lowered = model.toLowerCase();
+  let matched = catalog.find((record) => record.canonical.toLowerCase() === lowered);
+  if (!matched) {
+    const winners = winningMatches(rankedCatalogMatches(model, "codex", catalog).filter((m) => m.boundary !== "variant"));
+    const uniqueCanonicals = [...new Set(winners.map((m) => m.model))];
+    if (uniqueCanonicals.length === 1) matched = winners[0].record;
+  }
+  if (!matched || !Array.isArray(matched.inputModalities) || !matched.inputModalities.includes("audio")) {
+    const advertised = matched && Array.isArray(matched.inputModalities)
+      ? `${matched.canonical} advertises [${matched.inputModalities.join(", ")}]`
+      : `${model} has no catalogued audio input_modalities`;
+    throw new CliError(`codex audio/video inspection requires a model with audio input_modalities; ${advertised} (try --model astra)`);
+  }
+}
+
+function validateCodexAnalyzeInputs(options, deps = {}) {
+  const inputs = options.inputs ?? [];
+  if (inputs.length === 0) throw new CliError(`${options.operation} requires at least one --input`);
+  if (inputs.length > MAX_CODEX_MEDIA_IMAGES) {
+    throw new CliError(`codex ${options.operation} accepts at most ${MAX_CODEX_MEDIA_IMAGES} --input files`);
+  }
+  const needsAppServer = codexNeedsAppServer(options);
+  for (const input of inputs) {
+    assertRegularFile(input, "input");
+    const kind = classifyCodexMediaExtension(input);
+    if (!kind) {
+      throw new CliError(`unsupported codex ${options.operation} --input extension for ${basename(input)} (supported: ${SUPPORTED_CODEX_ANALYZE_EXTENSIONS.join(", ")})`);
+    }
+    const size = statSync(input).size;
+    if (kind === "image") {
+      if (needsAppServer && size <= 0) throw new CliError(`input must not be empty: ${input}`);
+      if (size > MAX_CODEX_INLINE_MEDIA_BYTES) {
+        throw new CliError(`image --input exceeds 20MB inline limit: ${basename(input)}`);
+      }
+    } else {
+      if (size <= 0) throw new CliError(`media --input must not be empty: ${input}`);
+      if (size > MAX_CODEX_MEDIA_SOURCE_BYTES) {
+        throw new CliError(`media --input exceeds 512MB source limit: ${basename(input)}`);
+      }
+    }
+  }
+  if (needsAppServer) assertCodexAudioModality(options.model, deps);
+}
+
 export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
   const raw = { inputs: [] };
   const seen = new Set();
@@ -1288,10 +1366,11 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
       throw new CliError(`invalid --effort: ${effort} (${vendor} accepts ${allowedEffort.join(", ")})`);
     }
   }
-  if (operation === "image-analyze") {
-    if (inputs.length === 0) throw new CliError("image-analyze requires at least one --input");
+  if (isAnalyzeOperation(operation)) {
+    if (inputs.length === 0) throw new CliError(`${operation} requires at least one --input`);
     for (const input of inputs) assertRegularFile(input, "input");
-  } else if (inputs.length > 0) throw new CliError("--input is supported only for image-analyze");
+    if (vendor === "codex") validateCodexAnalyzeInputs({ vendor, operation, model, inputs }, deps);
+  } else if (inputs.length > 0) throw new CliError("--input is supported only for image-analyze or media-analyze");
   // The rejection names the flag the caller actually used and the token that
   // failed: a twelve-line token file gives the caller nothing to bisect by, and
   // this error adds only the flag, position and value (usage describes the token format).
@@ -1527,13 +1606,27 @@ function lastTokenCount(data) {
   }
   return last;
 }
-function usageFromTokenCount(payload) {
+function rolloutObservedModels(data) {
+  const models = [];
+  for (const line of data.split(/\r?\n/)) {
+    try {
+      const event = JSON.parse(line);
+      const raw = event?.type === "token_usage_record" && typeof event?.payload?.model === "string"
+        ? stripModelDecoration(event.payload.model)
+        : "";
+      if (raw && !/[\x00-\x1f\x7f]/.test(raw) && !models.includes(raw) && models.length < 16) models.push(raw);
+    } catch { /* Ignore partial JSONL lines. */ }
+  }
+  return models;
+}
+function usageFromTokenCount(payload, actualModels = []) {
   const usage = payload?.info?.total_token_usage;
   const values = [usage?.input_tokens, usage?.cached_input_tokens, usage?.output_tokens, usage?.reasoning_output_tokens, usage?.total_tokens];
   if (!values.every(Number.isFinite)) return null;
   const optionalNumber = (value) => Number.isFinite(value) ? value : null;
   return {
     source: "codex-rollout",
+    ...(actualModels.length > 0 ? { actualModels } : {}),
     inputTokens: usage.input_tokens,
     cachedInputTokens: usage.cached_input_tokens,
     outputTokens: usage.output_tokens,
@@ -1699,12 +1792,16 @@ function collectVendorUsage(options, invoked, env, observation) {
   }
   if (options.vendor === "devin") return inspectDevinTranscript(options);
   if (options.vendor !== "codex") return { usage: null, status: "unsupported-vendor" };
-  if (!options.err) return { usage: null, status: "no-err-file" };
+  const explicitSessionId = observation?.sessionId && SESSION_ID.test(observation.sessionId) ? observation.sessionId : null;
+  if (!explicitSessionId && !options.err) return { usage: null, status: "no-err-file" };
   let result = { usage: null, status: "no-session-id", retry: true };
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const stderr = readBoundedRegularFile(options.err);
-    if (stderr.status) return { usage: null, status: stderr.status };
-    const sessionId = lastSessionId(stderr.data);
+    let sessionId = explicitSessionId;
+    if (!sessionId) {
+      const stderr = readBoundedRegularFile(options.err);
+      if (stderr.status) return { usage: null, status: stderr.status };
+      sessionId = lastSessionId(stderr.data);
+    }
     if (!sessionId) result = { usage: null, status: "no-session-id", retry: true };
     else {
       const root = env.CODEX_HOME?.trim() || join(homedir(), ".codex");
@@ -1718,7 +1815,7 @@ function collectVendorUsage(options, invoked, env, observation) {
         const tokenCount = lastTokenCount(rollout.data);
         if (!tokenCount) result = { usage: null, status: "no-token-count", retry: true };
         else {
-          const usage = usageFromTokenCount(tokenCount);
+          const usage = usageFromTokenCount(tokenCount, rolloutObservedModels(rollout.data));
           return usage ? { usage, status: "ok" } : { usage: null, status: "invalid-token-fields" };
         }
       }
@@ -1767,7 +1864,8 @@ function writeReceipt(stderr, options, exit, startedAt, invoked, outputCheckStat
   catch { /* Validation errors still need a receipt with an explicit invalid mode. */ }
   try { inputProfile = effectiveInputProfile({ ...options, mode: requestedMode }); }
   catch { /* Validation errors still need a receipt with an explicit invalid profile. */ }
-  stderr.write(`[dispatch] vendor=${options.vendor} op=${options.operation} mode=${requestedMode}/${effectiveMode} model=${redactNullable(options.model, env) ?? "-"} exit=${exit} duration=${duration}s\n`);
+  const mediaSuffix = options.mediaInspection?.disclosure ? ` media=${JSON.stringify(options.mediaInspection.disclosure)}` : "";
+  stderr.write(`[dispatch] vendor=${options.vendor} op=${options.operation} mode=${requestedMode}/${effectiveMode} model=${redactNullable(options.model, env) ?? "-"} exit=${exit} duration=${duration}s${mediaSuffix}\n`);
   try {
     const receipt = receiptPath(env, sinks);
     if (!receipt) return;
@@ -1820,6 +1918,7 @@ function writeReceipt(stderr, options, exit, startedAt, invoked, outputCheckStat
       ...(options.worktreeObservation ? { worktreeObservation: options.worktreeObservation } : {}),
       ...(options.permissionMode ? { permissionMode: options.permissionMode } : {}),
       ...(options.vendorDenial ? { vendorDenial: options.vendorDenial } : {}),
+      ...(options.mediaInspection ? { mediaInspection: options.mediaInspection } : {}),
       attempts: invoked ? 1 : 0,
       attemptWaitsMs: invoked ? [0] : [],
       successfulAttempt: invoked && exit === 0 ? 1 : null,
@@ -1883,6 +1982,7 @@ function writePortableReceipt(stderr, options, exit, startedAt, invoked, outputC
       } : null,
       options.permissionMode ?? null,
       options.vendorDenial ?? null,
+      options.mediaInspection ?? null,
     );
     appendPortableReceipt(target, record);
   } catch {
@@ -2103,14 +2203,571 @@ function defaultForceKill(child) {
 }
 
 const OWNED_DEVIN_TEMP_ROOT = Symbol("ownedDevinTempRoot");
-function prepareVendorRun(options) {
+const OWNED_CODEX_MEDIA_TEMP_ROOT = Symbol("ownedCodexMediaTempRoot");
+const CODEX_MEDIA_TEMP_PREFIX = "second-opinion-codex-media-";
+const CODEX_MEDIA_OWNER = "second-opinion";
+const CODEX_MEDIA_OMISSION_RE = /\b(?:audio|image) content omitted\b|could not read the local (?:audio|image)|cannot attach audio/i;
+
+function initialCodexMediaInspection(options) {
+  if (!codexNeedsAppServer(options)) return undefined;
+  const hasVideo = (options.inputs ?? []).some((input) => classifyCodexMediaExtension(input) === "video");
+  return hasVideo
+    ? { mode: "video-keyframes-audio", disclosure: CODEX_VIDEO_DISCLOSURE, keyframesExtracted: 0, audioAttached: false }
+    : { mode: "native-audio", disclosure: CODEX_AUDIO_DISCLOSURE, keyframesExtracted: 0, audioAttached: false };
+}
+
+// 임시 미디어 추출 폴더 삭제 가드: baseTmpDir 직계 자식이면서 접두사와 .owner 표식이
+// 모두 일치하는 실제 디렉터리만 제거하고, 경계 밖 경로는 0개 삭제한 채 즉시 거부한다.
+export function cleanupCodexMediaTempRoot(targetDir, baseTmpDir = tmpdir()) {
+  if (typeof targetDir !== "string" || !targetDir.trim() || !isAbsolute(targetDir)) {
+    return { removed: false, reason: "non-absolute-target" };
+  }
+  if (targetDir.split(/[\\/]+/).includes("..")) {
+    return { removed: false, reason: "traversal-segment" };
+  }
+  if (typeof baseTmpDir !== "string" || !baseTmpDir.trim() || !isAbsolute(baseTmpDir)) {
+    return { removed: false, reason: "invalid-base-tmpdir" };
+  }
+  const resolvedBase = resolve(baseTmpDir);
+  const resolvedTarget = resolve(targetDir);
+  const rootPath = parsePath(resolvedTarget).root;
+  if (
+    samePath(resolvedTarget, rootPath)
+    || samePath(resolvedTarget, resolvedBase)
+    || samePath(resolvedTarget, resolve(homedir()))
+    || samePath(resolvedTarget, resolve(process.cwd()))
+  ) {
+    return { removed: false, reason: "protected-root" };
+  }
+  if (!samePath(dirname(resolvedTarget), resolvedBase)) {
+    return { removed: false, reason: "outside-base-tmpdir" };
+  }
+  const folderName = basename(resolvedTarget);
+  if (!folderName.startsWith(CODEX_MEDIA_TEMP_PREFIX) || folderName.length <= CODEX_MEDIA_TEMP_PREFIX.length) {
+    return { removed: false, reason: "prefix-mismatch" };
+  }
+  const stat = lstatSync(resolvedTarget, { throwIfNoEntry: false });
+  if (!stat) return { removed: false, reason: "missing" };
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    return { removed: false, reason: "not-real-directory" };
+  }
+  const ownerFile = join(resolvedTarget, ".owner");
+  const ownerStat = lstatSync(ownerFile, { throwIfNoEntry: false });
+  if (!ownerStat || ownerStat.isSymbolicLink() || !ownerStat.isFile() || ownerStat.size > 256) {
+    return { removed: false, reason: "missing-owner" };
+  }
+  let firstLine = "";
+  try { firstLine = readFileSync(ownerFile, "utf8").split(/\r?\n/)[0].trim(); } catch { return { removed: false, reason: "unreadable-owner" }; }
+  if (firstLine !== CODEX_MEDIA_OWNER) {
+    return { removed: false, reason: "owner-mismatch" };
+  }
+  rmSync(resolvedTarget, { recursive: true, force: true });
+  return { removed: true };
+}
+
+function runMediaTool(spawnSyncImpl, tool, args, actionLabel) {
+  const result = spawnSyncImpl(tool, args, {
+    shell: false,
+    windowsHide: true,
+    encoding: "utf8",
+    timeout: 120_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (result?.error) {
+    if (result.error.code === "ENOENT") {
+      throw new PolicyError("executable_not_found", `executable_not_found: ${tool} is required for Codex video/transcoded-audio analysis`);
+    }
+    throw new PolicyError("invalid_media", `invalid_media: ${tool} failed during ${actionLabel} (${result.error.code ?? result.error.message})`);
+  }
+  if (result?.status !== 0) {
+    const firstErr = String(result?.stderr ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1) ?? `exit ${result?.status}`;
+    throw new PolicyError("invalid_media", `invalid_media: ${tool} failed during ${actionLabel} (${firstErr.slice(0, 160)})`);
+  }
+  return result;
+}
+
+function probeMediaStreams(spawnSyncImpl, inputPath) {
+  const result = runMediaTool(spawnSyncImpl, "ffprobe", [
+    "-v", "error",
+    "-show_entries", "stream=codec_type",
+    "-show_entries", "format=duration",
+    "-of", "json",
+    inputPath,
+  ], `probing ${basename(inputPath)}`);
+  let payload;
+  try { payload = JSON.parse(String(result.stdout ?? "{}")); }
+  catch { throw new PolicyError("invalid_media", `invalid_media: ffprobe returned invalid JSON for ${basename(inputPath)}`); }
+  const streams = Array.isArray(payload?.streams) ? payload.streams : [];
+  const hasVideo = streams.some((stream) => stream?.codec_type === "video");
+  const hasAudio = streams.some((stream) => stream?.codec_type === "audio");
+  const rawDuration = Number(payload?.format?.duration);
+  const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 0;
+  if (!hasVideo && !hasAudio) {
+    throw new PolicyError("invalid_media", `invalid_media: ${basename(inputPath)} contains neither video nor audio streams`);
+  }
+  return { hasVideo, hasAudio, durationSec };
+}
+
+function parseShowinfoTimestamps(stderrText) {
+  const times = [];
+  const pattern = /pts_time:([0-9]+(?:\.[0-9]+)?)/g;
+  let match;
+  while ((match = pattern.exec(String(stderrText ?? ""))) !== null) {
+    const value = Number(match[1]);
+    if (Number.isFinite(value) && value >= 0) times.push(value);
+  }
+  return times;
+}
+
+function listExtractedFrames(dir, prefix) {
+  return readdirSync(dir)
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".jpg"))
+    .sort()
+    .map((name) => join(dir, name));
+}
+
+function prepareCodexMediaRun(options, deps = {}) {
+  const initialInspection = initialCodexMediaInspection(options);
+  if (!initialInspection) return options;
+  if (options.dryRun) return { ...options, mediaInspection: initialInspection };
+  const spawnSyncImpl = deps.spawnSync ?? spawnSync;
+  const baseTmpDir = resolve(deps.baseTmpDir ?? tmpdir());
+  let mediaTempRoot = null;
+  const ensureMediaTempRoot = () => {
+    if (!mediaTempRoot) {
+      mkdirSync(baseTmpDir, { recursive: true });
+      mediaTempRoot = mkdtempSync(join(baseTmpDir, CODEX_MEDIA_TEMP_PREFIX));
+      writeFileSync(join(mediaTempRoot, ".owner"), `${CODEX_MEDIA_OWNER}\n`, "utf8");
+    }
+    return mediaTempRoot;
+  };
+  try {
+    const codexTurnInputs = [];
+    const manifestLines = [];
+    let totalImages = 0;
+    let totalKeyframes = 0;
+    let audioAttached = false;
+    let sawVideoStream = false;
+
+    for (let index = 0; index < options.inputs.length; index += 1) {
+      const inputPath = options.inputs[index];
+      const kind = classifyCodexMediaExtension(inputPath);
+      const size = statSync(inputPath).size;
+
+      if (kind === "image") {
+        if (size <= 0 || size > MAX_CODEX_INLINE_MEDIA_BYTES) {
+          throw new PolicyError("invalid_media", `invalid_media: image ${basename(inputPath)} must be between 1B and 20MB`);
+        }
+        totalImages += 1;
+        if (totalImages > MAX_CODEX_MEDIA_IMAGES) {
+          throw new PolicyError("invalid_media", `invalid_media: total attached images/keyframes cannot exceed ${MAX_CODEX_MEDIA_IMAGES}`);
+        }
+        codexTurnInputs.push({ type: "localImage", path: inputPath });
+        continue;
+      }
+
+      if (kind === "direct-audio" && size <= MAX_CODEX_INLINE_MEDIA_BYTES) {
+        if (size <= 0) throw new PolicyError("invalid_media", `invalid_media: audio ${basename(inputPath)} is empty`);
+        codexTurnInputs.push({ type: "localAudio", path: inputPath });
+        audioAttached = true;
+        continue;
+      }
+
+      if (kind === "transcode-audio" || (kind === "direct-audio" && size > MAX_CODEX_INLINE_MEDIA_BYTES)) {
+        const dir = ensureMediaTempRoot();
+        const outAudio = join(dir, `a${index}-audio.mp3`);
+        runMediaTool(spawnSyncImpl, "ffmpeg", [
+          "-hide_banner", "-nostdin", "-y", "-i", inputPath,
+          "-vn", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "64k",
+          outAudio,
+        ], `transcoding audio ${basename(inputPath)}`);
+        const outSize = statSync(outAudio, { throwIfNoEntry: false })?.size ?? 0;
+        if (outSize <= 0) throw new PolicyError("invalid_media", `invalid_media: transcoded audio is empty for ${basename(inputPath)}`);
+        if (outSize > MAX_CODEX_INLINE_MEDIA_BYTES) {
+          throw new PolicyError("invalid_media", `invalid_media: transcoded audio exceeds 20MB limit for ${basename(inputPath)}`);
+        }
+        codexTurnInputs.push({ type: "localAudio", path: outAudio });
+        audioAttached = true;
+        continue;
+      }
+
+      // kind === "video" (.mp4/.mov/.mkv/.webm/.avi/.m4v)
+      const { hasVideo, hasAudio, durationSec } = probeMediaStreams(spawnSyncImpl, inputPath);
+      if (!hasVideo && hasAudio) {
+        if (inputPath.toLowerCase().endsWith(".webm") && size <= MAX_CODEX_INLINE_MEDIA_BYTES) {
+          codexTurnInputs.push({ type: "localAudio", path: inputPath });
+        } else {
+          const dir = ensureMediaTempRoot();
+          const outAudio = join(dir, `a${index}-audio.mp3`);
+          runMediaTool(spawnSyncImpl, "ffmpeg", [
+            "-hide_banner", "-nostdin", "-y", "-i", inputPath,
+            "-vn", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "64k",
+            outAudio,
+          ], `extracting audio ${basename(inputPath)}`);
+          const outSize = statSync(outAudio, { throwIfNoEntry: false })?.size ?? 0;
+          if (outSize <= 0 || outSize > MAX_CODEX_INLINE_MEDIA_BYTES) {
+            throw new PolicyError("invalid_media", `invalid_media: extracted audio out of bounds for ${basename(inputPath)}`);
+          }
+          codexTurnInputs.push({ type: "localAudio", path: outAudio });
+        }
+        audioAttached = true;
+        continue;
+      }
+
+      sawVideoStream = true;
+      const dir = ensureMediaTempRoot();
+      const maxFrames = Math.min(MAX_CODEX_VIDEO_KEYFRAMES, MAX_CODEX_MEDIA_IMAGES - totalImages);
+      if (maxFrames < 1) {
+        throw new PolicyError("invalid_media", `invalid_media: total attached images/keyframes cannot exceed ${MAX_CODEX_MEDIA_IMAGES}`);
+      }
+
+      // 1차: 장면 전환 우선 추출 (첫 프레임 + scene > 0.25, 최대 8장)
+      const scenePrefix = `v${index}-scene-`;
+      const sceneResult = runMediaTool(spawnSyncImpl, "ffmpeg", [
+        "-hide_banner", "-nostdin", "-y", "-i", inputPath, "-an",
+        "-vf", "select='eq(n\\,0)+gt(scene\\,0.25)',scale='min(1280\\,iw)':-2,showinfo",
+        "-fps_mode", "vfr", "-frames:v", String(maxFrames), "-q:v", "3",
+        join(dir, `${scenePrefix}%02d.jpg`),
+      ], `extracting scene keyframes from ${basename(inputPath)}`);
+      let frames = listExtractedFrames(dir, scenePrefix);
+      let timestamps = parseShowinfoTimestamps(sceneResult.stderr);
+
+      // 2차: 장면 전환 프레임이 2장 미만인 정적/완만 클립에서만 균등 간격 프레임으로 보충 (최대 8장)
+      if (frames.length < 2 && maxFrames >= 2) {
+        const uniformPrefix = `v${index}-uniform-`;
+        const fps = durationSec > 0 ? Math.min(4, maxFrames / Math.max(durationSec, 0.25)) : 1;
+        const uniformResult = runMediaTool(spawnSyncImpl, "ffmpeg", [
+          "-hide_banner", "-nostdin", "-y", "-i", inputPath, "-an",
+          "-vf", `fps=${fps.toFixed(6)},scale='min(1280\\,iw)':-2,showinfo`,
+          "-frames:v", String(maxFrames), "-q:v", "3",
+          join(dir, `${uniformPrefix}%02d.jpg`),
+        ], `extracting uniform keyframes from ${basename(inputPath)}`);
+        const uniformFrames = listExtractedFrames(dir, uniformPrefix);
+        if (uniformFrames.length >= frames.length && uniformFrames.length > 0) {
+          for (const oldFrame of frames) { try { unlinkSync(oldFrame); } catch { /* ignore */ } }
+          frames = uniformFrames;
+          timestamps = parseShowinfoTimestamps(uniformResult.stderr);
+        } else {
+          for (const unused of uniformFrames) { try { unlinkSync(unused); } catch { /* ignore */ } }
+        }
+      }
+
+      if (frames.length === 0) {
+        const singlePath = join(dir, `v${index}-fallback-01.jpg`);
+        runMediaTool(spawnSyncImpl, "ffmpeg", [
+          "-hide_banner", "-nostdin", "-y", "-i", inputPath, "-an",
+          "-vf", "scale='min(1280\\,iw)':-2", "-frames:v", "1", "-q:v", "3",
+          singlePath,
+        ], `extracting first frame from ${basename(inputPath)}`);
+        if (statSync(singlePath, { throwIfNoEntry: false })?.size > 0) {
+          frames = [singlePath];
+          timestamps = [0];
+        }
+      }
+      if (frames.length === 0) {
+        throw new PolicyError("invalid_media", `invalid_media: ffmpeg extracted 0 keyframes from ${basename(inputPath)}`);
+      }
+      for (const framePath of frames) {
+        const frameSize = statSync(framePath, { throwIfNoEntry: false })?.size ?? 0;
+        if (frameSize <= 0 || frameSize > MAX_CODEX_INLINE_MEDIA_BYTES) {
+          throw new PolicyError("invalid_media", `invalid_media: extracted keyframe size out of bounds for ${basename(inputPath)}`);
+        }
+        codexTurnInputs.push({ type: "localImage", path: framePath });
+      }
+      totalImages += frames.length;
+      totalKeyframes += frames.length;
+
+      if (hasAudio) {
+        const outAudio = join(dir, `v${index}-audio.mp3`);
+        runMediaTool(spawnSyncImpl, "ffmpeg", [
+          "-hide_banner", "-nostdin", "-y", "-i", inputPath,
+          "-vn", "-ac", "1", "-ar", "24000", "-c:a", "libmp3lame", "-b:a", "64k",
+          outAudio,
+        ], `extracting audio track from ${basename(inputPath)}`);
+        const outSize = statSync(outAudio, { throwIfNoEntry: false })?.size ?? 0;
+        if (outSize <= 0) throw new PolicyError("invalid_media", `invalid_media: extracted audio track is empty for ${basename(inputPath)}`);
+        if (outSize > MAX_CODEX_INLINE_MEDIA_BYTES) {
+          throw new PolicyError("invalid_media", `invalid_media: extracted audio track exceeds 20MB limit for ${basename(inputPath)}`);
+        }
+        codexTurnInputs.push({ type: "localAudio", path: outAudio });
+        audioAttached = true;
+      }
+
+      const timeLabels = frames.map((_, idx) => Number.isFinite(timestamps[idx]) ? `~${timestamps[idx].toFixed(2)}s` : `#${idx + 1}`).join(", ");
+      const durationLabel = durationSec > 0 ? `, duration ${durationSec.toFixed(2)}s` : "";
+      const audioLabel = hasAudio ? "extracted audio track attached (mono 24kHz 64kbps MP3)" : "audio: none (silent video)";
+      manifestLines.push(`- input #${index + 1} (${basename(inputPath)}${durationLabel}): ${frames.length} keyframe(s) [${timeLabels}], ${audioLabel}`);
+    }
+
+    const mediaInspection = sawVideoStream
+      ? { mode: "video-keyframes-audio", disclosure: CODEX_VIDEO_DISCLOSURE, keyframesExtracted: totalKeyframes, audioAttached }
+      : { mode: "native-audio", disclosure: CODEX_AUDIO_DISCLOSURE, keyframesExtracted: 0, audioAttached };
+    const codexMediaManifest = sawVideoStream
+      ? `[${CODEX_VIDEO_DISCLOSURE}]\nMedia attachment manifest:\n${manifestLines.join("\n")}`
+      : null;
+
+    return {
+      ...options,
+      mediaInspection,
+      codexTurnInputs,
+      codexMediaManifest,
+      ...(mediaTempRoot ? { codexMediaTempRoot: mediaTempRoot, codexMediaBaseTmpDir: baseTmpDir, [OWNED_CODEX_MEDIA_TEMP_ROOT]: true } : {}),
+    };
+  } catch (error) {
+    if (mediaTempRoot) cleanupCodexMediaTempRoot(mediaTempRoot, baseTmpDir);
+    throw error;
+  }
+}
+
+function detectCodexMediaOmission(text) {
+  if (typeof text !== "string" || !text) return null;
+  const match = CODEX_MEDIA_OMISSION_RE.exec(text);
+  return match ? match[0] : null;
+}
+
+// codex app-server --stdio 비대화형 단일 턴 JSON-RPC 클라이언트.
+function createCodexAppServerSession({ options, briefText, sendLine, closeStdin, onSessionId, onTurnDone }) {
+  let pending = [];
+  let pendingBytes = 0;
+  let skipping = false;
+  let lastServerError = null;
+  const finalAnswerTexts = [];
+  const allAgentTexts = [];
+  const deltaChunks = [];
+  const session = {
+    threadId: null,
+    turnCompleted: false,
+    turnStatus: null,
+    turnErrorMessage: null,
+    omissionWarning: null,
+    protocolError: null,
+    start,
+    push,
+    end,
+    finalText,
+  };
+
+  function sendJson(payload) {
+    sendLine(`${JSON.stringify(payload)}\n`);
+  }
+
+  function failProtocol(message) {
+    if (!session.protocolError) session.protocolError = message;
+    closeStdin();
+    onTurnDone?.();
+  }
+
+  function recordOmissionCandidate(text) {
+    if (session.omissionWarning) return;
+    const hit = detectCodexMediaOmission(text);
+    if (hit) session.omissionWarning = hit;
+  }
+
+  function start() {
+    sendJson({
+      id: 1,
+      method: "initialize",
+      params: {
+        clientInfo: { name: "second-opinion", version: "0.9.29" },
+        capabilities: { experimentalApi: false },
+      },
+    });
+  }
+
+  function handleServerRequest(msg) {
+    const method = msg.method;
+    if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
+      sendJson({ id: msg.id, result: { decision: "decline" } });
+    } else if (method === "item/tool/requestUserInput") {
+      sendJson({ id: msg.id, result: { answers: {} } });
+    } else if (method === "execCommandApproval" || method === "applyPatchApproval") {
+      sendJson({ id: msg.id, result: { decision: "denied" } });
+    } else {
+      sendJson({ id: msg.id, error: { code: -32000, message: "headless media dispatch declines interactive server requests" } });
+    }
+  }
+
+  function extractItemTexts(items) {
+    if (!Array.isArray(items)) return [];
+    const texts = [];
+    for (const item of items) {
+      if (item?.type === "agentMessage" && typeof item.text === "string" && item.text.length > 0) {
+        texts.push(item.text);
+      }
+    }
+    return texts;
+  }
+
+  let turnItemsFallback = [];
+
+  function handleLine(lineBuf) {
+    let msg;
+    try { msg = JSON.parse(lineBuf.toString("utf8")); }
+    catch { return; }
+    if (!msg || typeof msg !== "object") return;
+
+    // 양방향 ServerRequest (method + id 모두 존재)
+    if (typeof msg.method === "string" && Object.hasOwn(msg, "id") && msg.id !== undefined) {
+      handleServerRequest(msg);
+      return;
+    }
+
+    // 클라이언트 요청(id 1, 2, 3)에 대한 응답
+    if (Object.hasOwn(msg, "id") && typeof msg.method !== "string") {
+      if (msg.error) {
+        failProtocol(`${msg.error.message ?? `rpc error ${msg.error.code ?? ""}`}`.trim());
+        return;
+      }
+      if (msg.id === 1) {
+        sendJson({ method: "initialized" });
+        const blockDocs = options.hostDocs === "blocked"
+          || (Array.isArray(options.hostIsolation?.argv) && options.hostIsolation.argv.includes("project_doc_max_bytes=0"));
+        sendJson({
+          id: 2,
+          method: "thread/start",
+          params: {
+            cwd: options.cwd,
+            ...(options.model ? { model: options.model } : {}),
+            ...(blockDocs ? { config: { project_doc_max_bytes: 0 } } : {}),
+            ephemeral: false,
+          },
+        });
+        return;
+      }
+      if (msg.id === 2) {
+        const tid = typeof msg.result?.thread?.id === "string" ? msg.result.thread.id.trim() : "";
+        if (!tid) {
+          failProtocol("thread/start returned no thread.id");
+          return;
+        }
+        session.threadId = tid;
+        onSessionId?.(tid);
+        const promptText = options.codexMediaManifest
+          ? `${options.codexMediaManifest}\n\n${briefText}`
+          : briefText;
+        sendJson({
+          id: 3,
+          method: "turn/start",
+          params: {
+            threadId: tid,
+            cwd: options.cwd,
+            ...(options.model ? { model: options.model } : {}),
+            ...(options.effort ? { effort: options.effort } : {}),
+            input: [...(options.codexTurnInputs ?? []), { type: "text", text: promptText }],
+          },
+        });
+        return;
+      }
+      if (msg.id === 3) return;
+    }
+
+    // 서버 알림 (method만 존재)
+    if (typeof msg.method !== "string") return;
+    const method = msg.method;
+    const params = msg.params;
+
+    if (method === "warning" || method === "configWarning" || method === "error") {
+      const candidate = typeof params?.message === "string" ? params.message
+        : typeof params?.warning === "string" ? params.warning
+          : typeof params?.error?.message === "string" ? params.error.message
+            : JSON.stringify(params ?? "");
+      recordOmissionCandidate(candidate);
+    }
+
+    if (method === "error" && params?.willRetry !== true) {
+      const errText = params?.error?.message ?? params?.message;
+      if (typeof errText === "string" && errText.trim()) lastServerError = errText.trim();
+      return;
+    }
+    if (method === "item/agentMessage/delta") {
+      if (typeof params?.delta === "string") deltaChunks.push(params.delta);
+      return;
+    }
+    if (method === "item/completed") {
+      const item = params?.item;
+      if (item?.type === "agentMessage" && typeof item.text === "string" && item.text.length > 0) {
+        allAgentTexts.push(item.text);
+        if (item.phase === "final_answer") finalAnswerTexts.push(item.text);
+      }
+      return;
+    }
+    if (method === "turn/completed") {
+      session.turnCompleted = true;
+      session.turnStatus = typeof params?.turn?.status === "string" ? params.turn.status : "completed";
+      const turnErr = params?.turn?.error?.message;
+      if (typeof turnErr === "string" && turnErr.trim()) {
+        recordOmissionCandidate(turnErr);
+        session.turnErrorMessage = turnErr.trim();
+      } else {
+        session.turnErrorMessage = lastServerError;
+      }
+      turnItemsFallback = extractItemTexts(params?.turn?.items);
+      closeStdin();
+      onTurnDone?.();
+    }
+  }
+
+  function push(chunk) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    let offset = 0;
+    while (offset < buf.length) {
+      const newline = buf.indexOf(0x0a, offset);
+      const endIndex = newline === -1 ? buf.length : newline;
+      const slice = buf.subarray(offset, endIndex);
+      if (!skipping) {
+        if (pendingBytes + slice.length > MAX_VENDOR_USAGE_BYTES) {
+          pending = [];
+          pendingBytes = 0;
+          skipping = true;
+          session.protocolError ??= "app-server JSON-RPC line exceeded size limit";
+        } else if (slice.length > 0) {
+          pending.push(slice);
+          pendingBytes += slice.length;
+        }
+      }
+      if (newline === -1) break;
+      if (skipping) skipping = false;
+      else {
+        const line = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingBytes);
+        pending = [];
+        pendingBytes = 0;
+        handleLine(line);
+      }
+      offset = newline + 1;
+    }
+  }
+
+  function end() {
+    if (!skipping && pendingBytes > 0) {
+      const line = pending.length === 1 ? pending[0] : Buffer.concat(pending, pendingBytes);
+      pending = [];
+      pendingBytes = 0;
+      handleLine(line);
+    }
+  }
+
+  function finalText() {
+    if (finalAnswerTexts.length > 0) return finalAnswerTexts.join("\n\n");
+    if (allAgentTexts.length > 0) return allAgentTexts.join("\n\n");
+    if (turnItemsFallback.length > 0) return turnItemsFallback.join("\n\n");
+    return deltaChunks.join("");
+  }
+
+  return session;
+}
+
+function prepareVendorRun(options, deps = {}) {
+  if (codexNeedsAppServer(options)) return prepareCodexMediaRun(options, deps);
   if (options.vendor !== "devin" || options.devinTranscript) return options;
   const devinTempRoot = mkdtempSync(join(tmpdir(), "second-opinion-devin-"));
   return { ...options, devinTempRoot, devinTranscript: join(devinTempRoot, "conversation.json"), [OWNED_DEVIN_TEMP_ROOT]: true };
 }
 
 function cleanupVendorRun(options) {
-  if (!options[OWNED_DEVIN_TEMP_ROOT] || !options.devinTempRoot) return;
+  if (options?.[OWNED_CODEX_MEDIA_TEMP_ROOT] && options.codexMediaTempRoot) {
+    try { cleanupCodexMediaTempRoot(options.codexMediaTempRoot, options.codexMediaBaseTmpDir ?? tmpdir()); } catch { /* best effort */ }
+  }
+  if (!options?.[OWNED_DEVIN_TEMP_ROOT] || !options.devinTempRoot) return;
   try { rmSync(options.devinTempRoot, { recursive: true, force: true }); } catch { /* best effort */ }
 }
 
@@ -2459,8 +3116,10 @@ export async function run(options, deps = { spawn }) {
     }
   }
   const expectedOutputTokens = options.expectOutputs ?? [];
+  const initialMediaInspection = initialCodexMediaInspection(options);
   options = {
     ...options,
+    ...(initialMediaInspection ? { mediaInspection: options.mediaInspection ?? initialMediaInspection } : {}),
     outputChecks: expectedOutputTokens.length
       ? expectedOutputTokens.map((token) => ({ token, status: "missing" }))
       : null,
@@ -2505,11 +3164,14 @@ export async function run(options, deps = { spawn }) {
   const isGitRepo = options.isGitRepo ?? isGitRepository(options.cwd);
   let invocation;
   try {
-    options = prepareVendorRun(options);
+    if (options.vendor === "codex" && isAnalyzeOperation(options.operation)) {
+      validateCodexAnalyzeInputs(options, deps);
+    }
+    options = prepareVendorRun(options, deps);
     invocation = buildVendorInvocation({ ...options, isGitRepo });
   }
   catch (error) {
-    const code = error instanceof PolicyError ? 2 : 3;
+    const code = (error instanceof PolicyError || error instanceof CliError) ? 2 : 3;
     const detail = error.message ?? "vendor mode resolution failed";
     parentStderr.write(`dispatch validation error: ${detail}\n`);
     writeDispatchReceipts(parentStderr, options, code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks);
@@ -2573,23 +3235,71 @@ export async function run(options, deps = { spawn }) {
     let timedOut = false;
     let invoked = false;
     let child;
-    let timer, silenceTimer, escalateTimer, reapTimer;
+    let timer, silenceTimer, escalateTimer, reapTimer, appServerCloseTimer;
     let timeoutDeadlineMs = null;
     let silenceDeadlineMs = null;
     const validateExplicitOutput = options.mode !== "default";
     const jsonStdoutVendor = options.vendor === "claude" || options.vendor === "grok";
-    const captureStdout = Boolean(stdoutStream || expectedOutputTokens.length || jsonStdoutVendor || validateExplicitOutput);
+    const codexAppServerMode = codexNeedsAppServer(options);
+    const captureStdout = Boolean(stdoutStream || expectedOutputTokens.length || jsonStdoutVendor || validateExplicitOutput || codexAppServerMode);
     // A claude call that asked for bypassPermissions writes an event stream. The
     // reader keeps the start event's permission mode and the result line; the rest
     // of this function sees that result line as the child's whole stdout.
     const claudeStream = options.vendor === "claude" && claudeRequestsBypass(argv) ? createClaudeStreamReader() : null;
     let streamSettled = false;
+    let codexStreamSettled = false;
+    let appServerForcedClose = false;
+    let sessionIdLogged = false;
     let outputBytes = 0;
     let agyStderrTail = Buffer.alloc(0);
+    let codexStderrTail = Buffer.alloc(0);
     const claudeOutputChunks = [];
     let claudeOutputBytes = 0;
     let claudeOutputTooLarge = false;
+    const codexSession = codexAppServerMode
+      ? createCodexAppServerSession({
+        options,
+        briefText: brief.toString("utf8"),
+        sendLine: (line) => {
+          try { if (child?.stdin && !child.stdin.destroyed && child.stdin.writable) child.stdin.write(line); }
+          catch (error) { streamError(error); }
+        },
+        closeStdin: () => {
+          try { child?.stdin?.end(); } catch { /* already closed */ }
+        },
+        onSessionId: (sessionId) => {
+          vendorObservation = { sessionId };
+          if (stderrStream && !sessionIdLogged) {
+            sessionIdLogged = true;
+            stderrStream.write(`session id: ${sessionId}\n`);
+          }
+        },
+        onTurnDone: () => {
+          if (appServerCloseTimer) clearTimeout(appServerCloseTimer);
+          appServerCloseTimer = setTimeout(() => {
+            if (settled) return;
+            appServerForcedClose = true;
+            try { child?.kill(); } catch { /* already gone */ }
+          }, 1500);
+        },
+      })
+      : null;
     const settleStream = () => {
+      if (codexSession && !codexStreamSettled) {
+        codexStreamSettled = true;
+        codexSession.end();
+        const finalText = codexSession.finalText();
+        if (finalText.trim().length > 0) {
+          const textWithNewline = finalText.endsWith("\n") ? finalText : `${finalText}\n`;
+          const resultBuf = Buffer.from(textWithNewline, "utf8");
+          outputBytes += resultBuf.length;
+          if (stdoutStream) stdoutStream.write(resultBuf);
+          else parentStdout.write(resultBuf);
+          matchTokens(resultBuf);
+          if (meaningfulCliPayload(resultBuf)) armSilenceTimer();
+          try { onStdoutChunk?.(resultBuf); } catch { /* observation must not break dispatch */ }
+        }
+      }
       if (!claudeStream || streamSettled) return;
       streamSettled = true;
       claudeStream.end();
@@ -2605,7 +3315,7 @@ export async function run(options, deps = { spawn }) {
       try { onStdoutChunk?.(result); } catch { /* observation must not break dispatch */ }
     };
     const outputMatched = expectedOutputTokens.map(() => false);
-    const clearTimers = () => { for (const t of [timer, silenceTimer, escalateTimer, reapTimer]) if (t) clearTimeout(t); };
+    const clearTimers = () => { for (const t of [timer, silenceTimer, escalateTimer, reapTimer, appServerCloseTimer]) if (t) clearTimeout(t); };
     const finish = async (code) => {
       if (settled) return;
       settled = true;
@@ -2661,7 +3371,7 @@ export async function run(options, deps = { spawn }) {
       resolveRun(finalCode);
     };
     try {
-      const spawnOptions = { cwd: options.cwd, shell: false, stdio: ["pipe", captureStdout ? "pipe" : "inherit", stderrStream ? "pipe" : "inherit"], windowsHide: true };
+      const spawnOptions = { cwd: options.cwd, shell: false, stdio: ["pipe", captureStdout ? "pipe" : "inherit", (stderrStream || codexAppServerMode) ? "pipe" : "inherit"], windowsHide: true };
       const rawReceiptConfigured = Boolean(receiptPath(env, resolvedReceiptSinks));
       const isolateGrok = grokNeedsHarnessIsolation(options);
       if (rawReceiptConfigured || hasEnvKey(env, "SECOND_OPINION_PORTABLE_RECEIPT") || options.vendor === "claude" || isolateGrok) {
@@ -2751,6 +3461,33 @@ export async function run(options, deps = { spawn }) {
     child.once("close", (code, signal) => {
       settleStream();
       if (timedOut) finish(124);
+      else if (codexSession) {
+        const omission = codexSession.omissionWarning ?? detectCodexMediaOmission(codexStderrTail.toString("utf8"));
+        if (omission) {
+          parentStderr.write(`dispatch Codex media validation failed: ${omission}\n`);
+          finish(4);
+        } else if (codexSession.protocolError) {
+          parentStderr.write(`dispatch Codex app-server error: ${codexSession.protocolError}\n`);
+          finish(code && code !== 0 ? code : 1);
+        } else if (!codexSession.turnCompleted) {
+          if (code !== null && code !== 0 && !appServerForcedClose) finish(code);
+          else {
+            parentStderr.write("dispatch Codex app-server protocol failed: connection closed before turn/completed\n");
+            finish(3);
+          }
+        } else if (codexSession.turnStatus !== "completed") {
+          parentStderr.write(`dispatch Codex turn ${codexSession.turnStatus}: ${codexSession.turnErrorMessage ?? "turn failed"}\n`);
+          finish(code && code !== 0 ? code : 1);
+        } else if ((signal || code === null) && !appServerForcedClose) {
+          finish(3);
+        } else if (code !== 0 && code !== null && !appServerForcedClose) {
+          finish(code);
+        } else if (outputBytes === 0) {
+          parentStderr.write("dispatch Codex output validation failed: empty-result\n");
+          finish(4);
+        } else if (expected.length) finish(finishOutputCheck());
+        else finish(0);
+      }
       else if (signal || code === null) finish(3);
       else if (code === 0 && jsonStdoutVendor) {
         vendorObservation = (options.vendor === "grok" ? inspectGrokOutput : inspectClaudeOutput)(options, {
@@ -2777,9 +3514,14 @@ export async function run(options, deps = { spawn }) {
     // see the result line only (see settleStream), never the intermediate events;
     // when --err is captured, a stderr chunk that is a meaningful payload still
     // re-arms the silence clock.
-    if (expected.length && !claudeStream) child.stdout.on("data", matchTokens);
+    if (expected.length && !claudeStream && !codexSession) child.stdout.on("data", matchTokens);
     if (captureStdout) {
       child.stdout.on("data", (chunk) => {
+        if (codexSession) {
+          if (meaningfulCliPayload(chunk)) armSilenceTimer();
+          codexSession.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          return;
+        }
         outputBytes += chunk.length;
         if (claudeStream) return;
         if (meaningfulCliPayload(chunk)) armSilenceTimer();
@@ -2798,19 +3540,29 @@ export async function run(options, deps = { spawn }) {
         } else claudeOutputChunks.push(data);
       });
     }
-    if (stdoutStream) { if (!claudeStream) child.stdout.pipe(stdoutStream); }
-    else if (captureStdout) child.stdout.pipe(parentStdout, { end: false });
+    if (!codexSession) {
+      if (stdoutStream) { if (!claudeStream) child.stdout.pipe(stdoutStream); }
+      else if (captureStdout) child.stdout.pipe(parentStdout, { end: false });
+    }
     if (stderrStream) {
       child.stderr.on("data", (chunk) => {
         if (meaningfulCliPayload(chunk)) armSilenceTimer();
         if (options.vendor === "agy") agyStderrTail = appendStderrTail(agyStderrTail, chunk);
+        if (codexSession) codexStderrTail = appendStderrTail(codexStderrTail, chunk);
       });
       child.stderr.pipe(stderrStream);
+    } else if (codexSession) {
+      child.stderr.on("data", (chunk) => {
+        if (meaningfulCliPayload(chunk)) armSilenceTimer();
+        codexStderrTail = appendStderrTail(codexStderrTail, chunk);
+      });
+      child.stderr.pipe(parentStderr, { end: false });
     }
     try {
       // Grok/Devin already have the brief as --prompt-file. Writing it to stdin too
       // duplicates the prompt or can stall waiting on stdin.
-      if (options.vendor === "grok" || options.vendor === "devin") child.stdin.end();
+      if (codexSession) codexSession.start();
+      else if (options.vendor === "grok" || options.vendor === "devin") child.stdin.end();
       else child.stdin.end(brief);
     } catch (error) { streamError(error); }
   });
@@ -2871,9 +3623,16 @@ export async function executeCli(argv, deps = {}) {
     stderr.write(`dispatch validation error: ${error.message}\n`);
     return 2;
   }
-  const runDeps = deps.spawn
-    ? { spawn: deps.spawn, stdout: deps.stdout, stderr, env: deps.env, onStdoutChunk: deps.onStdoutChunk }
-    : { spawn, stdout: deps.stdout, stderr, env: deps.env, onStdoutChunk: deps.onStdoutChunk };
+  const runDeps = {
+    spawn: deps.spawn ?? spawn,
+    spawnSync: deps.spawnSync,
+    modelCatalogs: deps.modelCatalogs,
+    baseTmpDir: deps.baseTmpDir,
+    stdout: deps.stdout,
+    stderr,
+    env: deps.env,
+    onStdoutChunk: deps.onStdoutChunk,
+  };
   return await run(options, runDeps);
 }
 
