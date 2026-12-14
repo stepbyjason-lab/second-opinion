@@ -89,9 +89,9 @@ diagnostic cost.
 
 | Task | Routed to |
 |---|---|
-| Code review, technical audit, "find what I missed" | **Codex** (GPT) |
+| Code review, technical audit, "find what I missed" | **Antigravity** (Gemini) |
 | Fast multi-angle checks, document review, high-volume calls | **Antigravity** (Gemini) |
-| Decisions that really matter | **both in parallel**, then compared |
+| Decisions that really matter | **Antigravity + Codex in parallel**, then compared |
 
 - **Known gotchas, and what is done about each.**
 

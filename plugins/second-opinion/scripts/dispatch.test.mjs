@@ -7781,3 +7781,36 @@ test("R041 T10: every public surface discloses honest Codex keyframe+audio video
     assert.doesNotMatch(text, /영상 직접 읽기|\bvideo_read\b/, `${name} must never claim native video_read`);
   }
 });
+
+test("default suggested vendor routing selects Antigravity for code review across SKILL.md and both READMEs", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const skill = read("../skills/second-opinion/SKILL.md");
+  const skillStart = skill.indexOf("## 벤더 선택 (사용자가 지정 안 했을 때의 기본)");
+  assert.ok(skillStart >= 0, "SKILL.md must have the 벤더 선택 section");
+  const skillSection = skill.slice(skillStart, skill.indexOf("\n## ", skillStart + 1));
+  const skillReviewRow = skillSection.split(/\r?\n/).find((line) => line.includes("코드 리뷰·기술 설계 점검"));
+  assert.ok(skillReviewRow, "SKILL.md 벤더 선택 must include the code-review row");
+  assert.match(skillReviewRow, /\*\*Antigravity\*\*/);
+  assert.doesNotMatch(skillReviewRow, /Codex/i);
+  assert.match(skillSection, /최대 신뢰가 필요한 판단\s*\|\s*둘 다 병렬\(\*\*Antigravity\*\*\s*\+\s*\*\*Codex\*\*\)/);
+
+  const enUrl = new URL("../../../README.md", import.meta.url);
+  const koUrl = new URL("../../../README.ko.md", import.meta.url);
+  if (existsSync(enUrl) && existsSync(koUrl)) {
+    const en = readFileSync(enUrl, "utf8");
+    const enReviewRow = en.split(/\r?\n/).find((line) => line.includes('Code review, technical audit, "find what I missed"'));
+    assert.ok(enReviewRow, "README.md Suggested vendor routing must include the code-review row");
+    assert.match(enReviewRow, /\*\*Antigravity\*\*/);
+    assert.doesNotMatch(enReviewRow, /Codex/i);
+    assert.match(en, /Decisions that really matter\s*\|\s*\*\*Antigravity \+ Codex in parallel\*\*/);
+
+    const ko = readFileSync(koUrl, "utf8");
+    const koStart = ko.indexOf("- **벤더 자동 제안**");
+    assert.ok(koStart >= 0, "README.ko.md must have 벤더 자동 제안");
+    const koBlock = ko.slice(koStart, ko.indexOf("\n- **gotcha 내장**", koStart));
+    const [koReviewClause] = koBlock.split("/");
+    assert.match(koReviewClause, /코드 리뷰·기술 감사\s*→\s*Antigravity/);
+    assert.doesNotMatch(koReviewClause, /Codex/i);
+    assert.match(koBlock, /중요 판단\s*→\s*Antigravity \+ Codex 병렬/);
+  }
+});

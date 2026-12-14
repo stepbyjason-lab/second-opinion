@@ -16,6 +16,7 @@
 - **미디어 생략 경고 fail-closed·비대화형 요청 자동 거절·rollout 모델 회수**: `app-server`가 미디어 생략·읽기 실패 경고를 내면 턴이 완료되어도 거짓 통과를 막기 위해 `exit 4`로 실패시키고, 비대화형 승인 요청(`ServerRequest`)은 즉시 거절 응답해 멈추지 않는다. Codex rollout 로그에 `token_usage_record` 모델명이 기록되어 있으면 `vendorUsage` 회수 시 참고 모델 목록도 함께 채운다.
 - **릴리스 모델 스냅샷 현행화**: `release-models.json`과 영·한 README 지원 모델 표에 `codex`의 `gpt-6.3-astra`를 동기화했다.
 - 문서: 모델 표에서 미확인 표기 제거
+- 문서: 코드 리뷰 기본 벤더를 Codex에서 Antigravity로 변경
 
 ## 0.9.28 — 2026-12-14
 

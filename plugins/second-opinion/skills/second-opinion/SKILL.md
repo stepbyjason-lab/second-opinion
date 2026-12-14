@@ -154,9 +154,9 @@ review는 권한을 좁히지도 않으므로(아래 ⚠, codex-cli 0.169.0 기�
 
 | 상황 | 벤더 |
 |---|---|
-| 코드 리뷰·기술 설계 점검·"놓친 것 찾기" | **Codex** (GPT) |
+| 코드 리뷰·기술 설계 점검·"놓친 것 찾기" | **Antigravity** (Gemini) |
 | 빠른 다각 점검·문서 검토·아이디어 브레인스토밍·볼륨 호출 | **Antigravity** (Gemini) |
-| 최대 신뢰가 필요한 판단 | 둘 다 병렬 → 결과 대조 |
+| 최대 신뢰가 필요한 판단 | 둘 다 병렬(**Antigravity** + **Codex**) → 결과 대조 |
 | 이미지 생성 (사용자가 요청한 경우; 아래 "파일 산출물 과업" — 채널별 조건 상이) | **Codex·AGY(나노바나나3, `gemini-nano-banana-3`)·Grok** 가능 (Claude·Devin 거부) |
 | 오디오·영상 검수 (`--operation media-analyze --input <파일>`) | **Codex (`--model astra`)** (오디오는 네이티브 오디오 직접 입력, 영상은 **키프레임과 추출 오디오로 본 검수**) 또는 **Antigravity (`--model gemini`)** (Claude·Grok·Devin 거부) |
 
