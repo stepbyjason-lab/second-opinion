@@ -13,24 +13,25 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor devin --operation text 
 ```
 
 `--vendor devin`은 필수다. Devin 모델 이름은 다른 벤더와 겹칠 수 있어 자동 모델 카탈로그·라우팅에
-들어가지 않는다. model slug는 호출자가 준 문자열 그대로 전달하며 `--effort`는 받지 않는다.
+들어가지 않는다. model slug는 호출자가 준 문자열 그대로 전달하며 `--effort`는 받지 않는다. 다만 slug 끝의
+`@high`처럼 effort로 읽히는 접미는 dispatcher가 effort로 분리하므로 같은 이유로 spawn 전에 거부된다.
 
 ## 모델 — SWE-2
 
 Devin에는 effort 인자가 없다. **effort는 슬러그 끝으로 고른다** — `--effort`를 주면 spawn 전에 거부된다.
-이 채널에서 쓰는 모델은 SWE-2 하나다(`devin models list`로 확인).
+이 채널에서 쓰는 모델은 SWE-2 하나다(`devin models list`로 확인). Devin이 받는 슬러그가 아래 이름으로 정해져 있어 버전을 적었다.
 
 | `--model` | effort | 비고 |
 |---|---|---|
 | `swe-2-high` | high | Free · 262K context |
 | `swe-2-medium` | medium | Free · 262K context |
 | `swe-2-max` | max | Free · 262K context |
-| `swe` | high | 별칭. 실호출 영수증 `vendorUsage.actualModels`는 `SWE-2 High`로 남는다 |
+| `swe` | high | 별칭이며 `SWE-2 High`로 돈다. 실호출 영수증에 남는 모델 이름과 측정 결과는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절 |
 
-- 무엇이 실제로 돌았는지는 영수증 `vendorUsage.actualModels`(transcript의 `agent.model_name`)로 확인한다. 그 필드가 비면 `actualModels`가 null이고, transcript를 읽지 못하면 `vendorUsage` 자체가 null이며 이유는 `vendorUsageStatus`에 남는다.
-  영수증 `model`은 호출자가 준 문자열 그대로다.
+- 무엇이 실제로 돌았는지 영수증이 어떻게 보여 주는지(그 값의 한계와 비는 경우 포함)는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다.
+  영수증 `model`은 호출자가 준 문자열이다(`--model`을 생략하면 `null`). 환경변수 비밀값과 겹치는 부분은 `[REDACTED]`로 가려지고, portable 영수증은 길이(1,024자)·문자 검사에 걸린 값을 `null`로 기록한다.
 - 목록이 바뀌었는지는 `devin models list`로 확인한다. 거기 나오는 모델 UID·계열 슬러그·별칭은
-  `--model`에 그대로 줄 수 있다.
+  `--model`에 그대로 줄 수 있다(빈 값·`-`로 시작하는 값·ASCII 제어문자(0x00–0x1f·0x7f)가 든 값과, 끝이 `@high`처럼 effort로 읽히는 값은 거부된다).
 
 ## 입력·실행 자세
 
@@ -71,18 +72,8 @@ Devin의 실제 도구 호출이나 거절 뒤 실행 계속 여부를 대신 �
 
 ## 영수증
 
-dispatcher가 내부 임시 경로로 `--export`를 지정하고 호출 종료 뒤 transcript JSON을 읽는다.
-
-- `session_id` → `vendorUsage.sessionId`
-- `agent.model_name` → `vendorUsage.actualModels`
-- `final_metrics.total_prompt_tokens` → `inputTokens`
-- `final_metrics.total_completion_tokens` → `outputTokens`
-- `final_metrics.total_cached_tokens` → `cachedInputTokens`
-- prompt + completion → `totalTokens`
-
-이 수치는 한 프롬프트 문자열의 크기가 아니라 transcript 모든 step의 합계다. transcript가 없거나
-깨졌거나 필드가 불완전하면 `vendorUsage: null`과 구체적인 `vendorUsageStatus`를 남긴다. usage 수집 실패는
-이미 성공한 자식 결과를 실패로 바꾸지 않는다.
+dispatcher가 내부 임시 경로로 `--export`를 지정하고, 영수증 sink가 설정돼 있으면 호출 종료 뒤 transcript JSON을 읽는다. 어느
+필드가 영수증의 어느 값이 되는지, 읽지 못했을 때 무엇이 남는지는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다.
 
 ## 설치·복구
 

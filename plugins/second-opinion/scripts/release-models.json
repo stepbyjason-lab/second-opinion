@@ -1,0 +1,397 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "vendor": "agy",
+      "id": "claude-opus-5-5-high",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "claude-opus-5-5-low",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "claude-opus-5-5-medium",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "claude-sonnet-5-5-high",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "claude-sonnet-5-5-low",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "claude-sonnet-5-5-medium",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-carbon-high",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-carbon-low",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-carbon-medium",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-hydrogen-high",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-hydrogen-low",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-hydrogen-medium",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-hydrogen-xhigh",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-neon-high",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-neon-low",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-neon-medium",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-4-neon-xhigh",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-pro-orchestrator",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-pro-orchestrator-argon",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-pro-orchestrator-neon",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-fable-5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-fable-5-1",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-fable-5-2",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-haiku-4-5-20251001",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-haiku-5-5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-opus-4-6",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-opus-4-7",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-opus-4-8",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-opus-5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-opus-5-5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-sonnet-4-6",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-sonnet-5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-sonnet-5-5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "codex-auto-review",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-5.5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-5.6-luna",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-5.6-sol",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-5.6-terra",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-6-astra",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-6-luna",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-6-sol",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-6.1-sol",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-6.1-terra",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-6.2-astra",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-6.2-sol",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "grok",
+      "id": "grok-4.5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "grok",
+      "id": "grok-4.6",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "grok",
+      "id": "grok-4.7",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "grok",
+      "id": "grok-4.7-build-fast",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    }
+  ]
+}

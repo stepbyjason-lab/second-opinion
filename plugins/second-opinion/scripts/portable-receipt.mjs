@@ -149,8 +149,9 @@ function permissionModeRecord(value) {
     status: label(value.status, new Set(["different", "unconfirmed"])),
   };
 }
-// A tool the vendor auto-denied in headless mode before ending without output.
-// Only the tool name is kept; the vendor never reports the target.
+// A tool the vendor's stderr reports as auto-denied in headless mode before the
+// turn ended without output (detected from the stderr wording). Only the tool
+// name is kept; agy 1.3.1's message names the tool, not the target.
 function vendorDenialRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
   if (Object.keys(value).some((key) => !["tool", "source"].includes(key))) invalid();

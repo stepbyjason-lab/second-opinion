@@ -41,8 +41,8 @@ export function grokNeedsHarnessIsolation(options) {
 // under that name, not writing on top of it: Windows resolves environment names
 // case-insensitively, so a caller's `grok_claude_hooks_enabled=true` or
 // `claude_code_disable_claude_mds=0` left in place would hand the child both
-// spellings and let it read the caller's value while the receipt records the
-// axis as closed. `names` says which variables this dispatcher owns; `forced`
+// spellings and let it read the caller's value while the receipt's recorded
+// argv/env vector shows the axis as closed. `names` says which variables this dispatcher owns; `forced`
 // says what they become, and may be empty when the caller asked for the axis to
 // stay open — the ownership is what has to be exercised either way.
 export function applyForcedIsolationEnv(env, names, forced = {}) {
@@ -96,8 +96,8 @@ export function effectiveVendorMode(options) {
   const vendor = normalizeVendor(options.vendor);
   const mode = options.mode ?? "default";
   if (!DISPATCH_MODES.includes(mode)) throw new PolicyError("invalid_mode", `invalid_mode: unsupported dispatch mode ${mode}`);
-  if (vendor === "grok" && options.operation !== "text") {
-    throw new PolicyError("mode_unsupported", "mode_unsupported: grok supports text only");
+  if (vendor === "grok" && options.operation === "image-analyze") {
+    throw new PolicyError("mode_unsupported", "mode_unsupported: grok does not support image-analyze");
   }
   if (vendor === "devin" && options.operation !== "text") {
     throw new PolicyError("mode_unsupported", "mode_unsupported: devin supports text only");
@@ -111,7 +111,6 @@ export function effectiveVendorMode(options) {
   if (vendor === "claude") return mode;
   if (vendor === "devin") return mode;
   if (vendor === "grok") {
-    if (options.operation !== "text") throw new PolicyError("mode_unsupported", "mode_unsupported: grok supports text only");
     return mode;
   }
   return "plan";
@@ -259,7 +258,8 @@ export function hostIsolationPlan(options) {
   // --safe-mode is one switch for six things at once (CLAUDE.md, skills,
   // plugins, hooks, MCP, custom agents), and skills cannot be opened without
   // dropping it. --disable-slash-commands is named separately because
-  // `claude --help` 2.1.251 defines it as "Disable all skills".
+  // `claude --help` defines it as "Disable all skills" (2.1.251) and "Disable
+  // all skills and commands" (2.1.323).
   if (options.hostSkills !== "enabled") {
     argv.push("--safe-mode", "--disable-slash-commands");
     // --safe-mode is documented to set this itself, but that has never been
@@ -269,10 +269,10 @@ export function hostIsolationPlan(options) {
     return { argv, env };
   }
   // With skills open the wholesale switch is gone, so the three host-config
-  // levers it carried (hooks, MCP, CLAUDE.md) are restated one at a time, while
-  // plugins and custom agents come back with skills by design — and defaults to on in every mode,
-  // not only explicit plan/review, because nothing else is holding host config
-  // back once it is dropped.
+  // levers it carried (hooks, MCP, CLAUDE.md) are restated one at a time; plugins
+  // and custom agents come back with skills by design. Each of those three blocks
+  // defaults to on in every mode, not only explicit plan/review, because nothing
+  // else is holding host config back once --safe-mode is dropped.
   if (blocks(options.hostHooks, options, true)) argv.push("--settings", '{"disableAllHooks":true}');
   // No --mcp-config is passed, so this leaves the child with no MCP server.
   if (blocks(options.hostMcp, options, true)) argv.push("--strict-mcp-config");
@@ -365,8 +365,9 @@ export function reviewerShellDenyRules() {
 //
 // The explicit tool list removes Write/Edit/Agent. When a shell is present,
 // bypassPermissions lets reads, tests and file writes run without approval.
-// The direct destructive shapes above are denied; the brief and worktree
-// observation cover the remaining shell capabilities.
+// The direct destructive shapes above are denied; the brief instructs against
+// the remaining shell actions and worktree observation reports most changes
+// afterwards, with the blind spots --help lists.
 // With host skills and MCP enabled, --tools still limits only built-in tools:
 // caller MCP tools can also execute without approval while the shell is open.
 export function claudeToolArgv(options) {
@@ -424,8 +425,9 @@ export function buildVendorInvocation(options) {
   if (vendor === "codex") {
     // `exec review` picks a review workflow, not a permission level — unlike the
     // Claude branch below, nothing here narrows what the vendor may touch. The
-    // Codex CLI has no tool allowlist; its only way to restrict is the sandbox
-    // (`-s read-only`), which this project does not use, so a --mode review call
+    // Codex CLI has no tool allowlist; it restricts only through its sandbox (the
+    // config's `sandbox_mode`, or `codex exec -s read-only`; codex-cli 0.169.0's
+    // `exec review` takes no `-s`), which this project does not set, so a --mode review call
     // still runs at whatever `sandbox_mode` the user's config sets. Measured: a
     // review dispatch recorded `sandbox: danger-full-access`. Callers must treat
     // the brief and post-call worktree observation as the guards here.
@@ -440,8 +442,8 @@ export function buildVendorInvocation(options) {
     return assemble(before, after);
   }
   if (vendor === "grok") {
-    if (operation !== "text") {
-      throw new PolicyError("mode_unsupported", "mode_unsupported: grok supports text only");
+    if (operation === "image-analyze") {
+      throw new PolicyError("mode_unsupported", "mode_unsupported: grok does not support image-analyze");
     }
     if (!options.brief) {
       throw new PolicyError("invalid_mode", "invalid_mode: grok requires a brief file path");
@@ -487,8 +489,9 @@ export function buildVendorInvocation(options) {
   // --dangerously-skip-permissions: headless agy cannot prompt for tool
   // permissions, so it auto-DENIES them ("jetski: no output produced — a tool
   // required the ... permission that headless mode cannot prompt for"). In default
-  // mode, without this, any brief that asks agy to read a file returns empty
-  // (plan/review use --mode plan instead). This grants the full-access posture
+  // mode, without this, a brief that makes agy use a tool needing that permission
+  // (reading a file, for example) can end the turn with no output (plan/review
+  // use --mode plan instead). This grants the full-access posture
   // codex runs when its own sandbox_mode config allows it — symmetric, and
   // the accepted policy for a single-user dev machine. The flag is assembled
   // here, never exposed on the orchestrator's shell line, so a host command
@@ -543,9 +546,11 @@ export function buildVendorArgv(options) {
 // `resume`/`fork`, or any of INFERENCE_FLAGS below; agy defaults to inference
 // on any invocation without an explicit management subcommand. A deny-list
 // keyed on "exec" alone misses most of these (that was this file's own
-// earlier gap). Here, each command of a shell line is blocked UNLESS a
-// help/version token appears before its "--" (that command then passes whatever
-// else it carries), it holds only info flags, or its subcommand is on an explicit
+// earlier gap). Here, each command of a shell line passes if a help/version
+// token appears before its "--", whatever else it carries. Otherwise an
+// inference-only flag (INFERENCE_FLAGS) anywhere in it blocks it, even beside a
+// management subcommand (`codex -m x login` is inference). Otherwise it is
+// blocked UNLESS it holds only info flags or its subcommand is on an explicit
 // management allowlist (`codex sandbox <cmd>` is judged by the command it carries,
 // and `codex cloud exec` is inference). A false
 // negative (inference slips through undetected) is worse than a false
@@ -617,7 +622,7 @@ const SHELL_WRAPPERS = new Set(["bash", "sh", "zsh", "cmd", "cmd.exe", "powershe
 // Windows `start`/`Start-Process` is intentionally NOT parsed here — its
 // title/-FilePath/-ArgumentList grammar produced collateral false positives
 // (e.g. `start "codex" notepad` blocking an unrelated command). Disclosed
-// limit: nobody routes an accidental codex call through `start`.
+// limit: a codex call routed through `start` is not detected.
 const PACKAGE_RUNNERS = new Set(["npx", "pnpx", "pnpm", "yarn", "bunx", "npm", "bun"]);
 const RUNNER_EXEC_SUBCMDS = new Set(["exec", "x", "dlx"]);
 
@@ -771,7 +776,8 @@ function classifyVendorArgs(vendor, args, depth) {
   const inferFlags = INFERENCE_FLAGS[vendor];
   const valueFlags = VALUE_FLAGS[vendor];
 
-  // A help/version flag in the option region (before `--`) → help output → pass.
+  // A help/version token in the option region (before `--`) is not flagged as
+  // inference; a token that is really the value of an earlier option is not told apart.
   const optionRegion = (() => {
     const end = args.indexOf("--");
     return end === -1 ? args : args.slice(0, end);

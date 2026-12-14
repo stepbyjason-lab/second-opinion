@@ -35,8 +35,9 @@
 //   locators. SECOND_OPINION_PORTABLE_RECEIPT is an independent, optional JSONL
 //   sink. Its closed emitter excludes dispatcher-owned locator fields, but free-
 //   form vendor vocabulary can still contain sensitive text, so review portable
-//   content before public sharing. Environment variables win over the matching
-//   `receipt`/`portableReceipt` keys in ~/.second-opinion/config.json; malformed or
+//   content before public sharing. A non-empty environment variable wins over the
+//   matching `receipt`/`portableReceipt` key in ~/.second-opinion/config.json (an
+//   empty or whitespace-only one falls back to the config value); malformed or
 //   absent config is ignored, and no default path is invented. Each sink is attempted independently
 //   after a dispatch; receipt I/O remains fail-open. The base exit set remains
 //   0, 2, 3, 4, 124 (a failed vendor child keeps its own code, for example 1); plan/review worktree observation additionally uses
@@ -49,6 +50,7 @@
 //   --help lists the main per-vendor rules in prose; validation is authoritative
 //   and names what is missing when a call is wrong. Every prose copy of a rule
 //   must be kept in step with the checks by hand.
+import { listModels } from "./release-model-catalog.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, createWriteStream, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -67,7 +69,8 @@ const MODEL_SHORTHAND_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"
 const MODEL_CATALOG_SCHEMA = 1;
 const MODEL_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 // A background refresh runs three listings under a 20s timeout each, so a lock
-// this old belongs to a refresh that died without releasing it.
+// this old is presumed to belong to a refresh that died without releasing it
+// (age is the only test; whether that process is still alive is not checked).
 const MODEL_CATALOG_LOCK_STALE_MS = 10 * 60 * 1000;
 const MODEL_CATALOG_TAKEOVER_STALE_MS = 60 * 1000;
 const MODEL_CATALOG_FILENAME = "model-catalog-v1.json";
@@ -141,7 +144,8 @@ export function usageText() {
   return [
     "second-opinion dispatcher — call an external vendor through one audited path.",
     "",
-    "  node dispatch.mjs [--vendor <v>] [--operation <op>] --brief <file> [options]",
+    "  node dispatch.mjs [--vendor <v>] [--model <m>] [--operation <op>] --brief <file> [options]",
+    "    (give --vendor, --model or both; leaving out both is refused)",
     "  node dispatch.mjs --request-json <file> --response-json <file>",
     "",
     `  vendors    : ${VENDOR_INPUTS.join(", ")}`,
@@ -154,12 +158,14 @@ export function usageText() {
     "    node dispatch.mjs --vendor codex --model terra --effort high --brief <gate-brief.txt>",
     "      --cwd <target> --out <gate.out> --err <gate.err> --no-host-hooks --no-host-docs",
     "      --expect-output-file <tokens.txt> --expect-total 7",
-    "    (--model terra becomes gpt-6.1-terra in this release's catalog; the receipt's model shows what was dispatched.)",
+    "    (--model terra is a bare family name. Check which ID it resolved to with --dry-run (modelRequested -> model)",
+    "    and the receipt's model; the MODEL NAMES points below say what to rely on.)",
     "  Tokens: an author gate registers one per stage — build, the artifact's own check, the two scope",
     "    edges, repair, rerun, and the revision check from the second round on, so six or seven. A",
     "    review gate registers one per lens, usually one to three, where repeating --expect-output is",
-    "    simpler than a file. Either way that count is what separates a finished run from one that",
-    "    stopped early, and --expect-total stays the caller's own declaration of how many there were.",
+    "    simpler than a file. Either way a run counts as finished only when every registered token appears",
+    "    (a missing one exits 4 when the vendor itself exits 0; see --expect-output below); a stage with no token is not checked, and --expect-total stays the caller's",
+    "    own declaration of how many sections there were.",
     "  No --mode on codex: its native review workflow replaces the brief's report format with its own",
     "    and narrows no permissions, so the isolation a mode would have given is passed explicitly",
     "    instead. A Claude reviewer takes --mode review, which blocks host configuration by itself.",
@@ -172,43 +178,55 @@ export function usageText() {
     "  On agy 1.1.26 or later, reasoning effort is its own axis: use --effort low|medium|high",
     "    with a base model ID. AGY defaults to Gemini 4 Hydrogen; omit --model with --vendor agy,",
     "    or use --model gemini. The default without --effort uses gemini-4-hydrogen-high.",
-    "    --effort xhigh selects the exact catalogued Hydrogen or Carbon XHigh model ID.",
-    "    If that variant is absent, the call is rejected. With an explicit suffixed ID, omit --effort.",
+    "    --effort xhigh selects the exact catalogued Hydrogen, Carbon or Neon XHigh model ID.",
+    "    If that variant is absent from the catalog, the --effort xhigh call is rejected. With an explicit suffixed ID,",
+    "    omit --effort.",
     "    Two spellings of effort are both live on AGY. A base ID (gemini-4-hydrogen) takes --effort low|medium|high; a",
-    "    tailed ID (gemini-4-hydrogen-high, gemini-3.8-flash-medium) carries its effort in the name and takes no",
-    "    --effort. A tailed ID plus --effort is refused (exit 2) before agy is called. The dispatcher adds a tail",
-    "    in two places only: a Gemini 4 base ID without --effort (gemini, an omitted model, argon, hydrogen,",
-    "    carbon, or an exact base ID such as gemini-4-argon) becomes ...-high whatever the catalog lists, and",
+    "    tailed ID (gemini-4-hydrogen-high, or another catalog ID ending in low, medium or high) carries its effort in the",
+    "    name and takes no --effort. A model that resolves to an ID ending in low, medium, high or xhigh, given together",
+    "    with --effort, is refused (exit 2) before agy is called. Apart from rebuilding a Gemini 4 name the caller wrote",
+    "    with its own effort word (hydrogen-low becomes gemini-4-hydrogen-low), the dispatcher adds a tail in two places",
+    "    only: a Gemini 4 base ID without --effort (gemini, an omitted model, argon, hydrogen,",
+    "    carbon, neon, or an exact base ID such as gemini-4-argon) becomes ...-high whatever the catalog lists, and",
     "    --effort xhigh becomes the catalogued ...-xhigh ID (xhigh with an already tailed ID is rejected, exit 2).",
-    "    Gemini 4 has three models: Argon (early premium), Hydrogen (later, value) and Carbon (later premium). Only",
-    "    Hydrogen is ever chosen without being named; Argon and Carbon run only when you name them (argon, carbon,",
-    "    or an exact ID such as gemini-4-argon), and a bare gemini never moves to either of them. Gemini 4",
-    "    without a model name (gemini-4, Gemini 4, gemini-4-high) is refused, exit 2, listing the three IDs.",
-    "    A name holding gemini4, argon, hydrogen or carbon anywhere is read lowercased with all but letters",
+    "    These names carry a version because agy accepts only the full Gemini 4 IDs.",
+    "    Gemini 4 has four models: Argon (early premium), Hydrogen (later, value), Carbon (later premium) and Neon. Only",
+    "    Hydrogen is ever chosen without being named; Argon, Carbon and Neon run only when you name them (argon, carbon, neon,",
+    "    an exact ID such as gemini-4-argon, or another name your catalog gives them), and a bare gemini never moves to any of them. Gemini 4",
+    "    without a model name (gemini-4, Gemini 4, gemini-4-high) is refused, exit 2, listing the four IDs.",
+    "    A name holding gemini4, argon, hydrogen, carbon or neon anywhere, other than an exact Orchestrator ID, is read lowercased with all but letters",
     "    and digits removed, and must be: an optional agy or antigravity prefix, an optional gemini or",
-    "    gemini 4, one of argon, hydrogen or carbon, and an optional single effort word (low, medium, high;",
-    "    xhigh only for hydrogen or carbon). Anything else (gemini4, gemini-4.0-hydrogen, hydrogen-max) is",
+    "    gemini 4, one of argon, hydrogen, carbon or neon, and an optional single effort word (low, medium, high;",
+    "    xhigh only for hydrogen, carbon or neon). Anything else (gemini4, gemini-4.0-hydrogen, hydrogen-max) is",
     "    refused. A model name without the 4 (hydrogen,",
-    "    gemini-hydrogen) is that Gemini 4 model too. Gemini 4 Carbon may be missing from the account's",
-    "    catalog; without it the call fails at agy. Call the Orchestrator by its exact ID",
-    "    gemini-pro-orchestrator-g1-pro; its display name Orchestrator (Argon) is refused.",
+    "    gemini-hydrogen) is that Gemini 4 model too. A Gemini 4 model may be missing from the account's",
+    "    catalog; without it the call fails at agy. Call an Orchestrator by its exact ID:",
+    "    gemini-pro-orchestrator, gemini-pro-orchestrator-argon or gemini-pro-orchestrator-neon. A display name such as Orchestrator (Argon) is refused.",
     "    These Gemini 4 rules apply with --vendor agy or with no --vendor. Another --vendor is not checked",
-    "    against them; its --model is resolved as described below (--vendor codex --model gemini-4 is not refused).",
-    "  Linked-worktree Grok/AGY review: their explicit modes have no git shell. Put",
+    "    against them (--vendor codex --model gemini-4 is not refused).",
+    "  Linked-worktree Grok/AGY review: Grok's explicit modes pass a read-only tool list with no shell; AGY's run",
+    "    agy's own plan mode, and a brief prefix tells it to use only file listing, reading and search (an",
+    "    instruction, not a tool list the dispatcher enforces). Do not count on either running git. Put",
     "    the exact diff and changed-file list in the brief; never ask them to discover .git.",
     "",
     "  --brief is a FILE; Codex/AGY/Claude receive it on stdin, Grok/Devin via --prompt-file.",
     "  Omit --operation for a text call; image-analyze and image-generate must be explicit.",
+    "  Grok image-generate works when --mode is omitted (explicit --mode and image-analyze are rejected); verify the output file.",
     "  Omission is never read as an image call: an omitted operation with --input is rejected, not inferred.",
     // The sibling above taught its own omission and this one did not, so a caller who
     // read that line reached for --mode default and got a validation error instead.
     // What each mode does per vendor is further down; this is only what omitting means.
-    "  Omit --mode for the full-access default call (the dispatcher adds no tool limit of its own, except that",
-    "  codex image-generate always runs with -s workspace-write; otherwise the vendor's own settings, such as Codex's sandbox_mode, still apply): plan and review are the only values it takes,",
+    "  Omit --mode for the full-access default call: no plan/review narrowing. The dispatcher still adds what is",
+    "  described below for a call with no --mode — claude runs with --safe-mode (skills, plugins, hooks, MCP and",
+    "  CLAUDE.md off) unless --host-skills, Devin gets its bundled config, and --no-host-hooks, --no-host-docs and",
+    "  --no-host-mcp add their blocks (--no-host-shell needs --mode plan or review and is refused here) —",
+    "  and codex image-generate always runs with -s workspace-write; the vendor's own settings, such as Codex's",
+    "  sandbox_mode, still apply. plan and review are the only values --mode takes,",
     "  and `--mode default` is rejected rather than treated as the omission it looks like.",
     "  THE NEXT BLOCK IS ABOUT --request-json. A --vendor call has no same-provider retry and no",
-    "  payload-silence detection, and its time limit is --timeout (see below); it shares only the",
-    "  3600s cost backstop and receipt evidence. Skip to \"Codex token usage is read back\" for --vendor calls.",
+    "  payload-silence detection, and its time limit is --timeout (see below): elapsed time from spawn, 3600s",
+    "  by default. --request-json's 3600s backstop counts paid execution only and leaves out retry sleeps. The",
+    "  two share receipt evidence. Skip to \"Codex token usage is read back\" for --vendor calls.",
     "  --request-json selects one named HTTP/subscription provider with same-provider retry,",
     "  payload-silence detection, an optional caller deadline, and provider attribution.",
     "  Cross-provider routing and budgets belong to the caller; budget is rejected.",
@@ -216,14 +234,21 @@ export function usageText() {
     "  Silence defaults to 600s via silence_timeout_seconds; legacy connect/read fields are absorbed.",
     "  timeout_seconds is an optional caller deadline; without it there is no total elapsed-time cap.",
     "  Paid execution retains a 3600s dispatcher cost backstop; retry sleeps do not count.",
-    "  Retry-After scheduling is capped at 3600s; its raw observation is still recorded on HTTP failures.",
-    "  Only a parsed, present empty string is transient; missing/non-string text and malformed JSON/SSE are permanent (a Gemini part whose text is not a string counts as empty).",
+    "  Retry-After scheduling is capped at 3600s. When the call ends in an HTTP failure, the final attempt's raw",
+    "  Retry-After value is recorded (secrets redacted); a call that later succeeds records none.",
+    "  Among parsed response bodies only a present empty string is transient; missing/non-string text and malformed",
+    "  JSON/SSE are permanent (a Gemini part whose text is not a string counts as empty). HTTP 429/5xx, network",
+    "  errors and connect/read timeouts are retried as well. In a stream, once text has arrived a later part whose",
+    "  text is not a string is skipped, and a final SSE fragment with no line end is ignored.",
     "  A string holding only whitespace counts as empty here.",
     "  The Gemini provider drops parts marked `thought: true` (the model's reasoning) from the answer, in non-stream",
     "  and stream text alike; a response that holds only thought parts counts as empty and is retried.",
     "  --response-json cannot alias request/env/receipt files and is replaced atomically.",
     "  Subscription generation honors receipt sinks; HTTP generation records them too.",
-    "  Receipts retain requested/executed model, effort, stop, prompt-byte, and attempt evidence.",
+    "  HTTP generation receipts record the requested model and whether the provider reported a matching one (not",
+    "  the reported ID itself), stop signals, prompt bytes, and the",
+    "  attempt count and waits (effort is null there). A subscription generation leaves one ordinary CLI receipt",
+    "  per attempt and no aggregate attempt record.",
     "  Codex token usage is read back from Codex's own rollout log and is not always there in time.",
     "  `vendorUsage: null` is therefore not evidence that the vendor did not run — read",
     "  `vendorUsageStatus` to tell the two apart.",
@@ -232,55 +257,46 @@ export function usageText() {
     "  the Gemini 4 names: the rules above send an accepted one to agy without a catalog name lookup",
     "  (only --effort xhigh checks the catalog, for its exact XHigh ID, and is refused when it is absent)",
     "  and refuse the rest with exit 2.",
-    "  Catalog metadata is cached for 24h at ~/.second-opinion/model-catalog-v1.json.",
-    "  A call (any but --vendor devin) that finds that cache over 24h old, or finds its last refresh",
-    "  failed for claude, agy or grok, starts one background refresh and goes on with the catalog it has;",
-    "  a vendor CLI that is not installed is not a failure to retry, and Codex is never retried this way",
-    "  because every call re-reads its local cache.",
-    "  the refreshed catalog is used from the next call. A second call never starts a second refresh",
-    "  while one is running. A vendor whose listing fails or comes back empty keeps its last good",
-    "  list. Only a missing cache is refreshed inside the call, and only by a call that reads it:",
-    "  automatic routing and --vendor claude|agy|grok with --model. Codex re-reads its own local",
-    "  cache every call. --request-json is outside both: no newest-model mapping and no refresh.",
-    "  With --vendor, --model is still resolved against that one vendor's catalog, except a Gemini 4",
-    "  name on agy (accepted or refused by the rules above) and a devin slug, which is forwarded unchanged (see Devin below). With or without",
-    "  --vendor, a bare family name (sol, luna, terra, astra, opus, sonnet, fable, haiku, grok)",
-    "  becomes that family's newest model, judged by the version number in each catalog name — never",
-    "  by catalog order or description. A date is not a version: eight digits anywhere, or four digits",
-    "  of month and day at the end of a name (-0813). A bare name that is already exactly one catalog",
-    "  model's own name keeps that model and is not compared with other lines. A name that already",
-    "  carries a version is, with --vendor, never moved to another version, and a catalog name that is yours plus a",
-    "  trailing version or effort is a different model, never a match (automatic routing still lets such a name answer). With --vendor, a bare name",
-    "  that has no candidate, and any other name short of exactly one model, is forwarded unchanged.",
-    "  In the catalogs this release was checked against the bare names become: Codex sol gpt-6.1-sol, terra gpt-6.1-terra,",
-    "  luna gpt-6-luna, astra gpt-6-astra; Claude opus claude-opus-5-5, sonnet claude-sonnet-5-5, fable claude-fable-5-2,",
-    "  haiku claude-haiku-5-5; Grok grok grok-4.7; AGY gemini (or an omitted model) gemini-4-hydrogen, which is",
-    "  gemini-4-hydrogen-high when --effort is omitted. A changed catalog changes these results; the receipt's model",
-    "  records what was dispatched.",
-    "  Nothing is ever resolved or routed to an opencodex entry. Codex's model cache also lists",
-    "  opencodex's proxy routes (a provider-namespaced slug such as anthropic/… or",
-    "  xai/…, described as \"Routed via opencodex\"); they are not Codex models and are left",
-    "  out, pinned or not, bare or versioned. A name only they answered is forwarded as written with",
-    "  --vendor codex (claude-opus-4-6 stays claude-opus-4-6, pro stays pro) and is not a Codex",
-    "  candidate for automatic routing.",
+    "  --list-models: offline read-only JSON of the release snapshot and local execution sources.",
+    "  Source status: ok, empty, missing, corrupt, unavailable or direct-only; connectivity is unknown.",
+    "  Exit 0 when all sources are ok (or Devin direct-only), otherwise 1; extra arguments exit 2.",
+    "  Catalog metadata is cached at ~/.second-opinion/model-catalog-v1.json, and the dispatcher refreshes it on",
+    "  its own schedule, so a later call can see a different catalog. Codex re-reads its own local cache every call,",
+    "  --vendor devin never reads the catalog, and --request-json is outside it: no newest-model mapping and no refresh.",
+    "  MODEL NAMES. A --vendor you give is never changed. The contract is these four points; SKILL.md, section",
+    "  \"영수증 필드와 버전 없는 모델 이름 규칙 (정본)\" (receipt fields and bare model names), holds the same four.",
+    "  1. A bare family name (sol, luna, terra, astra, opus, sonnet, fable, haiku, grok) is meant to resolve to that",
+    "     family's newest catalog model, but depending on the catalog it can resolve to another ID or be passed as written.",
+    "  2. Check which ID a name resolved to with --dry-run (modelRequested -> model) before the call, and with the",
+    "     receipt's model after it.",
+    "  3. When a call must be reproducible, pass the full model ID.",
+    "  4. With --vendor omitted, a name that matches no catalog model is rejected (exit 2).",
+    "  A Gemini 4 name on agy is decided by the Gemini 4 rules above, and a devin slug is forwarded as given.",
+    "  Effort labels (light, very-high, maximum) are normalized to low, xhigh, max.",
+    "  Nothing is ever resolved or routed to an opencodex entry. Codex's model cache also lists opencodex's proxy",
+    "  routes (provider-namespaced slugs such as anthropic/…, described as \"Routed via opencodex\"); they are not Codex",
+    "  models, so they are left out of the Codex catalog and are not candidates for automatic routing.",
     "  Devin is explicit-vendor only: it is excluded from model-catalog discovery, refresh, and automatic routing,",
-    "  and its model slug is forwarded unchanged. Devin rejects --effort and both image operations.",
-    "  Devin has no effort argument: the effort is the slug suffix. SWE-2 slugs: swe-2-high, swe-2-medium,",
-    "  swe-2-max (Free, 262K); the alias swe runs as SWE-2 High. The model that actually ran is in the",
-    "  receipt's vendorUsage.actualModels. It is null when the transcript names no model; when the transcript",
-    "  cannot be read, vendorUsage itself is null and vendorUsageStatus says why. Refresh the list with `devin models list`.",
-    "  Model separators/case and effort labels (light/very-high/maximum) are normalized.",
+    "  and its model slug is forwarded as given (a recognized effort word after @ in the slug is split off and refused",
+    "  like --effort). Devin rejects --effort and both image operations.",
+    "  Devin has no effort argument: the effort is the slug suffix, so its slugs carry a version. SWE-2 slugs: swe-2-high,",
+    "  swe-2-medium, swe-2-max (Free, 262K); the alias swe runs as SWE-2 High. Refresh the list with `devin models list`.",
+    "  The receipt's vendorUsage.actualModels is a reference value: it is kept only when the vendor reports a model",
+    "  name, and is null when none is reported or it cannot be read (vendorUsageStatus says why when vendorUsage is null).",
+    "  Do not rely on one receipt alone to decide whether the model changed.",
     "  --cwd is the vendor's workspace; omitted, it is this process's directory.",
     "  --brief/--input/--expect-output-file/--out/--err resolve from THIS process's directory, not --cwd.",
     "  Vendor-native flags (agy --add-dir, codex -s) are assembled internally.",
     "  Default --timeout is a 3600s cost backstop, not a review deadline. Never give a",
     "  review a short timeout (for example 300s): run it in background, observe liveness/--err, then require a receipt.",
-    "  In Claude Code also pass the Bash tool timeout 7200000: a background job has the tool's own time limit (30 minutes",
-    "  by default before Claude Code 2.1.288), and reaching it kills the dispatcher and the vendor CLI together.",
-    "  It is also the ONLY automatic stop on this path: a --vendor call has no silence detection, so a",
-    "  vendor that stalls burns the whole hour before anything interrupts it. A growing --err file is",
-    "  the liveness signal; nothing else will cut in. Long work is normal here, so judge by --err, not",
-    "  elapsed time.",
+    "  In Claude Code also pass the Bash tool timeout 7200000: a background job has the tool's own time limit,",
+    "  and reaching it kills the dispatcher and the vendor CLI together.",
+    "  --timeout is also the ONLY stop the dispatcher applies to a vendor that is merely slow: a --vendor call",
+    "  has no silence detection, so a vendor that stalls burns the whole timeout (an hour by default) before the",
+    "  dispatcher interrupts it (it also stops the child, exit 3, when a stdio stream fails). A growing --err",
+    "  file is the usual liveness signal, though a vendor may write progress only to stdout (--out); the",
+    "  dispatcher itself cannot tell a stall from long work. Long work is normal here, so judge by the output",
+    "  files, not elapsed time.",
     "  --dry-run prints the argv without running the vendor.",
     "  Claude plan/review with a shell denies direct git push/reset/clean/checkout/restore/switch/rm/commit/merge/rebase,",
     "  branch -d/-D/--delete, bare or option-led stash and stash push/save/pop/apply/drop/clear/branch, plus PowerShell",
@@ -289,9 +305,11 @@ export function usageText() {
     "  including & and ;/pipe command pieces. The denied command reaches permission_denials; later commands run.",
     "  Git reads (including merge-base/merge-tree), PowerShell reads, node --test/node/node -e,",
     "  and file writes such as Set-Content,",
-    "  Out-File, redirection, New-Item, Copy-Item and Move-Item still run without approval. Nested programs, .NET",
-    "  deletion and git -C/-c before a mutating subcommand bypass this direct rule; the brief's prohibition",
-    "  and post-call observation cover the rest. --no-host-shell removes the shell and permission mode.",
+    "  Out-File, redirection, New-Item, Copy-Item and Move-Item still run without approval while the child honors",
+    "  bypassPermissions (see the permission-mode check below). Nested programs, .NET deletion and git -C/-c",
+    "  before a mutating subcommand bypass this direct rule: the brief asks the reviewer",
+    "  not to, and post-call observation reports what it can see (limits below). --no-host-shell removes the",
+    "  shell and permission mode.",
     "  Every vendor's live --mode plan|review compares the git worktree before/after the call. It counts",
     "  created, modified, deleted and staged paths plus HEAD/branch changes; pre-existing dirty paths count",
     "  only when they change again. This call's own --out/--err and receipt files, ignored files and changes undone",
@@ -308,27 +326,30 @@ export function usageText() {
     "  location and timestamp. A log write error is reported separately without replacing changed paths.",
     "  Portable receipts carry only status and changed path count. Changed/failed",
     "  emit one stderr warning. Completed observation retains only observed modified/deleted before-content",
-    "  and never restores it automatically. Child success maps",
+    "  and never restores it automatically. A call that would otherwise exit 0 maps",
     "  changed to exit 5 and failed to exit 6 (a blocked or unconfirmed claude permission mode, exit 7, comes before",
-    "  both); child failure/timeout keeps its own exit (for example 1, 124)",
+    "  both); child failure/timeout keeps its own exit (for example 1, 124), and so does a failed output check (4)",
     "  while receipts and stderr still report observation. --out remains intact. Default mode and dry-run",
     "  carry no observation result.",
-    `  --expect-output <ASCII token, max ${MAX_FREE_STRING} chars> may be repeated up to ${MAX_EXPECT_OUTPUTS} times with --out; every token`,
-    "  must occur literally in stdout. When the vendor exits 0 and a token is missing, the dispatcher exits 4",
+    `  --expect-output <token: printable ASCII 0x21-0x7e, no spaces, max ${MAX_FREE_STRING} chars> may be repeated up to ${MAX_EXPECT_OUTPUTS} times with --out; every token`,
+    "  must occur literally in stdout (for a claude call that requested bypassPermissions, in its final result",
+    "  line, not in the intermediate stream events). When the vendor exits 0 and a token is missing, the dispatcher exits 4",
     "  and names every missing token on stderr (a claude/grok result that fails its format check exits 4 first,",
     "  without the list); a vendor that fails keeps its own exit code.",
     "  --expect-output-file <path> reads those tokens from a file instead — one per UTF-8 line (optional BOM;",
     "  LF or CRLF), line edges trimmed, blank lines ignored, at least one token required, same validation.",
     "  It cannot be combined with --expect-output: one call takes its tokens from one source, so the order a",
     "  composer wrote cannot be interleaved with an order someone typed.",
-    "  A rejected token names the flag you actually passed and the failing token's position and value (a long value is shown shortened), so a",
+    "  A malformed token is rejected naming the flag you actually passed and the failing token's position and value (a long value is",
+    "  shown shortened; too many tokens are rejected by count alone), so a",
     "  twelve-line file does not have to be bisected by hand.",
     "  Choose tokens that are not substrings of one another; literal matching does not infer token boundaries.",
     "  --brief/--input/--expect-output-file must not name the same file as --out/--err or a receipt sink;",
     "  the dispatcher exits 2 before opening any output, so an input file is never truncated by its own call.",
     `  --expect-total <n> declares how many sections existed (1..${MAX_EXPECT_TOTAL}); it requires expected output tokens and is`,
-    "  recorded as expectedTotal without changing exit codes. Compare it with outputChecks.length: equal means every",
-    "  section was registered, greater means the caller registered only some of them; a total below the",
+    "  recorded as expectedTotal without changing exit codes. Compare it with outputChecks.length: equal means the",
+    "  caller registered as many tokens as sections it declared (the dispatcher does not check that the tokens",
+    "  differ), greater means fewer tokens were registered than declared; a total below the",
     "  registered count is rejected, so those two readings are the only ones a receipt can carry.",
     "  Host isolation (codex, claude): in --mode plan/review the caller's lifecycle hooks and the instruction",
     "  files the vendor CLI reads on its own (AGENTS.md, CLAUDE.md) are blocked by default, so a reviewer sees",
@@ -339,7 +360,7 @@ export function usageText() {
     "  also gets a shell so it can read git history and run tests. Its permission mode is bypassPermissions,",
     "  so ordinary shell commands do not require approval. Built-in Write/Edit/Agent tools are absent.",
     "  Direct destructive shapes are denied by",
-    "  --disallowed-tools; the shell can still write, so the brief and observation cover other writes.",
+    "  --disallowed-tools; the shell can still write: the brief forbids other writes, and post-call observation reports the changes it can see (limits above).",
     "  --no-host-shell removes Bash/PowerShell and the permission mode, leaving Read,Glob,Grep",
     "  by default; Skill remains if --host-skills was also set.",
     "  A host Claude setting can block bypassPermissions (permissions.disableBypassPermissionsMode). The child then",
@@ -347,10 +368,11 @@ export function usageText() {
     "  exits 0. For every claude call that requests",
     "  bypassPermissions (plan/review with the shell open, and a call with no --mode) the dispatcher reads the",
     "  permission mode the child reports in its start event and compares it with the request. Same: nothing changes",
-    "  for the caller, and --out is still the one-line result object. Different, or no mode reported: the call exits",
-    "  7 instead of 0, stderr says `permission mode differs` (requested and actual) or `permission mode unconfirmed` (requested only), and",
-    "  both receipts add permissionMode {requested, actual, status} (status different or unconfirmed; actual is",
-    "  null when unconfirmed). A failed child, and exit 4, keep their own",
+    "  for the caller, and --out is still the one-line result object. Different: stderr says `permission mode differs`",
+    "  (requested and actual), both receipts add permissionMode {requested, actual, status} with status different,",
+    "  and a call that would otherwise exit 0 exits 7. No mode reported: only on a call that would otherwise exit 0,",
+    "  which then exits 7; stderr says `permission mode unconfirmed` (requested only) and the receipts' permissionMode",
+    "  has status unconfirmed and actual null. A failed child, and exit 4, keep their own",
     "  exit; 7 comes before 5 and 6. --no-host-shell requests no bypass and is not checked. The rest of the start",
     "  event is never stored.",
     "  With --host-skills the host's permissions.deny also applies to the reviewer shell and adds to the dispatcher's",
@@ -365,10 +387,13 @@ export function usageText() {
     "  runs git and tests itself. A running shell can still write; the brief prohibits writes and post-call",
     "  worktree observation reports changes without identifying who made them.",
     "  Always-on instructions remain.",
-    "  Both receipts record hostIsolation {argv, env} (the isolation arguments, not the whole argv, which is a separate field). Raw rows keep the exact invocation vector; portable",
+    "  Both receipts record hostIsolation {argv, env}: the isolation arguments only, not the whole argv (only the",
+    "  raw receipt keeps the whole argv, in its own field, with values of environment variables named *API_KEY,",
+    "  *TOKEN, *SECRET or *PASSWORD redacted). Raw rows keep the exact isolation vector; portable",
     "  rows replace dispatcher-owned config paths and the claude deny-rule list with stable bundled labels. A valid dry-run records the",
     "  planned vector; every other",
-    "  pre-spawn failure records empty arrays. AGY/Grok permission and tool controls, and Grok's harness",
+    "  pre-spawn failure that writes a receipt records empty arrays (errors in the command line itself and input/output",
+    "  path conflicts exit before any receipt is written). AGY/Grok permission and tool controls, and Grok's harness",
     "  isolation variables, are included. The field does not claim that the child enforced those inputs.",
     "",
     "  Only the main per-vendor rules are listed here; validation enforces all of",
@@ -376,7 +401,8 @@ export function usageText() {
     "  unsupported.",
     "",
     // Stated here because no error can teach it: a Codex --mode review call
-    // succeeds and looks restricted while running at full access.
+    // succeeds and looks restricted while running at whatever sandbox_mode its
+    // own config sets, which is full access under a full-access config.
     "  --mode plan|review narrows permissions on Claude, AGY, and Grok. Codex has no",
     "  tool allowlist — its review runs at whatever sandbox_mode its own config",
     "  sets, so the brief forbids edits and post-call observation reports changes. It also",
@@ -384,10 +410,13 @@ export function usageText() {
     "  so a brief that specifies the findings format loses to it. Give codex no --mode",
     "  when the brief owns the output, and pass --no-host-hooks/--no-host-docs directly.",
     "  Devin plan/review is separately narrowed by the bundled PreToolUse hook described above.",
-    "  AGY plan/review reads only inside --cwd. A read outside it is auto-denied and agy ends the turn",
-    "  with no output; with --err the dispatcher then prints `agy permission denied` with the tool and both",
-    "  receipts add vendorDenial {tool, source} (tool null when agy reworded it; the target is never reported).",
-    "  The exit stays 4. Put the files the review needs inside --cwd or in the brief.",
+    "  AGY plan/review reads only inside --cwd. A read outside it is auto-denied and agy ends the turn (agy 1.3.1)",
+    "  with no output. When --err is given, stdout is empty and the call did not time out, the last 16 KB of",
+    "  stderr holding agy's denial sentence (or the words auto-denied / denied permission) makes the dispatcher print `agy permission",
+    "  denied` with the tool, and both receipts add vendorDenial {tool, source} (tool null when the wording is not",
+    "  the exact sentence; agy 1.3.1's message names no target; other wording is not detected). The exit stays 4",
+    "  when agy itself exits 0; a nonzero agy exit keeps its own code. Put the files the review needs inside --cwd",
+    "  or in the brief.",
     "",
     "LOCATING THIS FILE — never hardcode a version directory:",
     "  Claude Code : \"$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs\", or installPath from",
@@ -405,14 +434,14 @@ export function usageText() {
     "  Set SECOND_OPINION_RECEIPT to a path to record private calls as JSON lines;",
     "  its locator-rich raw receipt must stay outside any repository.",
     "  Set SECOND_OPINION_PORTABLE_RECEIPT independently for cumulative portable JSONL.",
-    "  Env wins over receipt/portableReceipt in ~/.second-opinion/config.json; broken",
+    "  A non-empty env value wins over receipt/portableReceipt in ~/.second-opinion/config.json; broken",
     "  config is ignored, no default path is created, and drive policy is not enforced.",
     "  Rows identify transport=cli|api; vendor is CLI-only and provider is API-only.",
     "  Its closed emitter excludes dispatcher-owned locator fields. Free-form vendor",
     "  vocabulary can still contain sensitive text, so review content before sharing.",
     "  Raw and portable appends are independent and fail-open; the base exit set remains",
     "  0, 2, 3, 4, 124 (a failed vendor child keeps its own code, for example 1), with 5 and 6 added for successful plan/review children when changed/failed, and 7 for a",
-    "  claude call whose child did not report the requested bypassPermissions mode.",
+    "  claude call that would otherwise exit 0 and whose child did not report the requested bypassPermissions mode.",
     "  A configured sink may have no row after an I/O failure, and one",
     "  dispatch is not guaranteed to produce two rows. `ts` is only a timestamp,",
     "  not a correlation key. Keep raw receipts outside repositories.",
@@ -431,10 +460,13 @@ export function splitModelEffort(model, effort) {
 
 // A call that pins --vendor still gets its model name resolved through that
 // vendor's catalog, so `--vendor agy --model opus` reaches agy as the slug
-// agy publishes instead of a string it will reject at the far end.
+// agy publishes (when the catalog gives one answer; otherwise as written)
+// instead of a string it will reject at the far end. A name that matches exactly
+// one catalog model is respelled as that model's own slug; a Gemini 4 request
+// never gets here, because gemini4Request decides it first.
 //
-// A bare family name (`sol`, `opus`, `gemini`) is the one case that is renamed on
-// purpose: the vendors reject it outright (codex "not supported", agy "not
+// A bare family name (`sol`, `opus`, `gemini`) is the one case that is moved to
+// a different model on purpose: the vendors reject it outright (codex "not supported", agy "not
 // recognized", grok "unknown model id"), so forwarding it can only fail, and the
 // caller who wrote no version normally gets the newest one. AGY Gemini is
 // pinned to Hydrogen so a new premium tier cannot silently change the default.
@@ -445,40 +477,50 @@ export function splitModelEffort(model, effort) {
 // error; renaming a model the caller got right sends the call somewhere nobody
 // asked for, and the receipt would name the substitute as if it had been
 // requested. So a "variant" boundary match — the catalog name is the caller's name
-// plus trailing version or effort tokens — is dropped before the winners are
-// picked, not merely outranked: it is the one match kind that answers a different
-// model than the one that was asked for.
+// plus trailing tokens the caller did not write (a version, an effort, or any
+// other word) — is dropped before the winners are picked, not merely outranked:
+// it is the one match kind whose extra tokens can name a different model than the
+// one that was asked for.
 const AGY_DEFAULT_MODEL = "gemini-4-hydrogen";
-const AGY_XHIGH_MODELS = new Set([AGY_DEFAULT_MODEL, "gemini-4-carbon"]);
-// Gemini 4 is three models under one version number: Argon (early premium),
-// Hydrogen (late value) and Carbon (late premium). A Gemini 4 request without the
+const AGY_XHIGH_MODELS = new Set([AGY_DEFAULT_MODEL, "gemini-4-carbon", "gemini-4-neon"]);
+// Gemini 4 is four models under one version number: Argon (early premium),
+// Hydrogen (late value), Carbon (late premium) and Neon. A Gemini 4 request without the
 // model name is refused rather than guessed, so leaving the name out can never
-// reach a premium model; `gemini` alone, or no model, is Hydrogen.
-const GEMINI_4_MODELS = ["gemini-4-argon", "gemini-4-hydrogen", "gemini-4-carbon"];
-// Every Gemini 4 request is decided by gemini4Request below, on one key: the input
+// reach a premium model; `gemini` alone, or no model under --vendor agy (a call
+// with neither --vendor nor --model is refused), is Hydrogen.
+const GEMINI_4_MODELS = ["gemini-4-argon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"];
+// Every Gemini 4 request on a call with --vendor agy or no --vendor (another pinned
+// vendor never reaches this function) is decided by gemini4Request below, on one key: the input
 // lowercased with everything but letters and digits dropped. The key is matched
 // against an allow list, not a list of spellings to block.
 const GEMINI_4_DEFAULT_KEY = /^(?:agy|antigravity)?gemini$/;
 // A model name written without the 4 (hydrogen, gemini-hydrogen) is still Gemini 4: agy's
 // catalog has no such name, so passing it on could only fail at agy.
-const GEMINI_4_ALLOWED_KEY = /^(?:agy|antigravity)?(?:gemini4?)?(argon|hydrogen|carbon)(low|medium|high|xhigh)?$/;
+const GEMINI_4_ALLOWED_KEY = /^(?:agy|antigravity)?(?:gemini4?)?(argon|hydrogen|carbon|neon)(low|medium|high|xhigh)?$/;
 // A key holding any of these words, anywhere, is decided by the allow list alone and
-// never falls through to routing, so no other spelling can carry a Gemini 4 name past it.
-const GEMINI_4_STRICT_WORD = /gemini4|argon|hydrogen|carbon/;
+// never falls through to routing, so no other spelling can carry a Gemini 4 name past it
+// on those two paths.
+const GEMINI_4_STRICT_WORD = /gemini4|argon|hydrogen|carbon|neon/;
+// The Orchestrators are separate models whose exact IDs can end in a Gemini 4 model word.
+// Only these exact strings skip the rule above; a display name does not.
+const ORCHESTRATOR_IDS = new Set(["gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]);
 const GEMINI_4_EFFORTS = ["low", "medium", "high", "xhigh"];
 // Other AGY models whose routing key already ends in an effort word
-// (gemini-3.8-flash-medium); pairing one with --effort is refused here.
+// (<family>-<version>-<variant>-medium); pairing one with --effort is refused here.
 const AGY_EFFORT_TAIL_KEY = / (?:low|medium|high|xhigh)$/;
 
-// Returns null for a model that is not Gemini 4 (it then routes as before), or
+// Returns null for a model that is not Gemini 4, an exact Orchestrator ID included (it then routes as before), or
 // { model: base ID, effort, source: "tail" | "flag" | "default" }. A key holding
-// `gemini4`, `argon`, `hydrogen` or `carbon` that is not exactly one named model
+// `gemini4`, `argon`, `hydrogen`, `carbon` or `neon` that is not exactly one named model
 // plus an optional effort word is refused, so no spelling can leave the name out and reach a premium model.
-// `gemini` alone, or no model, is Hydrogen. With no effort word in the name and no
-// `effort`, the three IDs get High whatever the catalog lists. An effort word in the
-// name is used as is, and one given together with `effort` is refused. `effort` is
+// `gemini` alone, or no model under --vendor agy, is Hydrogen. With no effort word in
+// the name and no `effort`, the four IDs get High whatever the catalog lists. An
+// effort word in the name is used as is, under the same xhigh rule as `effort` (xhigh
+// only for Hydrogen, Carbon or Neon; argon-xhigh is refused), and one given together with
+// `effort` is refused. `effort` is
 // the --effort (or `model@effort`) value.
 export function gemini4Request(model, effort) {
+  if (ORCHESTRATOR_IDS.has(model)) return null;
   // The only normalization: nothing is stripped first, so no other rule can turn a refused key into an allowed one.
   const key = String(model ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
   let name = "hydrogen", tail;
@@ -486,7 +528,7 @@ export function gemini4Request(model, effort) {
     const match = GEMINI_4_ALLOWED_KEY.exec(key);
     if (!match) {
       if (!GEMINI_4_STRICT_WORD.test(key)) return null;
-      throw new CliError(`invalid --model: ${model} (Gemini 4 needs its model name: ${GEMINI_4_MODELS.join(", ")}, optionally with one effort; a model name holding Argon, Hydrogen or Carbon takes only these Gemini 4 forms, so call any other model by its exact catalog ID; --model gemini selects ${AGY_DEFAULT_MODEL})`);
+      throw new CliError(`invalid --model: ${model} (Gemini 4 needs its model name: ${GEMINI_4_MODELS.join(", ")}, optionally with one effort; a model name holding Argon, Hydrogen, Carbon or Neon takes only these Gemini 4 forms, so call any other model by its exact catalog ID; --model gemini selects ${AGY_DEFAULT_MODEL})`);
     }
     [, name, tail] = match;
   }
@@ -496,7 +538,7 @@ export function gemini4Request(model, effort) {
   }
   const level = tail ?? effort ?? "high";
   if (level === "xhigh" && !AGY_XHIGH_MODELS.has(base)) {
-    throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen or Carbon XHigh variant)");
+    throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen, Carbon or Neon XHigh variant)");
   }
   if (!GEMINI_4_EFFORTS.includes(level)) throw new CliError(`invalid --effort: ${level} (agy accepts low, medium, high)`);
   return { model: base, effort: level, source: tail !== undefined ? "tail" : effort !== undefined ? "flag" : "default" };
@@ -544,27 +586,22 @@ function availableVendorCatalog(vendor, deps = {}, readsCatalog = true) {
   return cached?.available === true ? cached.models : [];
 }
 
-// Catalogs carry no release order: a Codex row has no date or rank field, and the
-// retired gpt-5.6-sol still describes itself as "Latest frontier agentic coding
-// model." So the version is read from the name. Every vendor spells it
-// differently — gpt-6-sol, claude-opus-5-5, claude-haiku-4-5-20251001,
-// gemini-3.8-flash-high, grok-4.7-build-fast — and the split below covers all of
-// them: numeric tokens are the version, an eight-digit token is a release date and
-// not a version, trailing effort or speed words are how the model runs rather than
-// which model it is, and whatever is left names the line. A provider namespace
-// (`anthropic/`) is not part of the line. A four-digit month and day at the end
-// (deepseek-v4-pro-0813) is a release date as well: read as version 813, it
-// outranked every real version on another line that shared a word with it.
+// Catalogs carry no release order: a Codex row has no date, its `priority` number
+// does not follow release order, and a retired model can still describe itself as
+// the latest. So the version is read from the name. Every vendor spells it
+// differently, and the split below covers all of them: numeric tokens are the
+// version, an eight-digit token is a release date and not a version, trailing effort
+// or speed words are how the model runs rather than which model it is, and whatever
+// is left names the line. A provider namespace (`anthropic/`) is not part of the
+// line. A last four-digit part shaped like a month and day (<line>-0813) is treated
+// as a release date as well, whether or not it is a real calendar day: read as
+// version 813, it outranked every real version on another line that shared a word
+// with it.
 //
-// Effort has two spellings on AGY and both are live. A tailed ID carries it in the
-// name (gemini-3.8-flash-high, gemini-4-hydrogen-high); a base ID (gemini-4-hydrogen)
-// takes it from the separate --effort flag. The tail stripped here is only for
-// comparing versions: it changes nothing about what is forwarded. The dispatcher adds
-// a tail itself in exactly two places (see gemini4Request and parseCli): a Gemini 4
-// base ID with no effort (gemini, an omitted model, or a named Argon, Hydrogen or
-// Carbon) gets -high, and --effort xhigh is turned into the catalogued -xhigh ID. An
-// effort word written in a Gemini 4 name is kept as that ID's tail. A tailed ID given
-// together with --effort is refused (exit 2) before agy is called.
+// Effort has two spellings on AGY and both are live: a tail in the name, or the
+// separate --effort flag. The tail stripped here is only for comparing versions.
+// Where the dispatcher adds, keeps or removes a tail is decided in withoutEffortTail,
+// gemini4Request and parseCli; --help lists the rules a caller can rely on.
 function modelLineage(canonical) {
   const tokens = normalizeModelKey(String(canonical).replace(/^.*\//, "")).split(" ").filter(Boolean);
   const tail = [];
@@ -596,17 +633,18 @@ function withoutEffortTail(canonical) {
   return canonical.replace(new RegExp(`(?:[-_. ]+(?:${MODEL_EFFORT_TAILS.join("|")}))+$`, "i"), "");
 }
 
-// Returns null when the name is not a bare family name, when it is already exactly
-// one catalog model's own name, or when no catalog name carries it, so the ordinary
-// resolution below decides. Otherwise returns the newest model. Among the newest
-// version's candidates the shortest line wins, and within it a name without an
-// effort or speed tail wins (agy instead drops the tail). { model: undefined } means
+// Returns null when the name is not a bare family name, when it already exactly
+// matches one catalog model (its name or short alias), or when no catalog name carries
+// it, so the ordinary resolution below decides. Otherwise returns the newest model.
+// Among the newest version's candidates the shortest line wins, and within it a name
+// without an effort or speed tail wins (agy instead keeps every candidate and drops
+// only the effort tail, so a speed tail stays). { model: undefined } means
 // two different shortest lines remain, or more than one name is still left.
 function latestBareModel(vendor, requested, catalog) {
   const hint = requestedRouteHint(requested);
   if ((hint.vendor && hint.vendor !== vendor) || !/^[a-z]+$/.test(hint.model)) return null;
   // The version comparison is for a name that several versions answer to
-  // (gpt-5.6-sol and gpt-6-sol both answer to `sol`); it must not move a name that
+  // (two versions of one family both answer to `sol`); it must not move a name that
   // already is one model's own name onto another line that happens to carry a
   // higher number.
   const exact = new Set(rankedCatalogMatches(requested, vendor, catalog).filter((match) => match.rank === 100).map((match) => match.model));
@@ -617,7 +655,7 @@ function latestBareModel(vendor, requested, catalog) {
   if (candidates.length === 0) return null;
   const newest = candidates.reduce((best, candidate) => compareVersions(candidate.version, best) > 0 ? candidate.version : best, candidates[0].version);
   const current = candidates.filter((candidate) => compareVersions(candidate.version, newest) === 0);
-  // grok-4.7 and grok-4.7-build-fast are the same version on two lines; the line
+  // A family's own model and a longer-named line of the same version; the line
   // with nothing added to the family name is the family's own model.
   const shortest = Math.min(...current.map((candidate) => candidate.line.length));
   const lines = current.filter((candidate) => candidate.line.length === shortest);
@@ -632,8 +670,9 @@ function latestBareModel(vendor, requested, catalog) {
 // run() resolves a codex model once more because the --request-json subscription
 // path reaches it without parseCli. That path is outside the latest-name mapping
 // and the daily refresh, so this is the older resolution against the local Codex
-// cache as it stands; on the CLI path the name is already a catalog slug and
-// resolves to itself. Both read the same Codex catalog, which never holds an
+// cache as it stands; on the CLI path the name is already a catalog slug, or was
+// forwarded as written because the catalog gave no single answer, and resolves to
+// itself. Both read the same Codex catalog, which never holds an
 // opencodex entry, so neither path can turn a name forwarded as written into one.
 export function resolveCodexModelAlias(model, env = process.env) {
   if (!model) return model;
@@ -671,9 +710,9 @@ function uniqueStrings(values) {
 
 // opencodex, a proxy that fronts other providers through Codex, writes its routes
 // into Codex's own model cache — most of its entries, each a
-// provider-namespaced slug (`anthropic/claude-opus-5-5`, `xai/grok-4.7`) described
-// as "Routed via opencodex → <provider>". None of them is a Codex model and no call
-// is routed through that proxy, so they never enter the Codex catalog: no name,
+// provider-namespaced slug (`anthropic/<model>`, `xai/<model>`) described
+// as "Routed via opencodex → <provider>". None of them is a Codex model and the
+// dispatcher never picks one as a route, so they never enter the Codex catalog: no name,
 // pinned or routed, bare or versioned, resolves to one, and a name only they
 // answered is forwarded as the caller wrote it under an explicit --vendor codex
 // (automatic routing rejects it as unknown). Codex's own slugs carry no
@@ -940,7 +979,8 @@ function claimCatalogRefresh(lockPath) {
   // creates the takeover directory may remove the lock, and it checks the lock's
   // age again first, so a lock re-created before that check is not removed (the
   // window between the check and the removal is not closed).
-  // A takeover lasts milliseconds; one left behind by a crash is cleared after a minute.
+  // A takeover lasts milliseconds; one left behind by a crash is cleared once it is a
+  // minute old, by a later caller that finds the main lock stale.
   if (!pathOlderThan(lockPath, MODEL_CATALOG_LOCK_STALE_MS)) return false;
   const takeover = `${lockPath}.takeover`;
   if (pathOlderThan(takeover, MODEL_CATALOG_TAKEOVER_STALE_MS)) releaseCatalogRefresh(takeover);
@@ -1030,12 +1070,11 @@ function rankedCatalogMatches(requested, vendor, catalog) {
     }
     // Both of these are the same rank, but they are not the same kind of guess,
     // and a caller who pinned --vendor needs them told apart. "namespace": the
-    // catalog name carries leading tokens the caller left off, so `claude-opus-4-6`
-    // and `anthropic/claude-opus-4-6` would be the same model (that example was an
-    // opencodex entry, which the Codex catalog no longer holds). "variant": the catalog
+    // catalog name carries leading tokens the caller left off, so `<model>` and
+    // `anthropic/<model>` would be the same model. "variant": the catalog
     // name carries TRAILING tokens the caller did not write, and those tokens are
-    // what distinguishes one model from another — `claude-sonnet-4` would become
-    // `claude-sonnet-4-6` and `gpt-oss-120b` would become `gpt-oss-120b-medium`.
+    // what distinguishes one model from another — `<model>-4` would become
+    // `<model>-4-6`.
     // Ranking is unchanged so automatic routing, where the caller has delegated
     // the name outright, still weighs the two the same way it always has.
     const namespace = aliases.some((alias) => alias.endsWith(` ${key}`));
@@ -1075,7 +1114,7 @@ function matchModelRoute(model, catalogs) {
     }
     // The ranking above decides which vendor owns the name; for a bare family name
     // the model is then that vendor's newest, the same answer --vendor gets. Without
-    // this, `sol` matched gpt-5.6-sol and gpt-6-sol and stopped as ambiguous.
+    // this, `sol` matched two versions of its family and stopped as ambiguous.
     const latest = latestBareModel(vendors[0], model, catalogs[vendors[0]].models);
     if (latest?.model) return { vendor: vendors[0], model: latest.model, efforts: latest.efforts };
     const sameVendor = matches.filter((match) => match.vendor === vendors[0]);
@@ -1150,7 +1189,8 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
   if (raw.vendor !== undefined && !VENDOR_INPUTS.includes(raw.vendor)) throw new CliError(`--vendor must be one of: ${VENDOR_INPUTS.join(", ")}`);
   if (!raw.vendor && !model) throw new CliError("--vendor is required when --model is omitted");
   // A pinned vendor keeps its own effort rules: the catalog is consulted for the
-  // model name only, and `efforts` stays empty so the per-vendor list below still
+  // model name only (AGY's --effort xhigh also needs its exact -xhigh ID in the
+  // catalog, checked below), and `efforts` stays empty so the per-vendor list below still
   // governs. Binding the matched record's efforts here would let a cache decide
   // which efforts a pinned vendor accepts — a different promise than this one.
   const pinnedVendor = raw.vendor ? normalizeVendor(raw.vendor) : undefined;
@@ -1178,7 +1218,7 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
     } else {
       const variant = `${model}-${gemini4.effort}`;
       if (gemini4.source === "flag" && !availableVendorCatalog(vendor, deps).some(({ canonical }) => canonical === variant)) {
-        throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen or Carbon XHigh variant)");
+        throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen, Carbon or Neon XHigh variant)");
       }
       model = variant;
       effort = undefined;
@@ -1190,7 +1230,7 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
     if (effort === "xhigh") {
       const variant = `${model}-xhigh`;
       if (!AGY_XHIGH_MODELS.has(model) || !availableVendorCatalog(vendor, deps).some(({ canonical }) => canonical === variant)) {
-        throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen or Carbon XHigh variant)");
+        throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen, Carbon or Neon XHigh variant)");
       }
       // Select the exact variant without combining an effort flag with a suffixed slug.
       model = variant;
@@ -1331,8 +1371,9 @@ export function parseCli(argv, startCwd = process.cwd(), deps = {}) {
   // Default is the dispatcher cost backstop, NOT a caller work limit. A short fixed timeout
   // kills legitimate heavy reasoning (codex high/xhigh reading several files) and
   // the child is SIGTERM'd before its final message reaches stdout — the recurring
-  // "exit 124, empty out, reasoning stranded in stderr" failure. One hour is the
-  // maximum paid execution. A caller may pass --timeout only for a declared hard
+  // "exit 124, empty out, reasoning stranded in stderr" failure. At one hour the
+  // dispatcher starts terminating the child. By policy, not by check (any whole number
+  // of seconds from 1 to 3600 is accepted), a caller passes --timeout only for a declared hard
   // deadline outside a review; ordinary reviews run in the background and are
   // observed rather than cut off by a short limit such as 300 seconds.
   const timeout = raw.timeout === undefined ? 3600 : Number(raw.timeout);
@@ -2042,13 +2083,14 @@ function meaningfulCliPayload(chunk) {
   });
 }
 
-// Bounded termination: Windows kills the tree (taskkill /T /F), POSIX sends SIGKILL to
-// the direct child only. child.kill()
+// Bounded termination: on Windows taskkill /T /F is asked to kill the tree (best
+// effort: a taskkill failure is ignored), on POSIX SIGKILL goes to the direct child
+// only. The wait then ends with exit 124 when the child closes or the reap timer
+// fires, whichever comes first, so a descendant that survives is left running, not reaped. child.kill()
 // signals only the direct process — on Windows it does not touch the tree at all — so
 // a vendor that ignores SIGTERM, or leaves a descendant holding a stdio pipe, would
 // keep the dispatcher waiting on `close` forever. With agy now running full-access,
-// that stranded descendant also keeps running. This is the forced-kill escalation;
-// on POSIX a descendant holding a pipe is bounded by the reap timer, not reaped.
+// that stranded descendant also keeps running. This is the forced-kill escalation.
 function defaultForceKill(child) {
   const pid = child?.pid;
   if (process.platform === "win32") {
@@ -2081,8 +2123,9 @@ const PERMISSION_MODE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 
 // Reads the stream-json stdout of a claude call that requested bypassPermissions.
 // It keeps two things only: the permission mode the child's start event reports
-// and the final result line. Every other event carries account and path details,
-// so each is dropped as soon as it is read and is never stored or forwarded.
+// and the final result line. Every other event may carry account and path details,
+// so it is held only until its line ends (a line over the size limit is dropped
+// unparsed), parsed, and dropped; it is never kept afterwards or forwarded.
 function createClaudeStreamReader() {
   let pending = [];
   let pendingBytes = 0;
@@ -2113,7 +2156,8 @@ function createClaudeStreamReader() {
         pending.push(chunk.subarray(start, stop));
         pendingBytes += stop - start;
         if (pendingBytes > MAX_VENDOR_USAGE_BYTES) {
-          // A line this large cannot be held. It matters if it is the result, or the init event (the permission mode then reads as not reported).
+          // A line this large cannot be held. It matters if it is the result, or the first init event (the
+          // permission mode then reads as not reported unless a later init event carries it).
           if (Buffer.concat(pending).subarray(0, 64).includes('"type":"result"')) reader.resultTooLarge = true;
           pending = [];
           pendingBytes = 0;
@@ -2139,11 +2183,12 @@ function permissionModeNotice(reader, code) {
 }
 
 // agy ends a headless turn without output when it auto-denies a tool it cannot
-// ask about — agy 1.3.1 does this for a read outside --cwd. Its
-// structured `denied_actions` exists only under --output-format json, which would
+// ask about — agy 1.3.1 does this for a read outside --cwd. In 1.3.1 the
+// structured `denied_actions` appears only under --output-format json, which would
 // change every AGY stdout contract, so the stderr sentence is the signal. The
 // exact sentence yields the tool name; one containing "auto-denied" or "denied permission" still counts as a denial
-// rather than falling back to a plain empty output. agy never names the target.
+// rather than falling back to a plain empty output. agy 1.3.1's message does not
+// name the target.
 const AGY_DENIAL_SENTENCE = /a tool required the "([a-z][a-z0-9_]{0,63})" permission that headless mode cannot prompt for/;
 const AGY_DENIAL_WORDING = /auto-denied|denied permission/i;
 export function agyHeadlessDenial(stderrText) {
@@ -2203,7 +2248,8 @@ function worktreeBytes(root, name) {
     const stat = lstatSync(path);
     if (stat.isFile()) return readFileSync(path);
     if (stat.isSymbolicLink()) return Buffer.from(readlinkSync(path));
-    // A directory is a nested repository or submodule boundary, not a file to preserve.
+    // A directory has no file bytes to preserve: it is a nested repository or
+    // submodule boundary, or a path that used to be a file.
     if (stat.isDirectory()) return null;
     throw new Error(`unsupported worktree entry: ${name}`);
   } catch (error) {
@@ -2549,7 +2595,8 @@ export async function run(options, deps = { spawn }) {
       claudeStream.end();
       claudeOutputTooLarge = claudeStream.resultTooLarge;
       if (!claudeStream.resultLine) return;
-      // Exactly what json mode prints: the result object on one line plus a newline.
+      // The result object on one line plus a newline: the shape json mode prints
+      // (byte equality with a real json-mode run is not checked here).
       const result = Buffer.concat([claudeStream.resultLine, Buffer.from("\n")]);
       claudeOutputChunks.push(result);
       stdoutStream?.write(result);
@@ -2728,7 +2775,8 @@ export async function run(options, deps = { spawn }) {
     stderrStream?.once("error", streamError);
     // In stream mode, on stdout, the tokens, the silence clock and the chunk listener
     // see the result line only (see settleStream), never the intermediate events;
-    // stderr chunks still re-arm the silence clock.
+    // when --err is captured, a stderr chunk that is a meaningful payload still
+    // re-arms the silence clock.
     if (expected.length && !claudeStream) child.stdout.on("data", matchTokens);
     if (captureStdout) {
       child.stdout.on("data", (chunk) => {
@@ -2773,6 +2821,12 @@ async function main() {
 }
 
 export async function executeCli(argv, deps = {}) {
+  if (argv[0] === "--list-models") {
+    if (argv.length !== 1) { (deps.stderr ?? process.stderr).write("--list-models takes no arguments\n"); return 2; }
+    const report = listModels({ env: deps.env ?? process.env, home: deps.home, releasePath: deps.releasePath, cachePath: deps.cachePath });
+    (deps.stdout ?? process.stdout).write(`${JSON.stringify(report, null, 2)}\n`);
+    return report.release.status === "ok" && Object.values(report.execution).every(x => x.status === "ok" || x.status === "direct-only") ? 0 : 1;
+  }
   if (argv[0] === "--request-json") {
     const { executeGenerationCli } = await import("./generation-dispatch.mjs");
     return await executeGenerationCli(argv, {

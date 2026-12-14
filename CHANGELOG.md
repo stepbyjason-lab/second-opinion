@@ -1,8 +1,20 @@
 # Changelog
 
+
+- R039 후보: 릴리스 모델 스냅샷 및 영·한 지원표 동기화, 네트워크 없는 `--list-models` 조회를 추가했다. 실호출 확인은 모델별 공개 영수증에 결속하며 등재와 구분한다.
+
 > Release bookkeeping: when `plugin.json` advances before its release entry,
 > add `Planned release version: <plugin.json version>` under `## Unreleased`.
 > Replace it with the matching release heading when releasing.
+
+## Unreleased
+
+Planned release version: 0.9.28
+
+- AGY에서 Gemini 4 Neon을 Carbon과 같은 규칙으로 받는다. `neon`·`gemini-4-neon`과 effort 꼬리(`gemini-4-neon-medium`), `--effort`(카탈로그에 있으면 `xhigh`도)를 쓸 수 있고, effort를 생략하면 High ID로 나간다. 이름을 적을 때만 불리며 `gemini`와 모델 생략은 그대로 Hydrogen이다. 이전에는 `gemini-4-neon`이 exit 2로 거부됐다. Orchestrator는 정식 ID `gemini-pro-orchestrator`·`gemini-pro-orchestrator-argon`·`gemini-pro-orchestrator-neon`으로 부르며, 도움말과 지원표를 이 세 ID로 맞췄다.
+- 보안 패치: `--request-json` 생성 경로(`generation-dispatch`)가 오류 메시지를 300자로 자른 **뒤에** 알려진 API 키를 가렸다. 그래서 키가 300자 경계에 걸리면 잘린 키 앞부분이 반환되는 오류 메시지(응답 JSON의 `message`)에 남을 수 있었다(사고 대장 2026-11-19). 이제는 키를 먼저 가린 뒤에 자르고, 분류되지 않은 오류도 비밀값 목록이 없는 자리에서 미리 자르지 않는다. 같은 가림에 있던 노출 셋도 함께 막았다. 공백 정규화로 공백 낀 키가 다시 만들어지던 것, 짧은 키가 긴 키 안에 있으면 긴 키 앞부분이 남던 것, `dispatchGeneration`이 던지는 오류 객체의 `stack`과 `retryAfter`에 원문 키가 남던 것이다. 300자 안에 담기는 원문 양은 `[REDACTED]` 길이만큼 달라질 수 있다. 성공 응답, 재시도 분류, 영수증 필드 구조는 그대로다.
+- **Grok·AGY 이미지 생성 정비**: Grok `--operation image-generate`를 `--mode` 생략 시 허용하고(`--model`·`--out`·`--err` 필수, 명시적 `--mode`와 `--operation image-analyze`는 거부), Windows(Git Bash)에서 AGY(백엔드 나노바나나3 / Nano Banana 3)와 Grok 이미지 생성 실동작 및 `grok-result-json`·양쪽 영수증 기록을 확인해 공개 문서·도움말·회귀 테스트를 현행화했다.
+- **통합 릴리스 예외(0.9.28)**: 긴급 보안 패치와 기능·문서 변경(AGY Gemini 4 Neon, Grok·AGY 이미지 생성 정비)을 한 릴리스로 묶어 통합 검증·배포한다.
 
 ## 0.9.27 — 2026-11-16
 
@@ -14,6 +26,15 @@
 - `generation-dispatch`의 Gemini provider는 응답 조각 중 `thought: true`가 붙은 조각(모델의 추론)을 답에서 뺀다. 비스트림 `text`와 스트림 `text`·`onChunk` 모두 해당한다. 생각 조각만 온 응답은 빈 응답으로 처리돼 재시도된다. `thoughtSignature`만 붙은 조각과 생각 표시가 없는 응답은 그대로다.
 - Claude plan/review 셸은 `git stash -u`처럼 옵션으로 시작하는 `stash`(git이 `stash push`로 실행한다), `git stash save`, `git stash branch`, `git branch --delete`도 실행 전에 거부하고 `permission_denials`에 남긴다. `git stash list/show`와 브랜치 목록은 그대로 실행된다.
 - AGY plan/review가 `--cwd` 밖 파일을 읽으려다 헤드리스 자동 거부로 출력 없이 끝나면, `--err`를 준 호출에서 디스패처가 거부된 도구를 적은 `dispatch agy permission denied` 줄을 내고 raw·portable 영수증에 `vendorDenial {tool, source}`를 남긴다. 판별은 agy stderr 문장으로 하며, 문장이 바뀌어도 거부 낱말이 있으면 `tool: null`로 남긴다. exit는 4 그대로다. 문서에 AGY plan/review는 `--cwd` 안만 읽는다는 것을 적었다.
+
+### 공개 뒤 발견한 문서 오류 수정 (2026-11-19, 사고 대장 2026-11-19)
+
+0.9.27은 사실과 다른 줄 알면서 고치지 않은 도움말·주석 문장을 그대로 공개했다. 판 번호는 그대로 두고 그 문장을 모두 고쳤다. 동작 코드는 바뀌지 않았다.
+
+- `--help`: 모드를 뺀 호출에도 디스패처가 claude `--safe-mode`·Devin 묶음 설정·`--no-host-*` 차단을 더한다는 것, `--vendor` 호출의 `--timeout`(시작부터 잰 경과 시간)과 `--request-json`의 3600초(재시도 대기를 뺀 유료 실행 시간)가 다른 시계라는 것, `--vendor`와 `--model`을 둘 다 빼면 거절된다는 것, 생성 경로가 HTTP 429·5xx·네트워크 오류·연결/읽기 timeout도 재시도한다는 것, HTTP·구독 생성 영수증이 실제로 남기는 것, 모델 이름 해석 안내(규칙은 SKILL.md 정본 절로 모았다), Devin `vendorUsage`가 null이 되는 이유 셋, AGY 거부 탐지의 조건과 exit, 빈 환경변수는 설정 파일 값에 진다는 것, `hostIsolation`이 담는 범위.
+- README 2종: `--out`은 벤더 stdout 그대로이고 bypassPermissions를 요청한 claude 호출만 결과 줄 하나라는 것(README.ko.md에는 claude·grok 형식 검사가 먼저라는 예외도).
+- SKILL.md·adapter-devin.md: Devin `vendorUsage`가 null이 되는 이유를 transcript를 읽지 못할 때만이 아니라 형식이 맞지 않을 때(JSON 오류, session ID 없음, 토큰 필드 오류)까지 적었다.
+- 공개 코드 주석: 프로세스 종료(taskkill 실패는 무시되고 살아남은 자손은 남는다), Claude 스트림 init 줄, stderr 침묵 시계, Gemini 4 이름의 xhigh 규칙, agy 최신 이름의 꼬리 처리, 직접 추론 탐지 순서, safe-mode 대체 스위치, agy 기본 모드의 빈 출력, 그 밖에 0.9.27 줄 단위 대조가 짚은 주석.
 
 ## 0.9.26 — 2026-10-05
 

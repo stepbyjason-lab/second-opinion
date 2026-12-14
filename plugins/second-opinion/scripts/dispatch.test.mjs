@@ -27,7 +27,7 @@ import {
   resolveExecutable,
 } from "./vendor-policy.mjs";
 import { MAX_VENDOR_USAGE_BYTES, agyHeadlessDenial, appendStderrTail, executeCli, gemini4Request, parseCli, resolveCodexModelAlias, resolveModelRoute, resolveVendorForModel, resolveVendorModelAlias, run, splitModelEffort, usageText } from "./dispatch.mjs";
-import { HTTP_PROVIDERS, createSubscriptionAdapter, dispatchGeneration, executeGenerationCli } from "./generation-dispatch.mjs";
+import { GenerationDispatchError, HTTP_PROVIDERS, createSubscriptionAdapter, dispatchGeneration, executeGenerationCli } from "./generation-dispatch.mjs";
 
 const scriptsDirectory = dirname(fileURLToPath(import.meta.url));
 const tempDirs = [];
@@ -370,6 +370,203 @@ test("P0 generation never reflects provider response bodies", async () => {
   );
 });
 
+test("P0 generation error messages redact a key before truncating at the 300-character boundary", async () => {
+  // 0.9.28 security patch: a key that straddled the 300-character cut used to survive as a prefix.
+  const key = "SYNTHETICKEY0123456789";
+  const leaks = (text) => {
+    for (let length = 4; length <= key.length; length += 1) if (text.includes(key.slice(0, length))) return key.slice(0, length);
+    return null;
+  };
+  const shapes = [];
+  for (let start = 280; start <= 299; start += 1) {
+    shapes.push([`unclassified@${start}`, () => new Error(`${"x".repeat(start)}${key}tail`)]);
+    shapes.push([`classified@${start}`, () => new GenerationDispatchError(`${"x".repeat(start)}${key}tail`, { code: "vendor_error", failureClass: "vendor-error", failureActor: "vendor" })]);
+  }
+  shapes.push(["repeated", () => new Error(`${key} ${"y".repeat(270)}${key}${key}`)]);
+  shapes.push(["whitespace", () => new Error(`${"z \n\t ".repeat(70)}${key}`)]);
+  for (const [label, makeError] of shapes) {
+    await assert.rejects(
+      dispatchGeneration({
+        schema_version: 1, operation: "generate", provider: "nvidia_nim", model: "fixture-model", user: "u", max_retries: 0,
+      }, {
+        env: { NVIDIA_NIM_API_KEY: key },
+        stderr: { write() {} },
+        openAiAdapter: async () => { throw makeError(); },
+      }),
+      (error) => {
+        assert.equal(leaks(error.message), null, `${label}: message`);
+        assert.equal(leaks(JSON.stringify(error)), null, `${label}: serialized error`);
+        assert.ok(error.message.length <= 300, `${label}: length`);
+        return true;
+      },
+      label,
+    );
+  }
+});
+
+test("P0 generation redaction survives spaced keys, overlapping keys, the stack and Retry-After", async () => {
+  // 0.9.28 security review: whitespace normalization after redaction rebuilt a spaced key, a shorter
+  // key inside a longer one left the longer key's prefix, and the thrown object kept stack and Retry-After raw.
+  const request = { schema_version: 1, operation: "generate", provider: "nvidia_nim", model: "fixture-model", user: "u", max_retries: 0 };
+  const run = (env, makeError) => assert.rejects(
+    dispatchGeneration(request, { env, stderr: { write() {} }, openAiAdapter: async () => { throw makeError(); } }),
+    (error) => { run.last = error; return true; },
+  );
+  await run({ NVIDIA_NIM_API_KEY: "ABCD EFGH" }, () => new Error("before ABCD  EFGH after"));
+  assert.equal(run.last.message.includes("ABCD EFGH"), false, "spaced key rebuilt by normalization");
+  await run({ NVIDIA_NIM_API_KEY: "ABCDEFGHIJK", OPENROUTER_API_KEY: "EFGH" }, () => new Error("value ABCDEFGHIJK end"));
+  assert.equal(/ABCD|IJK/.test(run.last.message), false, `overlapping keys: ${run.last.message}`);
+  const key = "SYNTHETICKEY0123456789";
+  await run({ NVIDIA_NIM_API_KEY: key }, () => {
+    const error = new GenerationDispatchError(`provider said ${key}`, { code: "vendor_error", failureClass: "vendor-error", failureActor: "vendor" });
+    error.retryAfter = { observed: true, value: `30 ${key}` };
+    return error;
+  });
+  assert.equal(String(run.last.stack).includes(key), false, "stack keeps the raw message");
+  assert.deepEqual(run.last.retryAfter, { observed: true, value: "30 [REDACTED]" });
+});
+
+// 0.9.28 security patch, new approach (generated cases). Every exit in
+// .handoff/r036-0927-fix/sec-0928/exits.md is checked: the thrown error (E1), the
+// response file (E2), the stderr line (E3), and both receipts (E4). Keys overlap
+// (contained, partial, adjacent), differ in inner whitespace, and sit in message,
+// remedy and Retry-After, including across the 300-character cut.
+test("P0 generation leaks no key prefix through any failure exit (generated cases)", async () => {
+  let seed = 0x5eed;
+  const random = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = (items) => items[Math.floor(random() * items.length)];
+  // No letter of "REDACTED" and no lowercase, so a key prefix cannot appear by accident.
+  const makeKey = (length) => Array.from({ length }, (_, i) => (i % 2 ? pick("0123456789") : pick("FGHJKLMNPQSUVWXYZ"))).join("");
+  const spaced = (key) => key.replace(/ /g, () => pick([" ", "  ", " \n ", "\t"]));
+  const keyCases = () => {
+    const a = makeKey(8 + Math.floor(random() * 9));
+    const shape = pick(["contained", "partial", "adjacent", "spaced", "single"]);
+    if (shape === "contained") return [a, a.slice(2, 6)];
+    if (shape === "partial") return [a, `${a.slice(-4)}${makeKey(6)}`];
+    if (shape === "adjacent") return [a, makeKey(9)];
+    if (shape === "spaced") return [`${a.slice(0, 4)} ${a.slice(4)}`, makeKey(10)];
+    return [a];
+  };
+  const prefixes = (keys) => keys.flatMap((key) => {
+    const forms = [key, key.replace(/\s+/g, " ")];
+    return forms.flatMap((form) => Array.from({ length: form.length - 3 }, (_, i) => form.slice(0, i + 4))).filter((p) => p.trim().length >= 4);
+  });
+  // Output is compared both as written and whitespace-normalized (review n1 #5).
+  const leak = (text, keys) => prefixes(keys).find((prefix) => text.includes(prefix) || text.replace(/\s+/g, " ").includes(prefix)) ?? null;
+  const failureFor = (keys) => {
+    const body = keys.map((key) => (keys.length > 1 && random() < 0.5 ? `${keys[0]}${key.slice(0, 0)}` : key)).join(pick(["", " ", "-"]));
+    const joined = random() < 0.5 && keys.length > 1 ? `${keys[0]}${keys[1].slice(4)}` : body;
+    const at = 270 + Math.floor(random() * 40);
+    const error = new GenerationDispatchError(`${"x".repeat(at)}${spaced(joined)}tail`, {
+      code: "vendor_error", failureClass: "vendor-error", failureActor: "vendor",
+      remedy: `retry later ${spaced(keys.at(-1))}`,
+      retryAfter: { observed: true, value: `30 ${spaced(keys[0])}` },
+    });
+    return error;
+  };
+  const envFor = (keys) => ({ NVIDIA_NIM_API_KEY: keys[0], ...(keys[1] ? { OPENROUTER_API_KEY: keys[1] } : {}) });
+  const request = { schema_version: 1, operation: "generate", provider: "nvidia_nim", model: "fixture-model", user: "u", max_retries: 0 };
+
+  for (let round = 0; round < 200; round += 1) {
+    const keys = keyCases();
+    let thrown;
+    await assert.rejects(
+      dispatchGeneration(request, { env: envFor(keys), stderr: { write() {} }, openAiAdapter: async () => { throw failureFor(keys); } }),
+      (error) => { thrown = error; return true; },
+    );
+    const exits = { serialized: JSON.stringify(thrown), stack: String(thrown.stack), remedy: String(thrown.remedy), retryAfter: JSON.stringify(thrown.retryAfter) };
+    for (const [exit, text] of Object.entries(exits)) assert.equal(leak(text, keys), null, `E1 ${exit} round ${round} keys ${JSON.stringify(keys)}`);
+  }
+
+  for (let round = 0; round < 20; round += 1) {
+    const keys = keyCases();
+    const root = makeTempDir("second-opinion-redaction-exits-");
+    const requestPath = join(root, "request.json");
+    const responsePath = join(root, "response.json");
+    const raw = join(root, "raw.jsonl");
+    const portable = join(root, "portable.jsonl");
+    writeFileSync(requestPath, `${JSON.stringify(request)}\n`, "utf8");
+    const stderr = memoryWriter();
+    const code = await executeGenerationCli(["--request-json", requestPath, "--response-json", responsePath], {
+      env: { ...envFor(keys), SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable },
+      openAiAdapter: async () => { throw failureFor(keys); },
+      stderr: stderr.stream,
+    });
+    assert.equal(code, 4, `round ${round}`);
+    const exits = {
+      E2: readFileSync(responsePath, "utf8"),
+      E3: stderr.value(),
+      "E4 raw": existsSync(raw) ? readFileSync(raw, "utf8") : "",
+      "E4 portable": existsSync(portable) ? readFileSync(portable, "utf8") : "",
+    };
+    assert.ok(exits["E4 raw"].length > 0 && exits["E4 portable"].length > 0, `round ${round}: both receipts written`);
+    for (const [exit, text] of Object.entries(exits)) assert.equal(leak(text, keys), null, `${exit} round ${round} keys ${JSON.stringify(keys)}`);
+  }
+});
+
+// 0.9.28 review n1 (U23 「칸을 닫는다」): structured fields take only their closed
+// vocabulary, attempt rows too, the caught error is never changed, and a key that equals
+// part of a real code cannot rewrite it. Each case is one of the review's five findings.
+test("P0 generation closes the structured failure fields and never changes the caught error", async () => {
+  const key = "SYNTHETICKEY0123456789";
+  const request = { schema_version: 1, operation: "generate", provider: "nvidia_nim", model: "fixture-model", user: "u", max_retries: 0 };
+  const noKey = (text, label) => {
+    for (let length = 4; length <= key.length; length += 1) assert.equal(String(text).includes(key.slice(0, length)), false, `${label}: ${key.slice(0, length)}`);
+  };
+  const thrownBy = async (env, makeError, extra = {}) => {
+    let thrown;
+    await assert.rejects(dispatchGeneration({ ...request, ...extra.request }, { env, stderr: { write() {} }, openAiAdapter: async () => { throw makeError(); }, ...extra.deps }), (error) => { thrown = error; return true; });
+    return thrown;
+  };
+
+  // #1 a key as a property name or value inside structured fields.
+  const structured = await thrownBy({ NVIDIA_NIM_API_KEY: key }, () => new GenerationDispatchError("failed", {
+    code: { [key]: "x" }, failureClass: { [key]: "x" }, failureActor: `actor ${key}`, remedy: { [key]: "x" },
+  }));
+  noKey(JSON.stringify(structured), "#1 serialized");
+  noKey(structured.stack, "#1 stack");
+  assert.equal(structured.code, "dispatch_failed");
+  assert.equal(structured.failureClass, "unclassified");
+  assert.equal(structured.failureActor, "caller");
+
+  // #2 a failed attempt followed by a success: the returned attempt log carries no key.
+  let calls = 0;
+  const result = await dispatchGeneration({ ...request, max_retries: 1 }, {
+    env: { NVIDIA_NIM_API_KEY: key }, stderr: { write() {} }, sleep: async () => {}, random: () => 0,
+    openAiAdapter: async () => {
+      calls += 1;
+      if (calls === 1) throw new GenerationDispatchError(`first ${key}`, { code: "vendor_error", failureClass: key, failureActor: "vendor" });
+      return { text: "ok", model: "fixture-model", usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }, finishReason: "stop", truncatedSuspected: false, providerStopSignals: {} };
+    },
+  });
+  assert.equal(calls, 2);
+  noKey(JSON.stringify(result), "#2 success result");
+  noKey(JSON.stringify(result.receiptMeta), "#2 receiptMeta");
+  assert.equal(result.receiptMeta.attemptLog[0].failureClass, "unclassified");
+
+  // #3 a key equal to part of a real code does not rewrite the code, so exit 2 stays exit 2.
+  const root = makeTempDir("second-opinion-closed-code-");
+  const requestPath = join(root, "request.json");
+  const responsePath = join(root, "response.json");
+  writeFileSync(requestPath, `${JSON.stringify(request)}\n`, "utf8");
+  const code = await executeGenerationCli(["--request-json", requestPath, "--response-json", responsePath], {
+    env: { NVIDIA_NIM_API_KEY: "request" },
+    openAiAdapter: async () => { throw new GenerationDispatchError("bad", { code: "invalid_request", failureClass: "bad-invocation", failureActor: "caller" }); },
+    stderr: memoryWriter().stream,
+  });
+  assert.equal(code, 2);
+  assert.equal(JSON.parse(readFileSync(responsePath, "utf8")).error, "invalid_request");
+
+  // #4 a frozen error is read, not written: the caller gets the sanitized failure, not a TypeError.
+  const frozenSource = Object.freeze(new GenerationDispatchError(`frozen ${key}`, { code: "vendor_error", failureClass: "vendor-error", failureActor: "vendor" }));
+  const frozen = await thrownBy({ NVIDIA_NIM_API_KEY: key }, () => frozenSource);
+  assert.ok(frozen instanceof GenerationDispatchError, String(frozen));
+  assert.notEqual(frozen, frozenSource);
+  assert.equal(frozen.code, "vendor_error");
+  noKey(frozen.message, "#4 message");
+  assert.equal(frozenSource.message, `frozen ${key}`, "the caught error is left as it was");
+});
+
 test("P0 generation response target cannot alias request, env file, or either receipt sink", async () => {
   const cases = ["request", "env", "raw", "portable"];
   for (const label of cases) {
@@ -570,14 +767,14 @@ test("P1 generation publishes chunks only after the winning attempt is accepted"
 
 test("generation help and documentation teach the repaired safety contracts", () => {
   assert.match(usageText(), /same-provider retry/);
-  assert.match(usageText(), /Only a parsed, present empty string is transient; missing\/non-string text and malformed JSON\/SSE are permanent/);
+  assert.match(usageText(), /Among parsed response bodies only a present empty string is transient; missing\/non-string text and malformed\n  JSON\/SSE are permanent/);
   assert.match(usageText(), /payload-silence detection/);
   assert.match(usageText(), /HTTP generation records them/);
   assert.match(usageText(), /full-jitter/);
   assert.match(usageText(), /Silence defaults to 600s via silence_timeout_seconds/);
   assert.match(usageText(), /without it there is no total elapsed-time cap/);
   assert.match(usageText(), /Paid execution retains a 3600s dispatcher cost backstop; retry sleeps do not count/);
-  assert.match(usageText(), /Retry-After scheduling is capped at 3600s.*raw observation/);
+  assert.match(usageText(), /Retry-After scheduling is capped at 3600s\. When the call ends in an HTTP failure, the final attempt's raw\s+Retry-After value is recorded \(secrets redacted\); a call that later succeeds records none/);
   const readme = readFileSync(new URL("../../../README.md", import.meta.url), "utf8");
   const koreanReadme = readFileSync(new URL("../../../README.ko.md", import.meta.url), "utf8");
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
@@ -599,7 +796,7 @@ test("generation help and documentation teach the repaired safety contracts", ()
   assert.match(codexAdapter, /shipped closed portable emitter/);
   assert.match(changelog, /same-provider retry/);
   for (const text of [readme, changelog]) {
-    assert.match(text, /(?:present empty string|text exists as a string but is empty).*retried.*(?:missing\/non-string text|missing or non-string text).*malformed JSON\/SSE/is);
+    assert.match(text, /(?:present empty string|text (?:that )?exists as a string but is empty).*retried.*(?:missing\/non-string text|missing or non-string text).*malformed JSON\/SSE/is);
   }
   for (const text of [koreanReadme, skill]) assert.match(text, /문자열로 존재하지만 공백뿐.*재시도.*필드 부재·비문자열.*malformed JSON\/SSE/s);
   assert.match(codexAdapter, /문자열로 존재하지만 공백뿐.*재시도.*malformed/s);
@@ -612,9 +809,8 @@ test("generation help and documentation teach the repaired safety contracts", ()
     assert.match(text, /1 \+ max_retries.*6/is);
     assert.match(text, /provider-probe\.mjs/);
   }
-  for (const text of [readme, koreanReadme, skill, codexAdapter]) {
-    assert.match(text, /cachedInputTokens.*(?:API|api).*null/is);
-  }
+  // The receipt-field facts live in SKILL.md's canonical section only; the other surfaces point there.
+  assert.match(skill, /cachedInputTokens.*(?:API|api).*null/is);
   for (const text of [readme, koreanReadme, envSample]) assert.doesNotMatch(text, /<PROVIDER>_MODEL|(?:OPENROUTER|NVIDIA_NIM|MISTRAL|GITHUB_MODELS|ZHIPU|GEMINI)_MODEL/);
   const probeHelp = spawnSync(process.execPath, [fileURLToPath(new URL("./provider-probe.mjs", import.meta.url)), "--help"], {
     encoding: "utf8", shell: false, windowsHide: true,
@@ -640,7 +836,8 @@ test("Madi review fast path stays present in help and user documentation", () =>
   assert.match(help, /A Claude reviewer takes --mode review/);
   assert.match(help, /Reviewers must not edit/);
   assert.match(help, /Grok review baseline: add --model grok --effort medium/);
-  assert.match(help, /Linked-worktree Grok\/AGY review: their explicit modes have no git shell/);
+  assert.match(help, /Linked-worktree Grok\/AGY review: Grok's explicit modes pass a read-only tool list with no shell/);
+  assert.match(help, /a brief prefix tells it to use only file listing, reading and search \(an\s+instruction, not a tool list the dispatcher enforces\)/);
 
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const grokAdapter = readFileSync(new URL("../skills/second-opinion/references/adapter-grok.md", import.meta.url), "utf8");
@@ -677,12 +874,12 @@ test("skill resolves the catalog path directly before declaring it missing", () 
   assert.match(skill, /검색 결과가 비었다는 이유만으로 설치 누락이나 카탈로그 오류라고 단정하지 않는다/);
 });
 
-test("0.9.27 public help and documentation describe cache-first ranked routing", () => {
+test("0.9.28 public help and documentation describe cache-first ranked routing", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const publicReadmeUrls = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)];
   const publicReadmes = publicReadmeUrls.filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
-  assert.equal(plugin.version, "0.9.27");
+  assert.equal(plugin.version, "0.9.28");
   assert.ok(publicReadmes.length === 0 || publicReadmes.length === 2, "public snapshot must carry both README files");
   // Derived from plugin.json rather than written out again: the literal was a
   // third place a release had to edit, and a bump that missed it failed here
@@ -702,12 +899,12 @@ test("0.9.27 public help and documentation describe cache-first ranked routing",
   assert.match(usageText(), /Codex has no\s+tool allowlist/);
   for (const text of [skill, ...publicReadmes]) {
     assert.ok(
-      /권한을 제한하지 않는다|restricts nothing|아무것도 조이지 않는다/.test(text),
+      /권한을 제한하지 않는다|restricts nothing|narrows no permissions|아무것도 조이지 않는다/.test(text),
       "docs must state that a Codex review does not restrict permissions",
     );
   }
 
-  assert.match(usageText(), /cached for 24h.*model-catalog-v1\.json/s);
+  assert.match(usageText(), /Catalog metadata is cached at ~\/\.second-opinion\/model-catalog-v1\.json/);
   assert.match(usageText(), /Default --timeout is a 3600s cost backstop, not a review deadline/);
   assert.match(usageText(), /Never give a\s+review a short timeout \(for example 300s\)/);
   assert.match(usageText(), /run it in background, observe liveness\/--err, then require a receipt/);
@@ -1068,10 +1265,10 @@ test("Devin config-hook unit: each configured name returns a block reason; remov
   }
 });
 
-test("the 0.9.27 plugin bundle carries every Devin runtime and adapter asset", () => {
+test("the 0.9.28 plugin bundle carries every Devin runtime and adapter asset", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const marketplace = JSON.parse(readFileSync(new URL("../../../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  assert.equal(plugin.version, "0.9.27");
+  assert.equal(plugin.version, "0.9.28");
   assert.match(plugin.description, /Devin/);
   assert.match(marketplace.plugins.find(({ name }) => name === "second-opinion")?.description ?? "", /Grok, Devin/);
   for (const asset of [
@@ -1083,16 +1280,13 @@ test("the 0.9.27 plugin bundle carries every Devin runtime and adapter asset", (
 
 // Devin takes no --effort, so the slug list IS the usage. 0.9.19 shipped only a
 // swe-2-max example and madi callers could not pick another effort; --help is
-// the routing canon they read, so every surface must carry the same table.
-test("help and every public doc list the SWE-2 slugs and the swe alias", () => {
+// the routing canon. README support tables list only receipt-confirmed Devin models.
+test("help, skill and Devin adapter list the SWE-2 slugs and the swe alias", () => {
   const surfaces = {
     help: usageText(),
     skill: readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8"),
     adapter: readFileSync(new URL("../skills/second-opinion/references/adapter-devin.md", import.meta.url), "utf8"),
   };
-  for (const url of [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)]) {
-    if (existsSync(url)) surfaces[fileURLToPath(url)] = readFileSync(url, "utf8");
-  }
   for (const [name, text] of Object.entries(surfaces)) {
     for (const slug of ["swe-2-high", "swe-2-medium", "swe-2-max"]) assert.match(text, new RegExp(slug), `${name} lacks ${slug}`);
     assert.match(text, /SWE-2 High/, `${name} lacks what the swe alias runs as`);
@@ -1156,7 +1350,7 @@ test("usage guidance resolves both madi scripts from another project folder", ()
 });
 
 test("Devin help, comments, and public docs distinguish raw config paths from portable labels", () => {
-  assert.match(usageText(), /Raw rows keep the exact invocation vector; portable[\s\S]{0,100}stable bundled labels/);
+  assert.match(usageText(), /Raw rows keep the exact isolation vector; portable[\s\S]{0,100}stable bundled labels/);
   for (const path of [
     "../skills/second-opinion/SKILL.md",
     "../../../README.md",
@@ -1206,15 +1400,153 @@ test("devin cleanup never adopts a caller-supplied directory", async () => {
   assert.equal(existsSync(dirname(ownedTranscript)), false, "dispatcher-owned Devin temp root is cleaned up");
 });
 
-test("grok rejects image operations", () => {
-  assert.throws(
-    () => buildVendorArgv({ vendor: "grok", operation: "image-generate", model: "grok-4.6", brief, cwd: root }),
-    (error) => error instanceof PolicyError && error.classification === "mode_unsupported",
-  );
+test("grok accepts image generation only in default mode and rejects analysis", () => {
+  assert.equal(effectiveVendorMode({ vendor: "grok", operation: "image-generate", mode: "default" }), "default");
+  assert.deepEqual(buildVendorArgv({ vendor: "grok", operation: "image-generate", model: "grok-4.6", brief, cwd: root }),
+    ["--prompt-file", resolve(brief), "--output-format", "json", "-m", "grok-4.6", "--cwd", root, "--permission-mode", "bypassPermissions"]);
+  assert.throws(() => effectiveVendorMode({ vendor: "grok", operation: "image-generate", mode: "review" }),
+    (error) => error instanceof PolicyError && error.classification === "mode_unsupported");
+  assert.throws(() => buildVendorArgv({ vendor: "grok", operation: "image-analyze", brief, cwd: root }),
+    (error) => error instanceof PolicyError && error.classification === "mode_unsupported");
   assert.throws(
     () => effectiveVendorMode({ vendor: "grok", operation: "image-analyze", mode: "default" }),
     (error) => error instanceof PolicyError && error.classification === "mode_unsupported",
   );
+});
+
+test("grok image-generate CLI, dry-run, and live-shaped receipts succeed while image-analyze fails before spawn", async () => {
+  const dir = makeTempDir("second-opinion-grok-image-");
+  const out = join(dir, "gen.json");
+  const err = join(dir, "gen.err");
+  const parsed = parseCli([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok-4.6",
+    "--brief", brief, "--cwd", root, "--out", out, "--err", err,
+  ], root, CATALOG_FREE);
+  assert.equal(parsed.operation, "image-generate");
+  assert.equal(parsed.mode, "default");
+  assert.equal(parsed.model, "grok-4.6");
+
+  for (const mode of ["default", "plan", "review"]) {
+    const modeStderr = memoryWriter();
+    const status = await executeCli([
+      "--vendor", "grok", "--operation", "image-generate", "--mode", mode, "--model", "grok-4.6",
+      "--brief", brief, "--cwd", root, "--out", out, "--err", err,
+    ], { cwd: root, stdout: memoryWriter().stream, stderr: modeStderr.stream, ...CATALOG_FREE });
+    assert.equal(status, 2, `explicit --mode ${mode} must be rejected`);
+  }
+
+  const dryStdout = memoryWriter();
+  const dryStderr = memoryWriter();
+  const dryStatus = await executeCli([
+    "--vendor", "grok", "--operation", "image-generate", "--model", "grok-4.6",
+    "--brief", brief, "--cwd", root, "--out", out, "--err", err, "--dry-run",
+  ], { cwd: root, stdout: dryStdout.stream, stderr: dryStderr.stream, ...CATALOG_FREE });
+  assert.equal(dryStatus, 0, dryStderr.value());
+  const dryPayload = JSON.parse(dryStdout.value());
+  assert.equal(dryPayload.operation, "image-generate");
+  assert.equal(dryPayload.requestedMode, "default");
+  assert.equal(dryPayload.effectiveMode, "default");
+  assert.ok(dryPayload.argv.includes("--permission-mode"));
+  assert.equal(dryPayload.argv[dryPayload.argv.indexOf("--permission-mode") + 1], "bypassPermissions");
+
+  const analyzeRaw = join(dir, "analyze.raw.jsonl");
+  const analyzePortable = join(dir, "analyze.portable.jsonl");
+  const analyzeOut = join(dir, "analyze.out");
+  const analyzeErr = join(dir, "analyze.err");
+  const analyzeCliStderr = memoryWriter();
+  const analyzeCliStatus = await executeCli([
+    "--vendor", "grok", "--operation", "image-analyze", "--model", "grok-4.6",
+    "--brief", brief, "--input", input1, "--cwd", root, "--out", analyzeOut, "--err", analyzeErr,
+  ], {
+    cwd: root,
+    stdout: memoryWriter().stream,
+    stderr: analyzeCliStderr.stream,
+    env: { ...CATALOG_FREE.env, SECOND_OPINION_RECEIPT: analyzeRaw, SECOND_OPINION_PORTABLE_RECEIPT: analyzePortable },
+    cachePath: CATALOG_FREE.cachePath,
+  });
+  assert.equal(analyzeCliStatus, 2);
+  assert.match(analyzeCliStderr.value(), /image-analyze|unsupported|not supported/i);
+
+  const analyzeRunRaw = join(dir, "analyze-run.raw.jsonl");
+  const analyzeRunPortable = join(dir, "analyze-run.portable.jsonl");
+  const analyzeRunStatus = await run({
+    ...GROK_FIXTURE,
+    operation: "image-analyze",
+    inputs: [input1],
+    brief,
+    cwd: root,
+    out: analyzeOut,
+    err: analyzeErr,
+    timeout: 2,
+    dryRun: false,
+  }, {
+    spawn: () => { throw new Error("image-analyze must not spawn grok"); },
+    stderr: memoryWriter().stream,
+    env: { SECOND_OPINION_RECEIPT: analyzeRunRaw, SECOND_OPINION_PORTABLE_RECEIPT: analyzeRunPortable },
+  });
+  assert.equal(analyzeRunStatus, 2);
+  assert.equal(receiptLines(analyzeRunRaw)[0].invoked, false);
+  assert.equal(receiptLines(analyzeRunRaw)[0].exit, 2);
+  assert.equal(receiptLines(analyzeRunRaw)[0].operation, "image-analyze");
+  assert.equal(receiptLines(analyzeRunPortable)[0].invoked, false);
+  assert.equal(receiptLines(analyzeRunPortable)[0].exit, 2);
+  assert.equal(receiptLines(analyzeRunPortable)[0].operation, "image-analyze");
+
+  const liveRaw = join(dir, "live.raw.jsonl");
+  const livePortable = join(dir, "live.portable.jsonl");
+  const liveEnvelope = JSON.stringify({
+    text: "Saved PNG to grok-sample.png",
+    stopReason: "end_turn",
+    modelUsage: {
+      "grok-4.7-build": { inputTokens: 61867, outputTokens: 1135, cacheReadInputTokens: 182016, cacheCreationInputTokens: 0 },
+    },
+    usage: { input_tokens: 61867, output_tokens: 1135, total_tokens: 245018 },
+    total_cost_usd: 0.07532768,
+  });
+  const liveStatus = await run({
+    ...GROK_FIXTURE,
+    operation: "image-generate",
+    mode: undefined,
+    model: "grok-4.7",
+    brief,
+    cwd: root,
+    out,
+    err,
+    timeout: 2,
+    dryRun: false,
+  }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        child.stdout.end(liveEnvelope);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+    stderr: memoryWriter().stream,
+    env: { SECOND_OPINION_RECEIPT: liveRaw, SECOND_OPINION_PORTABLE_RECEIPT: livePortable },
+  });
+  assert.equal(liveStatus, 0);
+  const rawRow = receiptLines(liveRaw)[0];
+  const portableRow = receiptLines(livePortable)[0];
+  assert.equal(rawRow.operation, "image-generate");
+  assert.equal(rawRow.requestedMode, "default");
+  assert.equal(rawRow.effectiveMode, "default");
+  assert.equal(rawRow.modelReported, "observed");
+  assert.equal(rawRow.vendorUsageStatus, "ok");
+  assert.equal(rawRow.vendorUsage.source, "grok-result-json");
+  assert.equal(rawRow.vendorUsage.inputTokens, 61867);
+  assert.equal(rawRow.vendorUsage.outputTokens, 1135);
+  assert.deepEqual(rawRow.vendorUsage.actualModels, ["grok-4.7-build"]);
+  assert.equal(portableRow.operation, "image-generate");
+  assert.equal(portableRow.requestedMode, "default");
+  assert.equal(portableRow.effectiveMode, "default");
+  assert.equal(portableRow.modelReported, "observed");
+  assert.equal(portableRow.vendorUsageStatus, "ok");
+  assert.equal(portableRow.vendorUsage.source, "grok-result-json");
+  assert.equal(portableRow.vendorUsage.inputTokens, 61867);
+  assert.equal(portableRow.vendorUsage.outputTokens, 1135);
+  assert.deepEqual(portableRow.vendorUsage.actualModels, ["grok-4.7-build"]);
 });
 
 test("run does not write grok brief to stdin", async () => {
@@ -1804,7 +2136,7 @@ test("a pinned vendor's dry-run and receipt report the resolved model and keep t
   assert.equal(bareStatus, 0);
   assert.equal(JSON.parse(bare.value()).model, "opus 4.6");
 
-  assert.match(usageText(), /With --vendor, --model is still resolved against that one vendor's catalog/);
+  assert.match(usageText(), /A --vendor you give is never changed/);
   assert.doesNotMatch(usageText(), /a pinned vendor never refreshes/);
 });
 
@@ -1851,7 +2183,7 @@ test("omitting --vendor ranks exact catalog names over inferred families and can
 });
 
 function claudeCatalogOutput(models = [{ value: "opus", resolvedModel: "claude-opus-5[1m]", displayName: "Opus 5", supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }]) {
-  return `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "catalog", response: { models, account: { email: "must-not-be-cached@example.test" } } } })}\n`;
+  return `${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: "catalog", response: { models, account: { email: "fixture@example.com" } } } })}\n`;
 }
 
 function liveCatalogFake(command) {
@@ -2009,6 +2341,14 @@ test("AGY Hydrogen default and XHigh stay pinned with a competing catalog", asyn
     assert.throws(() => parseCli(["--vendor", "agy", "--brief", brief, "--model", model, "--effort", "xhigh"], root, deps), /invalid --effort/);
     assert.equal(modelArgument((await dryRun(["--vendor", "agy", "--model", model, "--effort", "high"], deps)).argv), model);
   }
+  const withNeon = { ...deps, modelCatalogs: { ...deps.modelCatalogs, agy: [...deps.modelCatalogs.agy, "gemini-4-neon-high", "gemini-4-neon-xhigh"] } };
+  assert.throws(() => parseCli(["--vendor", "agy", "--brief", brief, "--model", "neon", "--effort", "xhigh"], root, deps), /invalid --effort/);
+  for (const args of [["--model", "neon", "--effort", "xhigh"], ["--model", "gemini-4-neon-xhigh"]]) {
+    const neon = await dryRun(["--vendor", "agy", ...args], withNeon);
+    assert.equal(modelArgument(neon.argv), "gemini-4-neon-xhigh");
+    assert.equal(neon.argv.includes("--effort"), false);
+  }
+  for (const args of [[], ["--model", "gemini"]]) assert.equal(modelArgument((await dryRun(["--vendor", "agy", ...args], withNeon)).argv), "gemini-4-hydrogen-high");
   const withCarbon = { ...deps, modelCatalogs: { ...deps.modelCatalogs, agy: [...deps.modelCatalogs.agy, "gemini-4-carbon-xhigh"] } };
   const carbon = await dryRun(["--vendor", "agy", "--model", "gemini-4-carbon", "--effort", "xhigh"], withCarbon);
   assert.equal(modelArgument(carbon.argv), "gemini-4-carbon-xhigh");
@@ -2018,16 +2358,16 @@ test("AGY Hydrogen default and XHigh stay pinned with a competing catalog", asyn
 
 test("Gemini 4 needs its model name, gets High when effort is omitted, and refuses a tail with --effort", async () => {
   const full = { ...CATALOG_FREE, modelCatalogs: {
-    agy: ["argon", "hydrogen", "carbon"].flatMap((name) => ["low", "medium", "high", "xhigh"].map((tail) => `gemini-4-${name}-${tail}`)),
+    agy: ["argon", "hydrogen", "carbon", "neon"].flatMap((name) => ["low", "medium", "high", "xhigh"].map((tail) => `gemini-4-${name}-${tail}`)),
     codex: ["gpt-6-sol"], claude: ["claude-opus-5-5"], grok: ["grok-4.7"],
   }};
   const parse = (args, deps = full) => parseCli(["--operation", "text", "--brief", brief, ...args], root, deps);
   const refusal = (pattern) => pattern;
-  // 1. Without the model name Gemini 4 is refused, pinned or routed, and the three names are offered.
+  // 1. Without the model name Gemini 4 is refused, pinned or routed, and the four names are offered.
   for (const model of ["gemini-4", "Gemini 4", "gemini-4.0", "gemini-4-0", "gemini.4", "agy gemini-4", "antigravity Gemini 4", "gemini4", "gemini4-high", "gemini-4-high", "gemini 4 (xhigh)", "gemini-4@high"]) {
     for (const vendor of [["--vendor", "agy"], []]) {
       assert.throws(() => parse([...vendor, "--model", model]),
-        refusal(/Gemini 4 needs its model name: gemini-4-argon, gemini-4-hydrogen, gemini-4-carbon/), `${vendor.join(" ")} ${model}`);
+        refusal(/Gemini 4 needs its model name: gemini-4-argon, gemini-4-hydrogen, gemini-4-carbon, gemini-4-neon/), `${vendor.join(" ")} ${model}`);
     }
   }
   assert.equal(parse(["--vendor", "codex", "--model", "gemini-4"]).vendor, "codex", "another pinned vendor keeps its own names");
@@ -2035,7 +2375,7 @@ test("Gemini 4 needs its model name, gets High when effort is omitted, and refus
   assert.equal(parse(["--vendor", "agy"]).model, "gemini-4-hydrogen-high");
   assert.equal(parse(["--vendor", "agy", "--model", "gemini"]).model, "gemini-4-hydrogen-high");
   // 2. A named Gemini 4 model without effort gets the High tail; with effort it keeps the base ID.
-  for (const [input, id] of [["argon", "gemini-4-argon"], ["hydrogen", "gemini-4-hydrogen"], ["carbon", "gemini-4-carbon"], ["gemini-4-argon", "gemini-4-argon"]]) {
+  for (const [input, id] of [["argon", "gemini-4-argon"], ["hydrogen", "gemini-4-hydrogen"], ["carbon", "gemini-4-carbon"], ["neon", "gemini-4-neon"], ["gemini-4-neon", "gemini-4-neon"], ["gemini-4-argon", "gemini-4-argon"]]) {
     assert.equal(parse(["--vendor", "agy", "--model", input]).model, `${id}-high`, input);
     const withEffort = parse(["--vendor", "agy", "--model", input, "--effort", "medium"]);
     assert.deepEqual([withEffort.model, withEffort.effort], [id, "medium"], `${input} with effort`);
@@ -2055,7 +2395,7 @@ test("Gemini 4 needs its model name, gets High when effort is omitted, and refus
   for (const input of ["argon", "gemini-4-argon"]) assert.equal(parse(["--vendor", "agy", "--model", input], argonLow).model, "gemini-4-argon-high", input);
   // Without a catalog the name is still recognized in any spelling and gets High.
   assert.equal(parse(["--vendor", "agy", "--model", "Gemini 4 Hydrogen"], CATALOG_FREE).model, "gemini-4-hydrogen-high");
-  // 4. The three IDs get High whatever the catalog lists: without Carbon, and with no catalog at all.
+  // 4. The four IDs get High whatever the catalog lists: without Carbon, and with no catalog at all.
   const noCarbon = { ...full, modelCatalogs: { ...full.modelCatalogs, agy: full.modelCatalogs.agy.filter((id) => !id.includes("carbon")) } };
   for (const deps of [noCarbon, CATALOG_FREE]) {
     for (const input of ["carbon", "gemini-4-carbon"]) assert.equal(parse(["--vendor", "agy", "--model", input], deps).model, "gemini-4-carbon-high", input);
@@ -2064,13 +2404,14 @@ test("Gemini 4 needs its model name, gets High when effort is omitted, and refus
 
 test("Gemini 4 is an allow list: one named model plus one optional effort, decided by gemini4Request alone", () => {
   const parse = (args, deps = CATALOG_FREE) => parseCli(["--operation", "text", "--brief", brief, ...args], root, deps);
-  const nameless = /Gemini 4 needs its model name: gemini-4-argon, gemini-4-hydrogen, gemini-4-carbon/;
+  const nameless = /Gemini 4 needs its model name: gemini-4-argon, gemini-4-hydrogen, gemini-4-carbon, gemini-4-neon/;
   // Every spelling the earlier reviews found, and others the allow list never names, is refused.
   for (const model of ["gemini-4", "Gemini 4", "gemini-4.0", "gemini-4-0", "gemini.4", "gemini4", "gemini4-high", "agy gemini-4",
     "antigravity Gemini 4", "gemini-4-high", "gemini 4 (xhigh)", "gemini-4@high", "gemini-4.0-hydrogen", "gemini-4-hydrogen-preview",
     "gemini-4-argon-hydrogen", "gemini-4-hydrogen-max", "claude code gemini-4-hydrogen", "gemini[4m]-carbon", "gemini[4m]",
     // A Gemini 4 model name anywhere in the key is held to the allow list, not only at its start.
-    "hydrogen-max", "gemini-hydrogen-max", "gemini-carbon-preview", "xhydrogen", "Orchestrator (Argon)"]) {
+    "hydrogen-max", "gemini-hydrogen-max", "gemini-carbon-preview", "xhydrogen", "Orchestrator (Argon)",
+    "Orchestrator (Neon)", "neon-max", "gemini-4-neon-preview", "gemini-4-carbon-neon", "agy gemini-pro-orchestrator-neon"]) {
     assert.throws(() => parse(["--vendor", "agy", "--model", model]), nameless, model);
     assert.equal(gemini4RequestThrows(model), true, `gemini4Request ${model}`);
   }
@@ -2080,25 +2421,33 @@ test("Gemini 4 is an allow list: one named model plus one optional effort, decid
     ["agy gemini4argon", undefined, { model: "gemini-4-argon", effort: "high", source: "default" }],
     ["Gemini 4 Hydrogen (High)", undefined, { model: "gemini-4-hydrogen", effort: "high", source: "tail" }],
     ["gemini-4-carbon.xhigh", undefined, { model: "gemini-4-carbon", effort: "xhigh", source: "tail" }],
+    ["gemini-4-neon-medium", undefined, { model: "gemini-4-neon", effort: "medium", source: "tail" }],
+    ["neon", "medium", { model: "gemini-4-neon", effort: "medium", source: "flag" }],
     ["argon", "low", { model: "gemini-4-argon", effort: "low", source: "flag" }],
     ["gemini", undefined, { model: "gemini-4-hydrogen", effort: "high", source: "default" }],
     [undefined, "medium", { model: "gemini-4-hydrogen", effort: "medium", source: "flag" }],
   ]) assert.deepEqual(gemini4Request(model, effort), expected, String(model));
   // A model name written without the 4 is still that Gemini 4 model: agy lists no `gemini-hydrogen`.
-  for (const name of ["argon", "carbon", "hydrogen"]) {
+  for (const name of ["argon", "carbon", "hydrogen", "neon"]) {
     assert.deepEqual(gemini4Request(`gemini-${name}`, undefined), { model: `gemini-4-${name}`, effort: "high", source: "default" }, `gemini-${name}`);
     assert.equal(parse(["--vendor", "agy", "--model", `gemini-${name}`]).model, `gemini-4-${name}-high`, `gemini-${name}`);
     assert.equal(parse(["--vendor", "agy", "--model", `Gemini ${name} (Low)`]).model, `gemini-4-${name}-low`, `Gemini ${name} (Low)`);
   }
   // Other Gemini lines without a Gemini 4 model name are not Gemini 4; the Orchestrator goes by its exact ID.
-  for (const model of ["gemini-pro", "gemini-3.8-flash", "gemini-2.5-pro", "gemini-pro-orchestrator-g1-pro"]) assert.equal(gemini4Request(model, undefined), null, model);
+  for (const model of ["gemini-pro", "gemini-3.8-flash", "gemini-2.5-pro", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]) {
+    assert.equal(gemini4Request(model, undefined), null, model);
+  }
+  for (const model of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]) {
+    const listed = { modelCatalogs: { agy: ["gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon", "gemini-4-neon-high"], codex: ["gpt-6-sol"], claude: ["claude-opus-5-5"], grok: ["grok-4.7"] } };
+    for (const deps of [CATALOG_FREE, listed]) assert.equal(parse(["--vendor", "agy", "--model", model], deps).model, model, model);
+  }
   assert.throws(() => parse(["--vendor", "agy", "--model", "Orchestrator (Argon)"]), /call any other model by its exact catalog ID/);
   // A tail together with a separate effort is refused in that one place, however the tail is written.
   for (const model of ["gemini-4-hydrogen-high", "gemini-4-hydrogen.high", "Gemini 4 Hydrogen (High)", "hydrogen high"]) {
     assert.throws(() => parse(["--vendor", "agy", "--model", model, "--effort", "low"]), /--effort low conflicts with --model/, model);
   }
   assert.throws(() => parse(["--vendor", "agy", "--model", "gemini-4-hydrogen-high@low"]), /--effort low conflicts with --model gemini-4-hydrogen-high/);
-  // Allowed steps are checked on the same result: XHigh only for Hydrogen and Carbon, never max.
+  // Allowed steps are checked on the same result: XHigh for every model but Argon, never max.
   assert.throws(() => parse(["--vendor", "agy", "--model", "gemini-4-argon-xhigh"]), /invalid --effort: xhigh/);
   assert.throws(() => parse(["--vendor", "agy", "--model", "argon", "--effort", "xhigh"]), /invalid --effort: xhigh/);
   assert.throws(() => parse(["--vendor", "agy", "--model", "hydrogen", "--effort", "max"]), /invalid --effort: max/);
@@ -2647,17 +2996,15 @@ test("help, skill, adapters, and READMEs teach latest mapping and the daily refr
   ]) {
     for (const pattern of stale) assert.doesNotMatch(text, pattern, `${name} still teaches ${pattern}`);
   }
-  assert.match(help, /starts one background refresh and goes on with the catalog it has/);
-  assert.match(help, /a bare family name \(sol, luna, terra, astra, opus, sonnet, fable, haiku, grok\)\s+becomes\s+that family's newest model/);
+  // R036 (U20): the branches of name resolution are no longer narrated; the four
+  // contract points are (pinned in "model name contract" below).
+  assert.match(help, /is meant to resolve to that\s+family's newest catalog model/);
   assert.match(help, /The default without --effort uses gemini-4-hydrogen-high/);
-  assert.match(help, /catalogued Hydrogen or Carbon XHigh/);
-  assert.match(skill, /하루 한 번/);
-  assert.match(skill, /버전 없는 이름은 그 계열의 최신 버전으로 바뀐다/);
-  assert.match(claudeAdapter, /그 계열의 최신 버전으로 바꿔 전달한다/);
-  assert.match(readme, /refreshes it once a day/);
-  assert.match(readme, /`sol` → latest catalog slug/);
-  assert.match(koreanReadme, /하루 한 번 갱신/);
-  assert.match(koreanReadme, /`sol` → 최신 카탈로그 slug/);
+  assert.match(help, /catalogued Hydrogen, Carbon or Neon XHigh/);
+  assert.match(skill, /그 계열의 최신 카탈로그 모델로 풀리도록 되어 있다/);
+  assert.match(claudeAdapter, /영수증 필드와 버전 없는 모델 이름 규칙 \(정본\)/);
+  assert.match(readme, /plugins\/second-opinion\/skills\/second-opinion\/SKILL\.md/);
+  assert.match(koreanReadme, /plugins\/second-opinion\/skills\/second-opinion\/SKILL\.md/);
 
   // No surface may still teach a resolution onto an opencodex route (0.9.21), and
   // every one says that none happens.
@@ -2666,8 +3013,8 @@ test("help, skill, adapters, and READMEs teach latest mapping and the daily refr
   const release = changelog.slice(changelog.indexOf("## 0.9.21"), changelog.indexOf("## 0.9.20"));
   for (const [name, text, stale, current] of [
     ["--help", help, [/codex pro stays/, /pro stays\s+google-antigravity/], /Nothing is ever resolved or routed to an opencodex entry/],
-    ["SKILL.md", skill, [/`pro`는\s*`google-antigravity\/gemini-3\.1-pro`\)/], /opencodex 경유 항목으로는 어떤 이름도 해석·라우팅하지 않는다/],
-    ["adapter-codex.md", codexAdapter, [/그쪽 최신으로 바뀐다/], /opencodex 경유 항목으로 어떤 이름도 해석·라우팅하지 않는다/],
+    ["SKILL.md", skill, [/`pro`는\s*`google-antigravity\/gemini-3\.1-pro`\)/], /opencodex 경유 항목으로는 어떤 이름도 해석·라우팅하지 않는다|어떤 이름도 opencodex 경유 항목으로 풀지 않는다/],
+    ["adapter-codex.md", codexAdapter, [/그쪽 최신으로 바뀐다/], /opencodex 경유 항목으로\s+어떤 이름도\s+해석·라우팅하지\s+않(?:는다|으므로)/],
     ["README.md", readme, [/Codex's `pro` → `google-antigravity/], /no name is ever resolved or routed to an opencodex entry/],
     ["README.ko.md", koreanReadme, [/Codex 카탈로그의 `pro` → `google-antigravity/], /opencodex 경유 항목으로는 어떤 이름도 해석·라우팅하지 않음/],
     ["CHANGELOG 0.9.21", release, [/0\.9\.20처럼 `google-antigravity/, /`--request-json` 경로는 바뀌지 않았다/], /opencodex 경유 항목으로는 어떤 이름도 해석·라우팅하지 않는다/],
@@ -2699,8 +3046,8 @@ test("Codex accepts current max/ultra efforts and UI effort labels normalize to 
     const parsed = parseCli(["--vendor", "codex", "--operation", "text", "--brief", brief, "--model", "gpt-5.6-sol", "--effort", provided], root);
     assert.equal(parsed.effort, expected);
   }
-  assert.match(usageText(), /cached for 24h.*model-catalog-v1\.json/s);
-  assert.match(usageText(), /over 24h old, or finds its last refresh\s+failed for claude, agy or grok, starts one background refresh/);
+  assert.match(usageText(), /Catalog metadata is cached at ~\/\.second-opinion\/model-catalog-v1\.json/);
+  assert.match(usageText(), /Effort labels \(light, very-high, maximum\) are normalized to low, xhigh, max/);
 
   const catalogs = {
     codex: [{ slug: "gpt-future", supported_reasoning_levels: [{ effort: "low" }] }],
@@ -2974,7 +3321,7 @@ function claudeResult({
 // event stream. The start event reports the permission mode the child really ran
 // in and carries account and path details the dispatcher must never keep; the last
 // line is the same result object json mode prints.
-const START_EVENT_SECRETS = { apiKeySource: "ANTHROPIC_API_KEY_FIXTURE", cwd: "C:\\Users\\fixture\\private-workdir", session_id: "fixture-session-secret", memory_paths: { auto: "C:\\Users\\fixture\\memory-secret" }, mcp_servers: [{ name: "fixture-mcp-secret", status: "connected" }], plugins: [{ name: "fixture-plugin-secret" }] };
+const START_EVENT_SECRETS = { apiKeySource: "ANTHROPIC_API_KEY_FIXTURE", cwd: "C:\\Users\\testuser\\private-workdir", session_id: "fixture-session-secret", memory_paths: { auto: "C:\\Users\\testuser\\memory-secret" }, mcp_servers: [{ name: "fixture-mcp-secret", status: "connected" }], plugins: [{ name: "fixture-plugin-secret" }] };
 function claudeStream(resultLine = claudeResult(), { permissionMode = "bypassPermissions", between = [], init = true } = {}) {
   const start = { type: "system", subtype: "init", ...START_EVENT_SECRETS, ...(permissionMode === null ? {} : { permissionMode }) };
   const events = [
@@ -3084,7 +3431,7 @@ test("plan/review worktree observation preserves modified bytes and keeps receip
   git("init", "-q");
   writeFileSync(join(repo, "file.txt"), "committed", "utf8");
   git("add", "file.txt");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   writeFileSync(join(repo, "file.txt"), "dirty before", "utf8");
   const briefPath = join(dir, "brief.txt");
   const out = join(dir, "out.txt");
@@ -3198,7 +3545,7 @@ test("clean committed CRLF contents are rebuilt on change or deletion; nested Gi
   const original = Buffer.from("one\r\ntwo\r\n");
   writeFileSync(join(repo, "file.txt"), original);
   git("add", "file.txt");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   const nested = join(repo, "vendorlib");
   mkdirSync(nested);
   assert.equal(spawnSync("git", ["init", "-q"], { cwd: nested }).status, 0);
@@ -3262,10 +3609,10 @@ test("submodule interior changes do not count or create a before-copy", async ()
   gitAt(source, "init", "-q");
   writeFileSync(join(source, "file.txt"), "before");
   gitAt(source, "add", ".");
-  gitAt(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  gitAt(source, "-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   gitAt(repo, "init", "-q");
   gitAt(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "modules/lib");
-  gitAt(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "base");
+  gitAt(repo, "-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qam", "base");
   const brief = join(dir, "brief.txt"), raw = join(dir, "raw.jsonl");
   writeFileSync(brief, "fixture");
   const code = await run({ vendor: "codex", operation: "text", mode: "review", brief, cwd: repo,
@@ -3297,9 +3644,9 @@ test("clean LF hashes separate content changes from HEAD and staging under autoc
   const original = Buffer.from("one\ntwo\n");
   writeFileSync(join(repo, "file.txt"), original);
   git("add", ".");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   const base = git("rev-parse", "HEAD").toString().trim();
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "next");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-qm", "next");
   const beforeCommit = git("rev-parse", "HEAD").toString().trim();
   const reconstruction = git("cat-file", "--filters", "--path=file.txt", `${base}:file.txt`);
   assert.notDeepEqual(reconstruction, original, "fixture must distinguish LF bytes from Git reconstruction");
@@ -3416,7 +3763,7 @@ test("every unmerged index stage and stage removal counts without inventing cont
   git(["config", "core.autocrlf", "false"]);
   writeFileSync(join(repo, "file.txt"), "worktree\n");
   git(["add", "."]);
-  git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"]);
+  git(["-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base"]);
   const blobs = ["base\n", "ours\n", "theirs\n", "replacement\n"].map((text) => git(["hash-object", "-w", "--stdin"], text));
   const reset = () => git(["update-index", "--index-info"], `0 ${"0".repeat(40)}\tfile.txt\n` + blobs.slice(0, 3).map((blob, i) => `100644 ${blob} ${i + 1}\tfile.txt\n`).join(""));
   const brief = join(dir, "brief.txt"), raw = join(dir, "raw.jsonl");
@@ -3455,12 +3802,12 @@ test("a HEAD switch preserves Git reconstruction from the initial committed blob
   const original = Buffer.from("initial\r\n");
   writeFileSync(join(repo, "file.txt"), original);
   git("add", ".");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   const baseBranch = git("branch", "--show-current");
   git("switch", "-qc", "other");
   writeFileSync(join(repo, "file.txt"), "other\r\n");
   git("add", ".");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "other");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "other");
   git("switch", "-q", baseBranch);
   const brief = join(dir, "brief.txt"), raw = join(dir, "raw.jsonl");
   writeFileSync(brief, "fixture");
@@ -3514,7 +3861,7 @@ test("branch-only change names the branch in stderr", async () => {
   git("init", "-q");
   writeFileSync(join(repo, "file.txt"), "same");
   git("add", "file.txt");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   const briefPath = join(dir, "brief.txt");
   writeFileSync(briefPath, "fixture");
   const stderr = memoryWriter();
@@ -3541,7 +3888,7 @@ test("preservation-log failure keeps changed paths and exit 5", async () => {
   git("init", "-q");
   writeFileSync(join(repo, "file.txt"), "before");
   git("add", "file.txt");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   const log = join(isolatedHome, ".second-opinion", "worktree-preservations.jsonl");
   rmSync(log, { force: true });
   mkdirSync(log);
@@ -3583,7 +3930,7 @@ test("failed worktree observation retains snapshots and logs their location", as
   git("init", "-q");
   writeFileSync(join(repo, "file.txt"), "committed", "utf8");
   git("add", "file.txt");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  git("-c", "user.name=Test", "-c", "user.email=fixture@example.com", "commit", "-qm", "base");
   writeFileSync(join(repo, "file.txt"), "dirty before", "utf8");
   const briefPath = join(dir, "brief.txt");
   const raw = join(dir, "raw.jsonl");
@@ -5419,7 +5766,7 @@ test("--expect-total records the declared section count without judging it", asy
     // The rule itself, not just the flag name: a cleanup that drops these sentences
     // removes the reason no derived coverage field was added.
     assert.match(text, /outputChecks[.?]+length/, `${url} states what to compare against`);
-    assert.match(text, /전건|full registration/, `${url} names the equal reading`);
+    assert.match(text, /전건|full registration|as many tokens as sections it declared|신고한 (?:구획 )?수만큼 token을 등록/, `${url} names the equal reading`);
     assert.match(text, /부분|only some of them/, `${url} names the greater reading`);
   }
 });
@@ -5791,7 +6138,7 @@ test("help, comments, skill, READMEs, Claude adapter, changelog, and version tea
     assert.ok(/two rows.{0,30}(?:never|not)|(?:not|never).{0,30}two rows|항상 두 행.{0,30}(?:않|아니)/is.test(text), `surface ${index}`);
   }
   const changelogRelease = changelog.match(/^##\s+(\d+\.\d+\.\d+)\b/m)?.[1];
-  const unreleased = changelog.match(/^## Unreleased\n([\s\S]*?)(?=^## |$(?![\s\S]))/m)?.[1] ?? "";
+  const unreleased = changelog.match(/^## Unreleased\r?\n([\s\S]*?)(?=^## |$(?![\s\S]))/m)?.[1] ?? "";
   assert.ok(changelogRelease === plugin.version || new RegExp(`planned release version: ${plugin.version.replaceAll(".", "\\.")}`, "i").test(unreleased), "plugin.json must match the latest release heading or Unreleased's Planned release version");
 });
 
@@ -6130,7 +6477,7 @@ test("Codex public permission guidance covers inheritance, overrides, consent an
   for (const path of ["../skills/second-opinion/references/adapter-codex.md", "../../../README.md", "../../../README.ko.md"]) {
     const text = readFileSync(new URL(path, import.meta.url), "utf8");
     for (const term of ["~/.codex/config.toml", "sandbox_mode", "approval_policy", "danger-full-access", "stderr"]) assert.ok(text.includes(term), `${path}: ${term}`);
-    for (const pattern of [/inherit|상속/, /CLI.*(?:profiles|프로필).*?(?:app session|앱 세션)/, /execution header|실행 헤더/, /administrator|관리자/, /user consent|사용자 동의/, /implicitly|묵시적으로/, /remove only the two|두 줄만 지운다/, /write a file|파일을 써서/]) assert.match(text, pattern, `${path}: ${pattern}`);
+    for (const pattern of [/inherit|상속/, /CLI.*(?:profiles|프로필).*?(?:app session|앱 세션)/, /execution header|실행 헤더/, /administrator|관리자/, /user consent|사용자 동의/, /implicitly|묵시적으로/, /remove only the two[^.]*if you added them, or restore their original values if they already existed|새로 추가했다면 그 두 줄만 지우[^.]*이미 있던 값을 바꿨다면 원래 값으로 복원/, /write a file|파일을 써서/]) assert.match(text, pattern, `${path}: ${pattern}`);
   }
   const argv = buildVendorArgv({ vendor: "codex", operation: "text", mode: "review", model: "sol", effort: "high" });
   assert.equal(argv.some((part) => /sandbox_mode|approval_policy|danger-full-access/.test(part)), false);
@@ -6241,25 +6588,26 @@ test("the claude child is spawned with CLAUDE.md disabled exactly when skills ar
   assert.equal(shadowed.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS, "1");
 });
 
-// The refresh code never retries Codex (every call re-reads its local cache) or a
-// vendor CLI that is not installed. --help is the routing canon madi callers read,
-// so every surface must say so; the H20 review caught the docs claiming "any vendor".
-test("help and docs say which failed listings the next call retries", () => {
+// R036 (U20): catalog refresh timing, retries of failed listings and lock takeover were
+// narrated on every surface and kept drifting from the code (the same spot was flagged a
+// third time). They are now code-only; the docs say only that the dispatcher refreshes the
+// catalog on its own schedule. The refresh behavior itself stays pinned by the refresh tests.
+test("help and docs no longer narrate catalog refresh branches", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
   const help = usageText();
-  assert.match(help, /failed for claude, agy or grok/);
-  assert.match(help, /not installed is not a failure to retry, and Codex is never retried/);
-  assert.doesNotMatch(help, /refresh\s+failed for any vendor/);
-  const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
-  assert.match(skill, /설치돼 있지 않은 벤더 CLI는 실패로 치지 않는다\. Codex도 이 재시도 대상이 아니다/);
-  const changelog = readFileSync(new URL("../../../CHANGELOG.md", import.meta.url), "utf8");
-  assert.match(changelog, /claude·agy·grok 중 한 벤더의 조회가\s+실패했으면\(설치되지 않은 벤더 CLI는 실패로 치지 않고, Codex는/);
-  const readmes = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)].filter((url) => existsSync(url));
-  for (const url of readmes) {
-    const text = readFileSync(url, "utf8");
-    assert.ok(/the claude, agy or grok listing failed \(a vendor CLI that is not installed does not count, and Codex is never retried/.test(text)
-      || /claude·agy·grok 중 한 벤더라도 조회에 실패했으면\(설치되지 않은 벤더 CLI는 실패로 치지 않고, Codex는/.test(text), url.pathname);
-    assert.doesNotMatch(text, /any vendor's listing failed|지난 갱신에서 한 벤더라도 조회에 실패했으면/);
+  assert.match(help, /refreshes it on\s+its own schedule, so a later call can see a different catalog/);
+  const surfaces = [["--help", help], ["SKILL.md", read("../skills/second-opinion/SKILL.md")]];
+  for (const path of ["../../../README.md", "../../../README.ko.md"]) {
+    const url = new URL(path, import.meta.url);
+    if (existsSync(url)) surfaces.push([path, readFileSync(url, "utf8")]);
   }
+  for (const [name, text] of surfaces) {
+    for (const stale of [/failed for claude, agy or grok/, /listing failed/, /cached for 24h/, /once a day/, /하루 한 번/, /10-minute|10분 lock|10분이 지난/]) {
+      assert.doesNotMatch(text, stale, `${name} still narrates ${stale}`);
+    }
+  }
+  // History stays as written.
+  assert.match(read("../../../CHANGELOG.md"), /claude·agy·grok 중 한 벤더의 조회가\s+실패했으면\(설치되지 않은 벤더 CLI는 실패로 치지 않고, Codex는/);
 });
 
 // A claude call that requests bypassPermissions learns the permission mode the child
@@ -6652,7 +7000,130 @@ test("--help, the skill, the Claude adapter, both READMEs and the changelog desc
   assert.match(adapter, /`5`·`6`이,[\s\S]{0,150}`7`이 추가된다/);
   assert.match(surfaces[3][1], /`7` replaces them when a\s+Claude call that requested `bypassPermissions`/);
   assert.match(surfaces[4][1], /`5`·`6`이,[\s\S]{0,150}`7`이 추가된다/);
-  assert.match(help, /and 7 for a\s+claude call whose child did not report the requested bypassPermissions mode/);
+  assert.match(help, /and 7 for a\s+claude call that would otherwise exit 0 and whose child did not report the requested bypassPermissions mode/);
   // Public documents carry no round names or dates for this.
   for (const [name, text] of surfaces.slice(0, 5)) assert.doesNotMatch(text, /\bR0\d\d\b|\bH2[0-9]\b|\b20\d\d-\d\d-\d\d\b.{0,200}permission mode|permission mode.{0,200}\b20\d\d-\d\d-\d\d\b/s, name);
+});
+
+// The receipt-field rules and the bare-family-name rule have two sources of truth: --help and the one
+// SKILL.md section below. Everything else points there, so a fact fixed in one place cannot stay stale in a copy.
+const CANONICAL_SECTION = "영수증 필드와 버전 없는 모델 이름 규칙 (정본)";
+
+test("canonical facts: --help and the SKILL.md canonical section say the same thing", () => {
+  const help = usageText();
+  const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
+  const start = skill.indexOf(`## ${CANONICAL_SECTION}`);
+  assert.ok(start >= 0, "SKILL.md has the canonical section");
+  const next = skill.indexOf("\n## ", start + 1);
+  const section = skill.slice(start, next < 0 ? undefined : next);
+  const facts = [
+    ["a null vendorUsage is not proof the vendor did not run", /`vendorUsage: null` is therefore not evidence that the vendor did not run/, /`null`은 호출하지 않았다는 뜻이 아니라/],
+    ["vendorUsageStatus names the reason", /read\s+`vendorUsageStatus` to tell the two apart/, /이유는 `vendorUsageStatus`가 남긴다/],
+    ["retryAfter is the last attempt's", /the final attempt's raw\s+Retry-After value is recorded \(secrets redacted\)/, /\*\*마지막 시도의\*\* `retryAfter/],
+    // R036 (U20): actualModels is reduced to two contract points, and name resolution to four.
+    ["actualModels is a reference value kept only when the vendor reports a name", /actualModels is a reference value: it is kept only when the vendor reports a model\s+name, and is null when none is reported or it cannot be read/, /벤더가 보고한 모델 이름이 있을 때만 남는 참고값이고, 없거나 읽지 못하면 `null`이다/],
+    ["one receipt alone does not decide a model change", /Do not rely on one receipt alone to decide whether the model changed/, /모델이 바뀌었는지 판단하는 근거로 영수증 하나에 기대지 않는다/],
+    ["① a bare family name is meant to resolve to the newest, but may not", /is meant to resolve to that\s+family's newest catalog model, but depending on the catalog it can resolve to another ID or be passed as written/, /그 계열의 최신 카탈로그 모델로 풀리도록 되어 있다\. 다만 카탈로그 상태에 따라 다른 ID로 풀리거나 쓴 그대로 갈 수 있다/],
+    ["② check the resolved ID with --dry-run and the receipt's model", /Check which ID a name resolved to with --dry-run \(modelRequested -> model\) before the call, and with the\s+receipt's model after it/, /호출 전에 `--dry-run` 출력의 `modelRequested`→`model`로, 호출 뒤에 영수증의 `model`로 확인한다/],
+    ["③ pass the full ID when a call must be reproducible", /When a call must be reproducible, pass the full model ID/, /재현이 필요하면 전체 ID를 쓴다/],
+    ["④ automatic routing rejects an unknown name with exit 2", /With --vendor omitted, a name that matches no catalog model is rejected \(exit 2\)/, /`--vendor`를 생략했는데 카탈로그에 맞는 모델이 없으면 디스패처가 실행 전에 exit 2로 거절한다/],
+  ];
+  for (const [fact, helpPattern, skillPattern] of facts) {
+    assert.match(help, helpPattern, `--help lacks: ${fact}`);
+    assert.match(section, skillPattern, `the SKILL.md canonical section lacks: ${fact}`);
+  }
+  // Facts only SKILL.md carries (the help has no sentence for them), pinned so the section keeps them.
+  assert.match(section, /API provider 영수증은 usage가 있으면 raw·portable 모두 `cachedInputTokens`가 `null`이고/);
+  assert.match(section, /\(inputTokens - cachedInputTokens\) \+ outputTokens/);
+  assert.match(section, /`observed: false`는 응답 헤더를 관측하지 못했다는 뜻이다/);
+  // The resolution branches stay in code; the canonical section must not narrate them again.
+  for (const stale of [/날짜는 버전이 아니다/, /후보가 하나뿐이어도/, /더 새 버전이 있어도 바꾸지 않는다/]) assert.doesNotMatch(section, stale);
+});
+
+// ④ is behavior, not only wording: the documented rejection is what the code does.
+test("model name contract ④: automatic routing refuses a name no catalog model matches", () => {
+  const brief = join(makeTempDir("second-opinion-contract-4-"), "brief.md");
+  writeFileSync(brief, "b", "utf8");
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL("./dispatch.mjs", import.meta.url)), "--model", "no-such-model-family-xyz", "--brief", brief, "--dry-run"], { encoding: "utf8" });
+  assert.equal(result.status, 2, result.stderr);
+  assert.match(result.stderr, /unknown model for automatic vendor routing|model catalog unavailable/);
+});
+
+// D10 (docs/decisions.md): model versions live in one support table per README and
+// nowhere else, except a spot that states in the same sentence why it needs a version.
+test("D10: model versions appear only in each README's support table or with a stated reason", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  // A model ID or name that carries a version: gpt-6.2-sol, claude-opus-5-5, grok-4.7, Opus 5.5, Gemini 4, swe-2-high …
+  const versioned = /\b(?:gpt-\d+(?:\.\d+)?-[a-z]+|gpt-\d+\.\d+|claude-(?:opus|sonnet|fable|haiku)-\d+-\d+|(?:opus|sonnet|fable|haiku)-\d+-\d+|grok-\d+(?:\.\d+)?|(?:Opus|Sonnet|Fable|Haiku) \d+\.\d+|gemini-4-[a-z]+|Gemini 4|swe-2(?:-[a-z]+)?|SWE-2)\b/i;
+  // The reasons D10 accepts for a versioned spot are named in that same line.
+  const reason = /Gemini 4|gemini-4|swe-2|SWE-2|slug|슬러그|정식 ID|exact ID|only on|에만 있는|carry a version|버전이 붙|버전을 담|because|이유|이라서|때문/i;
+  const tableHeadings = { "README.md": "### Supported vendors and models", "README.ko.md": "### 지원 벤더와 모델" };
+  const surfaces = [
+    ["--help", usageText()],
+    ["SKILL.md", read("../skills/second-opinion/SKILL.md")],
+    ...readdirSync(new URL("../skills/second-opinion/references/", import.meta.url)).filter((name) => name.endsWith(".md"))
+      .map((name) => [`references/${name}`, read(`../skills/second-opinion/references/${name}`)]),
+  ];
+  for (const name of Object.keys(tableHeadings)) {
+    const url = new URL(`../../../${name}`, import.meta.url);
+    if (existsSync(url)) surfaces.push([name, readFileSync(url, "utf8")]);
+  }
+  for (const [name, text] of surfaces) {
+    let inTable = false;
+    for (const [index, line] of text.split(/\r?\n/).entries()) {
+      if (tableHeadings[name] && line.startsWith("#")) inTable = line.trim() === tableHeadings[name];
+      if (inTable || !versioned.test(line) || reason.test(line)) continue;
+      assert.fail(`${name}:${index + 1} carries a model version outside the support table without a reason: ${line.trim().slice(0, 160)}`);
+    }
+  }
+  for (const [name, heading] of Object.entries(tableHeadings)) {
+    const url = new URL(`../../../${name}`, import.meta.url);
+    if (!existsSync(url)) continue;
+    const text = readFileSync(url, "utf8");
+    const start = text.split(/\r?\n/).findIndex((line) => line.trim() === heading);
+    assert.ok(start >= 0, `${name} has the support table heading ${heading}`);
+    const table = text.split(/\r?\n/).slice(start + 1).join("\n").split(/\n#/)[0];
+    assert.match(table, /^\|.*\|$/m, `${name} support table has rows`);
+    assert.match(table, versioned, `${name} support table names supported model versions`);
+  }
+});
+
+// The pointers the public docs give must exist in the repository (and so in the public
+// bundle, which keeps the plugins/ layout). README once pointed at skills/second-opinion/SKILL.md.
+test("public docs point only at paths that exist", () => {
+  const repoRoot = new URL("../../../", import.meta.url);
+  const pluginRoot = new URL("../", import.meta.url);
+  const sources = ["README.md", "README.ko.md"].filter((name) => existsSync(new URL(name, repoRoot)))
+    .map((name) => [name, readFileSync(new URL(name, repoRoot), "utf8"), repoRoot]);
+  for (const name of readdirSync(new URL("skills/second-opinion/references/", pluginRoot)).filter((n) => n.endsWith(".md"))) {
+    sources.push([`references/${name}`, readFileSync(new URL(`skills/second-opinion/references/${name}`, pluginRoot), "utf8"), repoRoot]);
+  }
+  sources.push(["SKILL.md", readFileSync(new URL("skills/second-opinion/SKILL.md", pluginRoot), "utf8"), repoRoot]);
+  for (const [name, text, base] of sources) {
+    for (const [, path] of text.matchAll(/`((?:plugins\/second-opinion\/)?(?:skills|scripts)\/[A-Za-z0-9_./-]+\.(?:md|mjs|json))`/g)) {
+      const fromRepo = existsSync(new URL(path, base));
+      const fromPlugin = !path.startsWith("plugins/") && existsSync(new URL(path, pluginRoot));
+      if (name.startsWith("README")) assert.ok(fromRepo, `${name} points at ${path}, which does not exist from the repository root`);
+      else assert.ok(fromRepo || fromPlugin, `${name} points at ${path}, which does not exist`);
+    }
+  }
+});
+
+test("canonical facts: READMEs and the adapters point at the SKILL.md section and do not copy its facts", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const skill = read("../skills/second-opinion/SKILL.md");
+  assert.ok(skill.split(/\r?\n/).includes(`## ${CANONICAL_SECTION}`), "the section title exists in SKILL.md as a level-2 heading");
+  const refs = (name) => `../skills/second-opinion/references/${name}.md`;
+  const pointing = ["../../../README.md", "../../../README.ko.md", refs("adapter-claude"), refs("adapter-codex"), refs("adapter-devin"), refs("adapter-grok")];
+  for (const path of pointing) {
+    assert.ok(read(path).includes(CANONICAL_SECTION), `${path} names the canonical section`);
+  }
+  const english = read("../../../README.md");
+  assert.ok(english.includes("plugins/second-opinion/skills/second-opinion/SKILL.md"), "README.md gives the repository path of SKILL.md");
+  // Copies must not come back outside the canonical sources.
+  const copies = [/cachedInputTokens/, /actualModels/, /vendorUsageStatus/, /\(inputTokens/, /observed: false/, /eight-digit|8자리/];
+  for (const path of [...pointing, refs("adapter-antigravity"), refs("enforcement"), refs("image-craft")]) {
+    const text = read(path);
+    for (const pattern of copies) assert.doesNotMatch(text, pattern, `${path} copies a canonical fact again: ${pattern}`);
+  }
 });

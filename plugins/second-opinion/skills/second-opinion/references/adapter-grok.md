@@ -11,13 +11,13 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation text \
 읽기 전용 plan/review는 `--mode plan|review`를 붙인다. dispatcher가 `--permission-mode plan`과 `--tools read_file,grep,list_dir`와 `--no-subagents`를 넣는다. default는 `--permission-mode bypassPermissions`로 headless 승인 프롬프트를 피한다.
 
 Grok CLI의 `--effort`는 선택값이다. 다만 Madi를 비롯한 코드 리뷰의 **표준 예시는 가성비 기준
-`--effort medium`**을 명시한다. dispatcher는 이를 Grok CLI의 `--effort`로 그대로 전달하고,
+`--effort medium`**을 명시한다. dispatcher는 `light`·`very-high`·`maximum` 같은 UI 라벨을 `low`·`xhigh`·`max`로 바꾼 뒤 `low | medium | high | xhigh | max | ultra`만 허용하고(그 밖의 값은 exit 2) Grok CLI의 `--effort`로 전달하며,
 영수증의 `effortRequested`로 요청값을 남긴다. 더 깊은 검토가 필요할 때만 caller가 명시적으로
 올린다.
 
 ## Linked Git worktree의 current-diff 리뷰
 
-Grok explicit plan/review는 `read_file`, `grep`, `list_dir`만 가진다. terminal·`git diff`가 없으므로
+Grok explicit plan/review는 디스패처가 `--tools`로 좁혀 `read_file`, `grep`, `list_dir`만 가진다(Grok 자체는 `run_terminal_command`도 갖는다, Grok 1.0.67 기준). terminal·`git diff`가 없으므로
 worktree 루트의 `.git`이 파일인 경우 current diff를 스스로 발견할 수 없다.
 
 current-diff 리뷰의 caller는 brief `대상 내용`에 다음을 **전문으로** 넣는다.
@@ -32,7 +32,7 @@ current-diff 리뷰의 caller는 brief `대상 내용`에 다음을 **전문으�
 
 ## Timeout과 liveness
 
-**리뷰에 300초 같은 짧은 `--timeout`을 절대 주지 않는다.** 30분을 넘는 리뷰도 있다.
+**리뷰에 300초 같은 짧은 `--timeout`을 절대 주지 않는다.**
 dispatcher의 기본 3600초는 완료 목표가 아니라 runaway 비용 백스톱이다. 오래 걸리는 호출은
 백그라운드로 두고 job의 실행 상태와 `--err` 진행을
 관찰한다. 종료 뒤 `--out`·exit·영수증을 함께 확인한다. `exit 124`, 빈 출력, 또는 영수증 부재는
@@ -47,13 +47,12 @@ dispatcher의 기본 3600초는 완료 목표가 아니라 runaway 비용 백스
 | `read_file,grep,list_dir` (**dispatcher가 쓰는 값**) | — | **차단** | `NO_WRITE_TOOL` 응답, 파일 미생성 |
 | `bogus_tool_xyz` (전부 무효) | 가능 | **가능** | 요청한 파일이 **실제로 생성됨** |
 
-**이름이 맞으면 allowlist가 실제로 먹는다.** 그러나 **이름이 전부 무효면 grok이 에러를 내지 않고 전체 도구를 연다.**
-`bypassPermissions`(전부 자동 승인)와 겹치면, **grok이 다음 버전에서 내장 도구 이름을 바꾸면
-plan/review가 소리 없이 full-access가 된다.** 실패가 산출물에 드러나지 않는다.
+**이름이 맞으면 allowlist가 실제로 먹는다.** 그러나 **이름이 전부 무효면 grok이 에러를 내지 않고 전체 도구를 연다.**(Grok 1.0.5에서 확인)
+`bypassPermissions`(전부 자동 승인)와 겹치면 위 표처럼 쓰기도 열린다.
 
 - dispatcher는 plan/review에 **`--permission-mode plan`을 `--tools`와 함께** 건다. allowlist가 깨져도 native plan이 바닥이다. default는 그대로 `bypassPermissions`.
 - **업그레이드 때마다 위 표를 다시 돌려라.** `--tools <틀린이름>`으로 쓰기를 시켜 **차단되는지**가 판정이다. 재검증은 `--permission-mode plan`을 켠 채로 한다.
-- 내장 도구 이름 목록은 `grok --help`·`grok inspect` 어디에도 없다. 위 표가 유일한 근거다.
+- 내장 도구 이름 목록은 `grok --help`·`grok inspect` 어디에도 없다. 위 표가 유일한 근거다(Grok 1.0.67 기준).
 
 ### ⚠ Grok은 다른 하네스 설정을 기본으로 읽어 온다 — 리뷰 호출에서 env로 끈다
 
@@ -67,7 +66,7 @@ Harness Compatibility
 ```
 
 **읽기만이 아니라 따른다.** 호출자의 전역 지침 파일 내용이 응답에 그대로 반영될 수 있다.
-`Permissions` 절도 `~/.claude/settings.json`을 원본으로 읽고 모르는 항목만 건너뛴다.
+`Permissions` 절도 `~/.claude/settings.json`을 원본으로 읽고 모르는 항목만 건너뛴다(Grok 1.0.5 기준).
 
 끄는 키(grok 1.0.5 user-guide): env > config.toml > default(on).
 `GROK_CONFIG` overlay는 compat 테이블을 받지 않는다.
@@ -82,21 +81,21 @@ Harness Compatibility
 
 사용자 `config.toml`은 쓰지 않는다. default 호출은 강제하지 않는다.
 
-**켜서 검증하지 않는다.** 호환을 켜면 지침·훅·MCP를 읽어 세션이 죽는 위험이 있다.
+**켜서 검증하지 않는다.** 호환 칸은 기본값이 모두 켜짐이다(Grok 1.0.67 문서 기준).
 검증은 **꺼진 상태**만 본다: `grok inspect`의 Harness Compatibility가 off인지, spawn env가
-13개 모두 `false`인지. 칸을 `true`로 올려 덮기를 확인하는 호출은 하지 않는다.
+13개 모두 `false`인지. 칸을 `true`로 올려 덮기를 확인하는 호출은 하지 않는다(Grok 1.0.67 기준).
 
 **남는 갭(공시):** 프로젝트 루트 `CLAUDE.md` / `AGENTS.md`는 compat를 꺼도 파일 이름
 자체로 인식된다. Grok 자기 `~/.grok` 스킬·훅·플러그인도 그대로다. Claude 채널
-`--safe-mode`와 같은 전면 격리는 아니다.
+`--safe-mode`와 같은 전면 격리는 아니다(Grok 1.0.67 기준).
 
 ## 인증·설치
 
-- 공식 Windows 설치: `irm https://x.ai/cli/install.ps1 | iex`
-- native 경로: `%USERPROFILE%\.grok\bin\grok.exe` (`.grok`을 다른 드라이브로 정션한 경우도 같다)
+- 공식 Windows 설치: `irm https://x.ai/cli/install.ps1 | iex` (Grok 1.0.67 기준)
+- native 경로: `%USERPROFILE%\.grok\bin\grok.exe` (`.grok`을 다른 드라이브로 정션한 경우도 같다) (Grok 1.0.67 기준)
 - PATH에 없어도 dispatcher가 그 fallback을 찾는다
-- 구독 로그인: `grok login` (SuperGrok OAuth). API key 경로는 이 어댑터 범위 밖이다
-- 확인: `grok version` · `grok models`
+- 구독 로그인: `grok login` (SuperGrok OAuth). API key 경로는 이 어댑터 범위 밖이다 (Grok 1.0.5에서 확인)
+- 확인: `grok version` · `grok models` (Grok 1.0.67 기준)
 
 ## Transport
 
@@ -104,17 +103,27 @@ Harness Compatibility
 - `--request-json` 구독 생성은 `--output-format json` 결과의 `text` 필드를 응답 본문과 stream chunk로 꺼낸다. 전체 JSON 문서를 `response.text`나 chunk로 쓰지 않는다. `text`가 없거나 JSON이 아니면 fail-closed.
 - `--output-format json` (grok 1.0.5 기준, SuperGrok OAuth):
   - `text`, `stopReason`, `usage.input_tokens` / `output_tokens` / `total_tokens`
-  - `modelUsage["grok-4.6-build"]` (요청 slug `grok-4.6`의 실행 키)
+  - `modelUsage`의 키(요청 slug에 `-build` 같은 실행 접미사가 붙을 수 있다)
   - `total_cost_usd`가 있으면 사용하고, 없으면 토큰 필드로만 귀속한다.
-- image-analyze / image-generate 는 거부한다.
+- `--operation image-generate`는 Windows(Git Bash)에서 동작한다. **`--mode`는 반드시 생략**한다(`--mode default`·`plan`·`review`는 exit 2 거부). **`--model`·`--out`·`--err`는 필수**이며, `--operation image-analyze`는 spawn 전 exit 2로 거부한다.
+
+## 파일 산출물 과업 — 이미지 생성
+
+호출 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로 프롬프트를 채우고, 구독 로그인 상태(`grok models` 및 `~/.grok/config.toml`)와 과금 조건을 먼저 확인한다.
+Grok의 내장 `image_gen` 도구는 기본적으로 세션 폴더(`~/.grok/sessions/.../images/`)에 JPEG를 생성하는 경우가 있으므로, brief에 **원하는 `--cwd` 목표 경로와 파일 형식(예: PNG)으로 저장·변환**하도록 명시한다. 호출 후에는 `text` 보고만 믿지 말고 목표 파일 존재와 내용을 직접(`Read` 도구) 확인한다(`--no-host-hooks`는 codex·claude 전용이라 Grok에 넘기면 exit 2로 거부되므로 쓰지 않는다).
+
+```bash
+node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation image-generate \
+  --brief brief.txt --cwd <작업 repo> --model grok --out grok-result.json --err grok-stderr.txt
+```
 
 ## 모델
 
-예시는 `--model grok --effort medium`을 쓴다. 이 판의 카탈로그에서 `grok`은 `grok-4.7`로 풀리고, 카탈로그에는 `grok-4.7-build-fast`·`grok-4.6`·`grok-4.5`도 있다. 디스패처가 `grok models` 카탈로그에서 그 가족의 가장 높은 버전 중 effort·속도 꼬리 없는 라인을 선택하며, 실제 버전은 영수증 `model`에서 확인한다. 요청 모델과 `modelUsage` 키의 실행 접미사는 같은 모델 귀속으로 처리한다.
-모르는 모델은 fail-closed. 조용한 강등 없음.
+예시는 `--model grok --effort medium`을 쓴다. 버전 없는 `grok`은 `grok models` 카탈로그의 최신 모델로 풀리도록 되어 있고, 규칙은 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다. 어느 ID로 풀렸는지는 `--dry-run`의 `modelRequested`→`model`과 영수증 `model`로 확인한다. 반환된 `modelUsage` 키 중 요청 모델과 맞는 키가 하나 이상 있어야 귀속으로 인정하며, 키 이름을 맞추는 규칙도 정본 절이 정한다.
+`--vendor`를 생략한 자동 라우팅은 카탈로그에 맞는 모델이 없으면 거절한다(exit 2). `--vendor grok`을 명시하면 이름이 Grok CLI에 쓴 그대로 갈 수 있다. 디스패처가 그 모델을 호출 전에 막지는 않으며, 받아들일지는 Grok CLI가 정한다.
 
 ## 복구
 
 1. `executable_not_found` — 공식 install.ps1 재실행, 새 셸에서 PATH 확인, 또는 `%USERPROFILE%\.grok\bin\grok.exe` 존재 확인
-2. 인증 실패 / `No auth credentials` — `grok login` 후 재시도
+2. 인증 실패 / `No auth credentials` — `grok login` 후 재시도 (Grok 1.0.67 기준)
 3. 빈 JSON / usage 없음 — 구독 fail-closed. 전역 규율을 풀지 않는다

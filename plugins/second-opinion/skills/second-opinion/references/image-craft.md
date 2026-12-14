@@ -29,7 +29,7 @@
 - 방향: "key 45도 카메라 왼쪽, fill 오른쪽 0.3 비율"처럼 각도+비율
 - 질감: soft/diffused vs hard/specular, 그림자 경도
 
-인물에서 링라이트는 인위적 캐치라이트를 남겨 "AI스러움"의 주범 — 자연광/소프트박스 45도가 안전 기본.
+인물의 기본 조명은 자연광/소프트박스 45도로 둔다.
 
 ## 4. 스타일 / 무드 / 컬러그레이딩
 
@@ -38,7 +38,7 @@ aesthetic(전체 톤) + color grading(색 처리) + mood(감정 키워드) + pos
 헤드샷 · 시네마틱 · 미니멀 · 다큐멘터리 · 골든아워.
 
 - **품질/해상도 서술어**: 프롬프트 끝에 "high resolution", "ultra detailed", "8K detail" 같은
-  서술어를 덧붙이면 디테일이 올라간다.
+  서술어를 필요하면 덧붙인다(효과는 모델마다 다르다).
 - **스타일 모순 금지**: 상충하는 스타일을 동시에 지정하지 말 것(예: photorealistic + oil painting).
 
 ## 5. 구도
@@ -49,7 +49,7 @@ aesthetic(전체 톤) + color grading(색 처리) + mood(감정 키워드) + pos
 
 ## 6. 네거티브 프롬프트 (피할 것)
 
-네거티브를 지원 안 하는 모델도 본문에 "avoid: ..."로 넣으면 유사 효과. 베이스:
+네거티브를 지원하는 모델에는 아래 목록을 네거티브로 넣는다. 별도 negative prompt 매개변수가 없는 모델은 아래 ⚠처럼 제외할 것을 프롬프트 본문에 쓴다. 베이스:
 ```
 blurry, low quality, distorted, extra fingers, watermark, cartoon, plastic skin, airbrushed, stock photo feel
 ```
@@ -57,8 +57,8 @@ blurry, low quality, distorted, extra fingers, watermark, cartoon, plastic skin,
 plastic skin, beauty filter` · UGC(의도적 불완전): `professional studio, perfect lighting` ·
 텍스트 포함: `gibberish text, distorted letters, melted typography`
 
-> ⚠ 일부 모델은 네거티브 프롬프트를 아예 지원하지 않는다(예: gpt-image-2). 그 경우 "피할 것"을
-> 나열하지 말고 **원하는 것을 긍정문으로** 묘사한다("no blur" 대신 "sharp focus"). §12 참조.
+> ⚠ 일부 모델은 별도 negative prompt 매개변수가 없다(예: gpt-image-2). 그 경우 제외할 것을
+> 프롬프트 본문에 짧게 적고(예: no watermark, no extra text) 원하는 모습은 긍정문으로 함께 묘사한다("sharp focus"). §12 참조.
 
 ## 7. 플랫폼별 종횡비
 
@@ -71,15 +71,15 @@ plastic skin, beauty filter` · UGC(의도적 불완전): `professional studio, 
 
 ## 8. 텍스트 렌더링 팁 (실패 최다 영역)
 
-- **권장: 요소당 5단어 이내**(길수록 뭉개짐; 정확한 단어수 한계는 벤더별 상이 §12) · **한 이미지 3~5개 요소 이하**(초과분은 후처리 오버레이)
-- **색은 hex 코드로**(named color는 모델마다 해석 느슨) · 배치 구체적으로("하단좌측, 로고 아래")
+- **권장: 요소당 5단어 이내** · **한 이미지 3~5개 요소 이하**(초과분은 후처리 오버레이)
+- **색은 hex 코드로** · 배치 구체적으로("하단좌측, 로고 아래")
 - 한/중/일 문자는 "modern sans"·"elegant serif"·"handwritten brush" 범용 어휘로, 특정 폰트명 요구 금지
 - 브랜드 로고는 렌더링 시도 말고 별도 합성
 
 ## 9. 피사체 일관성
 
 - 시리즈(캐러셀·비포/애프터·멀티앵글)면 외형 핵심 블록(나이·특징·의상)을 모든 프롬프트에 **문자 그대로 반복**, 바뀌는 요소만 교체
-- 레퍼런스 이미지 입력을 받는 모델이면 이전 생성물을 참조로 재투입이 텍스트 묘사보다 안정
+- 레퍼런스 이미지 입력을 받는 모델이면 이전 생성물을 참조로 재투입한다
 - 시드 고정 지원 모델이면 시리즈 전체 동일 시드 — 단 거동은 벤더별 상이(§12)
 
 ## 10. 흔한 실패와 교정
@@ -87,8 +87,8 @@ plastic skin, beauty filter` · UGC(의도적 불완전): `professional studio, 
 | 증상 | 원인 | 교정 |
 |---|---|---|
 | 텍스트 깨짐 | 단어 과다·폰트 모호·named color | 5단어 이내, "modern sans", hex |
-| 인물이 플라스틱 | 네거티브 부실·필름스톡 미지정 | `plastic skin, airbrushed, stock photo feel` + 필름스톡 |
-| 배경 산만 | 배경 미지정 | 배경 요소 나열 or `cluttered background` 네거티브 |
+| 인물이 플라스틱 | 네거티브 부실·필름스톡 미지정 | 네거티브 지원 모델은 `plastic skin, airbrushed, stock photo feel`을 네거티브로, 미지원 모델은 본문에 제외할 것과 원하는 모습(긍정문)을 함께 적는다(§6) + 필름스톡 |
+| 배경 산만 | 배경 미지정 | 배경 요소 나열 or `cluttered background` 네거티브(미지원 모델은 §6처럼 본문에) |
 | 안전필터 차단 | 민감하게 읽히는 묘사 | 모호성·민감 표현 제거 |
 | 저작권 캐릭터/셀럽 거부 | 실명 요청 | 이름 대신 특징 묘사 |
 | 결과가 밋밋·저품질 | 모호한 프롬프트("a nice picture") | 구체화 + "high resolution / ultra detailed" 추가 |
@@ -100,14 +100,14 @@ plastic skin, beauty filter` · UGC(의도적 불완전): `professional studio, 
 - [ ] 조명: 종류 + 방향 + 질감
 - [ ] 카메라: 렌즈mm + 조리개 + 앵글 + 프레이밍 + 심도
 - [ ] 스타일: 무드 + 컬러그레이딩 + (선택) 필름스톡 + 품질 서술어
-- [ ] 네거티브(베이스 + 상황별) — 또는 미지원 모델이면 긍정문으로
+- [ ] 네거티브(베이스 + 상황별) — 또는 negative prompt 매개변수가 없는 모델이면 본문에 제외할 것을 적는다
 - [ ] 텍스트 있으면: 5단어 이내 × 3~5개, hex 색, 배치
 - [ ] 종횡비가 실제 사용 플랫폼과 일치
 
 ## 12. 벤더별 상이 가능 (단정 금지 — 플래그만)
 
 원리는 유효하나 모델마다 지원·거동이 다를 수 있음:
-- **네거티브 프롬프트 지원 여부** (gpt-image-2는 미지원 — 긍정문으로 대체)
+- **네거티브 프롬프트 지원 여부** (§6 참조)
 - 시드 기반 일관성 지원 여부
 - 구조화(JSON) 프롬프트의 정밀도 향상 효과 크기
 - 네이티브 해상도 상한·K 선택 기준
@@ -117,4 +117,4 @@ plastic skin, beauty filter` · UGC(의도적 불완전): `professional studio, 
 
 ---
 _출처: nanobanana(크래프트 원리) + codex-image(품질 서술어·네거티브 미지원 주의) 증류.
-벤더 전용 기계(JSON 스키마·API 파라미터·모델ID·SynthID·API키·guidance_scale 수치)는 제외._
+벤더 전용 기계(JSON 스키마·API 파라미터·호출용 모델 ID 지정·SynthID·API키·guidance_scale 수치)는 제외했다. §6의 모델 이름은 지원 여부의 사례이며 호출 인자가 아니다._

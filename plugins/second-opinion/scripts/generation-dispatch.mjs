@@ -2,8 +2,9 @@
 //
 // This layer owns HTTP and subscription adapters plus bounded, same-provider
 // retry. Callers name exactly one provider; cross-provider routing and budgets
-// remain caller concerns. Secrets are read from an env file or
-// inherited environment and are never accepted as CLI arguments or returned.
+// remain caller concerns. The --request-json response, error and receipt
+// formats are described by `dispatch.mjs --help` and the canonical section of
+// SKILL.md.
 import {
   mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
@@ -733,18 +734,126 @@ function validateRequest(raw) {
   };
 }
 
-function safeError(error, secrets = []) {
-  let value = String(error?.message ?? error?.code ?? "provider failure").replace(/\s+/g, " ").slice(0, 300);
-  for (const secret of secrets) if (secret) value = value.split(secret).join("[REDACTED]");
+// Keys are searched in a whitespace-normalized view of the text (keys normalized
+// the same way), so a key whose inner whitespace differs still matches. Every
+// occurrence of every key is found as a span first; overlapping or touching spans
+// are merged and each merged span is replaced once, so no replacement order can
+// split a key apart. Replacement happens in the original text: everything outside
+// a key stays exactly as received (the Retry-After value is recorded raw).
+function redactSecrets(text, secrets = []) {
+  const value = String(text);
+  let view = "";
+  const from = [];
+  const to = [];
+  for (let index = 0; index < value.length;) {
+    let next = index + 1;
+    if (/\s/.test(value[index])) {
+      while (next < value.length && /\s/.test(value[next])) next += 1;
+      view += " ";
+    } else {
+      view += value[index];
+    }
+    from.push(index);
+    to.push(next);
+    index = next;
+  }
+  const needles = new Set();
+  for (const secret of secrets) {
+    if (secret) needles.add(String(secret).replace(/\s+/g, " "));
+  }
+  const spans = [];
+  for (const needle of needles) {
+    if (!needle) continue;
+    for (let at = view.indexOf(needle); at !== -1; at = view.indexOf(needle, at + 1)) spans.push([at, at + needle.length]);
+  }
+  if (spans.length === 0) return value;
+  spans.sort((left, right) => left[0] - right[0]);
+  const merged = [];
+  for (const [start, end] of spans) {
+    const last = merged.at(-1);
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else merged.push([start, end]);
+  }
+  let result = "";
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    result += `${value.slice(cursor, from[start])}[REDACTED]`;
+    cursor = to[end - 1];
+  }
+  return `${result}${value.slice(cursor)}`;
+}
+
+function redactDeep(value, secrets) {
+  if (typeof value === "string") return redactSecrets(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item, secrets));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item, secrets)]));
+  }
   return value;
+}
+
+// Redact before normalizing whitespace and truncating: a key cut by the
+// 300-character limit would no longer match and would survive as a prefix.
+// Normalizing after redaction cannot rebuild a key: any whitespace variant of a
+// key was already found in the normalized view.
+function safeError(error, secrets = []) {
+  return redactSecrets(error?.message ?? error?.code ?? "provider failure", secrets).replace(/\s+/g, " ").slice(0, 300);
+}
+
+// Structured failure fields come from a closed vocabulary. They are checked, never
+// redacted: a value outside the list becomes the fallback, so no provider text (or a
+// non-string such as an object whose property names carry a key) can ride in them,
+// and redaction cannot rewrite a real code such as invalid_request.
+const FAILURE_CODES = new Set([
+  "adapter_unsupported", "attribution_unavailable", "auth_failed", "connect_timeout", "dispatch_failed",
+  "env_file_error", "http_error", "invalid_request", "invalid_response", "model_mismatch", "model_unavailable",
+  "network_error", "oversized_response", "payload_incompatible", "provider_error", "rate_limited", "read_timeout",
+  "streaming_unsupported", "subscription_failed", "timeout", "unclassified", "unsupported_provider", "vendor_error",
+]);
+const FAILURE_CLASSES = new Set([
+  "attribution-unavailable", "auth-failed", "bad-invocation", "invalid-response", "model-unavailable",
+  "no-output-timeout", "oversized-response", "payload-incompatible", "rate-limited", "unclassified",
+  "unknown-vendor", "unsupported-capability", "vendor-error",
+]);
+const FAILURE_ACTORS = new Set(["caller", "dispatcher", "user", "vendor"]);
+function closedValue(value, allowed, fallback) {
+  return typeof value === "string" && allowed.has(value) ? value : fallback;
+}
+
+// The one exit for failures (E1–E4 in the 0.9.28 exit list). It reads the caught
+// error without changing it and builds a fresh error: structured fields are checked
+// against their closed vocabulary, and only the three free-text fields (message,
+// remedy, Retry-After value) go through redaction. The stack is recreated from the
+// redacted message. `overrides` carries values the dispatcher adds at the exit.
+function sanitizedFailure(error, secrets = [], overrides = {}) {
+  const source = { ...overrides };
+  const pick = (key) => (key in source ? source[key] : error?.[key]);
+  const failure = new GenerationDispatchError(safeError(error, secrets), {
+    statusCode: Number.isInteger(error?.statusCode) ? error.statusCode : null,
+    retryable: error?.retryable === true,
+    code: closedValue(error?.code, FAILURE_CODES, "dispatch_failed"),
+    failureClass: closedValue(error?.failureClass, FAILURE_CLASSES, "unclassified"),
+    failureActor: closedValue(error?.failureActor, FAILURE_ACTORS, "caller"),
+    remedy: redactSecrets(typeof error?.remedy === "string" ? error.remedy : "Inspect process stderr; no diagnosis was inferred.", secrets),
+    retryAfterMs: Number(error?.retryAfterMs) || 0,
+    retryAfter: safeRetryAfter(error?.retryAfter, secrets),
+    attempts: Math.max(1, Number(pick("attempts")) || 1),
+    attemptLog: Array.isArray(pick("attemptLog"))
+      ? pick("attemptLog").map((row) => ({ ...redactDeep(row, secrets), failureClass: row?.failureClass == null ? null : closedValue(row.failureClass, FAILURE_CLASSES, "unclassified") }))
+      : [],
+  });
+  const lensId = pick("lensId");
+  if (lensId !== undefined) failure.lensId = typeof lensId === "string" ? redactSecrets(lensId, secrets) : null;
+  const maxCompletionTokens = pick("maxCompletionTokens");
+  if (maxCompletionTokens !== undefined) failure.maxCompletionTokens = Number(maxCompletionTokens);
+  return failure;
 }
 
 function safeRetryAfter(retryAfter, secrets = []) {
   const observed = retryAfter?.observed === true;
-  let value = observed && retryAfter?.value !== null && retryAfter?.value !== undefined
-    ? String(retryAfter.value)
+  const value = observed && retryAfter?.value !== null && retryAfter?.value !== undefined
+    ? redactSecrets(retryAfter.value, secrets)
     : null;
-  for (const secret of secrets) if (secret && value !== null) value = value.split(secret).join("[REDACTED]");
   return { observed, value };
 }
 
@@ -794,7 +903,9 @@ function classifiedError(error) {
   const status = Number(error?.statusCode);
   if (status === 401 || status === 403) return classifyHttpFailure({ status }, Date.now());
   if (status === 429 || (status >= 500 && status <= 599)) return classifyHttpFailure({ status }, Date.now());
-  return new GenerationDispatchError(safeError(error), {
+  // No truncation here: this site has no secret list, so the attempt loop's
+  // safeError(error, secretValues) redacts and truncates the raw message.
+  return new GenerationDispatchError(String(error?.message ?? error?.code ?? "provider failure"), {
     code: "unclassified",
     failureClass: "unclassified",
     failureActor: "caller",
@@ -997,9 +1108,8 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
       const error = paidElapsedMs >= MAX_TIMEOUT_SECONDS * 1000 && classified.failureActor !== "vendor"
         ? timeoutFailure("dispatcher", "read")
         : classified;
-      error.message = safeError(error, secretValues);
       row.outcome = "failure";
-      row.failureClass = error.failureClass;
+      row.failureClass = closedValue(error.failureClass, FAILURE_CLASSES, "unclassified");
       lastError = error;
       if (!retryableFailure(error) || attempt >= maximumAttempts) break;
       waitBeforeMs = retryWaitMilliseconds(attempt, error, random);
@@ -1010,11 +1120,12 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
   const error = lastError ?? (request.callerDeadlineMs !== null
     ? timeoutFailure("caller", "read")
     : timeoutFailure("dispatcher", "read"));
-  error.attempts = Math.max(1, attemptLog.length);
-  error.attemptLog = attemptLog;
-  error.lensId = request.lensId;
-  error.maxCompletionTokens = request.maxCompletionTokens;
-  throw error;
+  throw sanitizedFailure(error, secretValues, {
+    attempts: Math.max(1, attemptLog.length),
+    attemptLog,
+    lensId: request.lensId,
+    maxCompletionTokens: request.maxCompletionTokens,
+  });
 }
 
 function standardUsageFromRawReceipt(row) {
@@ -1220,18 +1331,21 @@ export async function executeGenerationCli(argv, deps = {}) {
       }, 0, startedAt, loaded, receiptSinks);
     }
     return 0;
-  } catch (error) {
+  } catch (caught) {
     const secrets = Object.values(HTTP_PROVIDERS).map((definition) => String(loaded[definition.key] ?? "").trim()).filter(Boolean);
-    const retryAfter = safeRetryAfter(error?.retryAfter, secrets);
+    // Errors raised outside dispatchGeneration reach here too, so the response file,
+    // the stderr line and both receipts are built only from this sanitized copy.
+    const error = sanitizedFailure(caught, secrets);
+    const retryAfter = error.retryAfter;
     const payload = {
-      error: error?.code ?? "dispatch_failed",
-      message: safeError(error, secrets),
-      failureClass: error?.failureClass ?? "unclassified",
-      failureActor: error?.failureActor ?? "caller",
-      remedy: error?.remedy ?? "Inspect process stderr; no diagnosis was inferred.",
-      stderr: (error?.failureClass ?? "unclassified") === "unclassified" ? "process-stderr" : null,
-      attempts: Math.max(1, Number(error?.attempts) || 1),
-      statusCode: Number.isInteger(error?.statusCode) ? error.statusCode : null,
+      error: error.code,
+      message: error.message,
+      failureClass: error.failureClass,
+      failureActor: error.failureActor,
+      remedy: error.remedy,
+      stderr: error.failureClass === "unclassified" ? "process-stderr" : null,
+      attempts: error.attempts,
+      statusCode: error.statusCode,
       retryAfter,
     };
     try { writeResponseAtomically(responsePath, `${JSON.stringify(payload)}\n`); } catch { /* primary error wins */ }
