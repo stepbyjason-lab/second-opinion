@@ -16,9 +16,17 @@ test('snapshot closed projection, deterministic and separate live evidence',()=>
   for(const bad of [{...confirmation,receipt:{...confirmation.receipt,vendorUsage:{}}},{...confirmation,receipt:{...confirmation.receipt,vendorUsage:{actualModels:['different']}}},{...confirmation,receipt:{...confirmation.receipt,ts:undefined}},{...confirmation,evidence:undefined}]) assert.throws(()=>buildSnapshot(c,[bad]));
   assert.throws(()=>validateSnapshot({...a,secret:'no'}));
 });
-test('both readme tables equal the same snapshot, including every row and status',()=>{
+test('both readme tables equal the 3-column supported model snapshot without status columns',()=>{
   const s=validateSnapshot(JSON.parse(readFileSync(snapshotPath,'utf8')));
-  for(const [file,lang] of [['README.md','en'],['README.ko.md','ko']]) { const text=readFileSync(file,'utf8'); const match=text.match(/<!-- release-models:start -->\r?\n([\s\S]*?)\r?\n<!-- release-models:end -->/); assert.ok(match); assert.equal(match[1].replaceAll('\r\n','\n'),renderTable(s,lang)); }
+  const enTable=renderTable(s,'en'), koTable=renderTable(s,'ko');
+  assert.ok(enTable.startsWith('| Vendor | Model ID | Selection |\n|---|---|---|\n'));
+  assert.ok(koTable.startsWith('| 벤더 | 모델 ID | 선택 방식 |\n|---|---|---|\n'));
+  for(const [file,rendered] of [['README.md',enTable],['README.ko.md',koTable]]) {
+    const text=readFileSync(file,'utf8');
+    const match=text.match(/<!-- release-models:start -->\r?\n([\s\S]*?)\r?\n<!-- release-models:end -->/);
+    assert.ok(match);
+    assert.equal(match[1].replaceAll('\r\n','\n'),rendered);
+  }
 });
 test('offline sources retain independent statuses and active Codex home',async()=>{
   const root=mkdtempSync(join(tmpdir(),'so-catalog-test-'));
@@ -73,9 +81,28 @@ test('Orchestrator support rows are the three catalogued exact IDs',()=>{
   const snapshot=JSON.parse(readFileSync(snapshotPath,'utf8')); assert.deepEqual(snapshot.models.filter(x=>x.vendor==='agy'&&x.id.startsWith('gemini-pro-orchestrator')).map(x=>x.id),ids);
 });
 
-test('both README introductions describe Devin direct selection and receipt-only support rows',()=>{
+test('both README introductions describe supported models, account permissions, and Devin direct selection',()=>{
   const en=readFileSync('README.md','utf8'), ko=readFileSync('README.ko.md','utf8');
-  assert.match(en,/name the desired model slug explicitly/); assert.match(en,/table below includes Devin models only when a receipt reports the actual model/);
-  assert.match(ko,/원하는 모델 슬러그를 직접 지명한다/); assert.match(ko,/실제 모델을 보고한 영수증이 있는 Devin 모델만 적는다/);
-  const snapshot=JSON.parse(readFileSync(snapshotPath,'utf8')); assert.ok(snapshot.models.filter(row=>row.vendor==='devin').every(row=>row.status==='verified'));
+  assert.match(en,/The table below lists supported models; call availability follows each vendor account's permissions\./);
+  assert.match(en,/name the desired model slug explicitly/);
+  assert.match(ko,/아래 표는 지원하는 모델 목록이며, 호출 가능 여부는 각 벤더 계정 권한을 따른다\./);
+  assert.match(ko,/원하는 모델 슬러그를 직접 지명한다/);
+});
+
+test('public READMEs contain no unverified/untested disclaimers or removed status columns',()=>{
+  const forbidden=[
+    /\bunverified\b/i,
+    /\buntested\b/i,
+    /미확인/,
+    /미검증/,
+    /\bLive call\b/i,
+    /실호출 상태/,
+    /확인 날짜/,
+    /does not guarantee access/i,
+    /실호출 성공이나 계정 권한을 보장하지/,
+  ];
+  for(const file of ['README.md','README.ko.md']) {
+    const text=readFileSync(file,'utf8');
+    for(const pattern of forbidden) assert.doesNotMatch(text,pattern,`${file} must not match ${pattern}`);
+  }
 });

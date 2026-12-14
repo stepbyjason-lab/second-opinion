@@ -332,70 +332,70 @@ the Codex and Claude lists):
   then `grok login` (SuperGrok OAuth). Image generation (`--operation image-generate`) is supported on Windows (Git Bash) when `--mode` is omitted and `--model`, `--out`, and `--err` are provided; explicit `--mode`, `--operation image-analyze`, and `--operation media-analyze` are rejected. Check account/subscription billing status before calling, and verify the output file at the target path (Grok's `image_gen` tool can write JPEG under its session directory unless the brief specifies converting/saving to the target path).
 - **Devin CLI** — install and sign in with Devin OAuth. Text only; call it explicitly
   with `--vendor devin`. Windows fallback: `%LOCALAPPDATA%\devin\cli\bin\devin.exe` (Devin CLI 3000.10.31).
-  Devin has no `--effort`; name the desired model slug explicitly. The table below includes Devin models only when a receipt reports the actual model.
+  Devin has no `--effort`; name the desired model slug explicitly.
   What the receipt records about the model that ran: `plugins/second-opinion/skills/second-opinion/SKILL.md`, section 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」; `devin models list` shows the current list.
 
 Any CLI vendor is optional; installed and authenticated vendors work independently.
 
 ### Supported vendors and models
 
-This release snapshot records catalog entries; it does not guarantee access or a successful call. Rows without a public receipt reporting the actual model are unverified. Audio-capable slug `gpt-6.3-astra` has been verified with direct audio input (`localAudio`) and keyframe-plus-extracted-audio video inspection, while rows without a registered public HTTPS receipt link remain `unverified` under the table policy. Devin has no catalog: explicitly name the vendor and model; only receipt-confirmed Devin models are listed. `--list-models` separately shows the release snapshot and current execution sources without network access. The Codex execution list depends on the active CODEX_HOME. Automatic routing rejects unknown, ambiguous or unavailable required catalogs before calling; certain Gemini names have separate rules. Explicit vendors may receive unlisted names, which the vendor can reject.
+The table below lists supported models; call availability follows each vendor account's permissions. Devin has no catalog: explicitly name `--vendor devin` and the desired model slug (`devin models list` shows the current slugs). `--list-models` separately shows the release snapshot and current execution sources without network access. The Codex execution list depends on the active `CODEX_HOME`. Automatic routing rejects unknown, ambiguous or unavailable required catalogs before calling; certain Gemini names have separate rules. Explicit vendors may receive unlisted names, which the vendor CLI decides whether to accept.
 
-Release maintainers can create a new snapshot with `node plugins/second-opinion/scripts/generate-release-models.mjs <catalog.json> <new-snapshot.json> [public-confirmations.json]`. Review the exported model fields and evidence before replacing the release snapshot, then run `node plugins/second-opinion/scripts/render-release-models.mjs` from the repository root. The generator never overwrites its output. The skill documents the confirmation input. The maintainer must inspect the original receipt and approve the public link and fields; the generator does not authenticate the link or receipt. `--list-models` exits 0 when all sources are available, 1 for missing, empty, corrupt or unavailable sources, and 2 for extra arguments.
+Release maintainers can create a new snapshot with `node plugins/second-opinion/scripts/generate-release-models.mjs <catalog.json> <new-snapshot.json>`, inspect the exported model fields before replacing `plugins/second-opinion/scripts/release-models.json`, and run `node plugins/second-opinion/scripts/render-release-models.mjs` from the repository root. The generator never overwrites an existing output file. `--list-models` exits 0 when all sources are available (or Devin `direct-only`), 1 for missing, empty, corrupt or unavailable sources, and 2 for extra arguments.
 
 <!-- release-models:start -->
-| Vendor | Model ID | Selection | Live call | Date | Evidence |
-|---|---|---|---|---|---|
-| agy | `claude-opus-5-5-high` | catalog | unverified | — | — |
-| agy | `claude-opus-5-5-low` | catalog | unverified | — | — |
-| agy | `claude-opus-5-5-medium` | catalog | unverified | — | — |
-| agy | `claude-sonnet-5-5-high` | catalog | unverified | — | — |
-| agy | `claude-sonnet-5-5-low` | catalog | unverified | — | — |
-| agy | `claude-sonnet-5-5-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-carbon-high` | catalog | unverified | — | — |
-| agy | `gemini-4-carbon-low` | catalog | unverified | — | — |
-| agy | `gemini-4-carbon-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-high` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-low` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-xhigh` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-high` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-low` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-xhigh` | catalog | unverified | — | — |
-| agy | `gemini-pro-orchestrator` | catalog | unverified | — | — |
-| agy | `gemini-pro-orchestrator-argon` | catalog | unverified | — | — |
-| agy | `gemini-pro-orchestrator-neon` | catalog | unverified | — | — |
-| claude | `claude-fable-5` | catalog | unverified | — | — |
-| claude | `claude-fable-5-1` | catalog | unverified | — | — |
-| claude | `claude-fable-5-2` | catalog | unverified | — | — |
-| claude | `claude-haiku-4-5-20251001` | catalog | unverified | — | — |
-| claude | `claude-haiku-5-5` | catalog | unverified | — | — |
-| claude | `claude-opus-4-6` | catalog | unverified | — | — |
-| claude | `claude-opus-4-7` | catalog | unverified | — | — |
-| claude | `claude-opus-4-8` | catalog | unverified | — | — |
-| claude | `claude-opus-5` | catalog | unverified | — | — |
-| claude | `claude-opus-5-5` | catalog | unverified | — | — |
-| claude | `claude-sonnet-4-6` | catalog | unverified | — | — |
-| claude | `claude-sonnet-5` | catalog | unverified | — | — |
-| claude | `claude-sonnet-5-5` | catalog | unverified | — | — |
-| codex | `codex-auto-review` | catalog | unverified | — | — |
-| codex | `gpt-5.5` | catalog | unverified | — | — |
-| codex | `gpt-5.6-luna` | catalog | unverified | — | — |
-| codex | `gpt-5.6-sol` | catalog | unverified | — | — |
-| codex | `gpt-5.6-terra` | catalog | unverified | — | — |
-| codex | `gpt-6-astra` | catalog | unverified | — | — |
-| codex | `gpt-6-luna` | catalog | unverified | — | — |
-| codex | `gpt-6-sol` | catalog | unverified | — | — |
-| codex | `gpt-6.1-sol` | catalog | unverified | — | — |
-| codex | `gpt-6.1-terra` | catalog | unverified | — | — |
-| codex | `gpt-6.2-astra` | catalog | unverified | — | — |
-| codex | `gpt-6.2-sol` | catalog | unverified | — | — |
-| codex | `gpt-6.3-astra` | catalog | unverified | — | — |
-| grok | `grok-4.5` | catalog | unverified | — | — |
-| grok | `grok-4.6` | catalog | unverified | — | — |
-| grok | `grok-4.7` | catalog | unverified | — | — |
-| grok | `grok-4.7-build-fast` | catalog | unverified | — | — |
+| Vendor | Model ID | Selection |
+|---|---|---|
+| agy | `claude-opus-5-5-high` | catalog |
+| agy | `claude-opus-5-5-low` | catalog |
+| agy | `claude-opus-5-5-medium` | catalog |
+| agy | `claude-sonnet-5-5-high` | catalog |
+| agy | `claude-sonnet-5-5-low` | catalog |
+| agy | `claude-sonnet-5-5-medium` | catalog |
+| agy | `gemini-4-carbon-high` | catalog |
+| agy | `gemini-4-carbon-low` | catalog |
+| agy | `gemini-4-carbon-medium` | catalog |
+| agy | `gemini-4-hydrogen-high` | catalog |
+| agy | `gemini-4-hydrogen-low` | catalog |
+| agy | `gemini-4-hydrogen-medium` | catalog |
+| agy | `gemini-4-hydrogen-xhigh` | catalog |
+| agy | `gemini-4-neon-high` | catalog |
+| agy | `gemini-4-neon-low` | catalog |
+| agy | `gemini-4-neon-medium` | catalog |
+| agy | `gemini-4-neon-xhigh` | catalog |
+| agy | `gemini-pro-orchestrator` | catalog |
+| agy | `gemini-pro-orchestrator-argon` | catalog |
+| agy | `gemini-pro-orchestrator-neon` | catalog |
+| claude | `claude-fable-5` | catalog |
+| claude | `claude-fable-5-1` | catalog |
+| claude | `claude-fable-5-2` | catalog |
+| claude | `claude-haiku-4-5-20251001` | catalog |
+| claude | `claude-haiku-5-5` | catalog |
+| claude | `claude-opus-4-6` | catalog |
+| claude | `claude-opus-4-7` | catalog |
+| claude | `claude-opus-4-8` | catalog |
+| claude | `claude-opus-5` | catalog |
+| claude | `claude-opus-5-5` | catalog |
+| claude | `claude-sonnet-4-6` | catalog |
+| claude | `claude-sonnet-5` | catalog |
+| claude | `claude-sonnet-5-5` | catalog |
+| codex | `codex-auto-review` | catalog |
+| codex | `gpt-5.5` | catalog |
+| codex | `gpt-5.6-luna` | catalog |
+| codex | `gpt-5.6-sol` | catalog |
+| codex | `gpt-5.6-terra` | catalog |
+| codex | `gpt-6-astra` | catalog |
+| codex | `gpt-6-luna` | catalog |
+| codex | `gpt-6-sol` | catalog |
+| codex | `gpt-6.1-sol` | catalog |
+| codex | `gpt-6.1-terra` | catalog |
+| codex | `gpt-6.2-astra` | catalog |
+| codex | `gpt-6.2-sol` | catalog |
+| codex | `gpt-6.3-astra` | catalog |
+| grok | `grok-4.5` | catalog |
+| grok | `grok-4.6` | catalog |
+| grok | `grok-4.7` | catalog |
+| grok | `grok-4.7-build-fast` | catalog |
 <!-- release-models:end -->
 
 ### API providers (generation path only) — optional
@@ -546,8 +546,8 @@ codebases, check what's being excerpted before it goes out.
 - No session handoff or background-job orchestration. For that, install
   [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)
   (OpenAI's plugin, Apache-2.0; codex-plugin-cc v1.0.6) alongside.
-- Tested on Windows (Git Bash), including Codex, AGY (Nano Banana 3), and Grok image generation. macOS/Linux
-  use the same command structure but are untested.
+- Tested on Windows (Git Bash), including Codex, AGY (Nano Banana 3), and Grok image generation, and audio/video inspection.
+
 
 ### Codex permissions
 

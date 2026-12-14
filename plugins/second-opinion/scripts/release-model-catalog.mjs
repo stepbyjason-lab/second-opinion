@@ -53,7 +53,7 @@ export function validateSnapshot(x) {
 export function renderTable(snapshot, language) {
   validateSnapshot(snapshot);
   const ko=language === 'ko';
-  return [ko ? '| 벤더 | 모델 ID | 선택 방식 | 실호출 상태 | 확인 날짜 | 근거 |' : '| Vendor | Model ID | Selection | Live call | Date | Evidence |', '|---|---|---|---|---|---|', ...snapshot.models.map(r => `| ${r.vendor} | \`${r.id}\` | ${r.selection} | ${r.status} | ${r.date ?? '—'} | ${r.evidence ? `[receipt](${r.evidence})` : '—'} |`)].join('\n');
+  return [ko ? '| 벤더 | 모델 ID | 선택 방식 |' : '| Vendor | Model ID | Selection |', '|---|---|---|', ...snapshot.models.map(r => `| ${r.vendor} | \`${r.id}\` | ${r.selection} |`)].join('\n');
 }
 function readJson(path) {
   try { return {value:JSON.parse(readFileSync(path,'utf8'))}; } catch(e) { return {status:e.code === 'ENOENT' ? 'missing' : 'corrupt'}; }

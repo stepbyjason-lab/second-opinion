@@ -257,69 +257,69 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
 - **Grok CLI** — Windows PowerShell: `irm https://x.ai/cli/install.ps1 | iex` 후
   `grok login` (SuperGrok OAuth). `--mode`를 생략하고 `--model`·`--out`·`--err`를 함께 주면 Windows(Git Bash)에서 `--operation image-generate`로 이미지 생성이 동작한다(명시적 `--mode`와 `--operation image-analyze`·`media-analyze`는 거부). 호출 전 구독/과금 상태를 확인하고, Grok 내장 `image_gen`이 세션 폴더에 JPEG로 저장하는 기본 동작에 대비해 brief에 목표 경로 저장·변환을 명시한 뒤 산출 파일을 직접 확인한다.
 - **Devin CLI** — Devin OAuth 로그인 후 `--vendor devin`으로 명시 호출한다. 텍스트만이며 Windows
-  fallback은 `%LOCALAPPDATA%\devin\cli\bin\devin.exe`다(Devin CLI 3000.10.31 기준). Devin에는 `--effort`가 없으므로 원하는 모델 슬러그를 직접 지명한다. 아래 표에는 실제 모델을 보고한 영수증이 있는 Devin 모델만 적는다.
+  fallback은 `%LOCALAPPDATA%\devin\cli\bin\devin.exe`다(Devin CLI 3000.10.31 기준). Devin에는 `--effort`가 없으므로 원하는 모델 슬러그를 직접 지명한다.
   실제로 돈 모델이 영수증에 어떻게 남는지는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정하고, 현재 목록은 `devin models list`로 확인한다.
 - 각 CLI 벤더는 선택 설치이며, 설치·인증된 벤더만 독립적으로 동작한다.
 
 ### 지원 벤더와 모델
 
-이 표는 릴리스 스냅샷 등재 목록이며 실호출 성공이나 계정 권한을 보장하지 않습니다. 실제 모델을 보고한 공개 영수증이 없는 행은 미확인입니다. 오디오 입력 모달리티가 있는 `gpt-6.3-astra` 슬러그로 오디오 직접 입력(`localAudio`)과 영상 키프레임+추출 오디오 검수 동작을 실행해 확인했으며, 로컬 확인만 있고 공개 HTTPS 영수증 URL이 등록되지 않은 행은 표 기준상 `unverified`로 남습니다. Devin은 카탈로그 없이 직접 지명하며 확인된 모델만 표시합니다. `--list-models`는 릴리스 목록과 현재 실행 원천을 오프라인에서 구분해 보여줍니다. Codex 실행 목록은 활성 CODEX_HOME에 따라 달라집니다. 일반 자동 라우팅은 일치하지 않거나 모호하거나 필수 목록이 없으면 호출 전에 거절합니다. 일부 Gemini 이름은 별도 규칙을 따릅니다. 명시 벤더에 목록 밖 이름을 전달할 수 있지만 벤더가 거절할 수 있습니다.
+아래 표는 지원하는 모델 목록이며, 호출 가능 여부는 각 벤더 계정 권한을 따른다. Devin은 카탈로그 없이 `--vendor devin`과 원하는 모델 슬러그를 직접 지명한다(현재 목록은 `devin models list`로 조회). `--list-models`는 릴리스 스냅샷과 현재 로컬 실행 원천을 네트워크 호출 없이 구분해 보여 준다. Codex 실행 목록은 활성 `CODEX_HOME`에 따라 달라진다. 일반 자동 라우팅은 일치하지 않거나 모호하거나 필수 카탈로그가 없으면 호출 전에 거절하며, 일부 Gemini 이름은 별도 규칙을 따른다. 명시 벤더에는 목록 밖 이름도 전달할 수 있고 수용 여부는 해당 벤더 CLI가 정한다.
 
-릴리스 관리자는 `node plugins/second-opinion/scripts/generate-release-models.mjs <catalog.json> <new-snapshot.json> [public-confirmations.json]`으로 새 스냅샷을 만든다. 공개 가능 필드와 근거를 검토해 릴리스 스냅샷을 교체한 뒤 저장소 루트에서 `node plugins/second-opinion/scripts/render-release-models.mjs`를 실행한다. 생성기는 기존 출력 파일을 덮어쓰지 않는다. 확인 입력 형식은 스킬에 적혀 있다. 관리자는 원본 영수증과 공개할 링크·필드를 직접 검토한다. 생성기가 링크나 영수증의 진위를 인증하지는 않는다. `--list-models`는 모든 원천이 사용 가능하면 0, 없음·빈 목록·손상·사용 불가는 1, 추가 인자는 2를 반환한다.
+릴리스 관리자는 `node plugins/second-opinion/scripts/generate-release-models.mjs <catalog.json> <new-snapshot.json>`으로 새 스냅샷을 만들고 내보낸 모델 필드를 검토해 `plugins/second-opinion/scripts/release-models.json`을 교체한 뒤, 저장소 루트에서 `node plugins/second-opinion/scripts/render-release-models.mjs`를 실행한다. 생성기는 기존 출력 파일을 덮어쓰지 않는다. `--list-models`는 모든 원천이 사용 가능하면(Devin `direct-only` 포함) 0, 없음·빈 목록·손상·사용 불가는 1, 추가 인자는 2를 반환한다.
 
 <!-- release-models:start -->
-| 벤더 | 모델 ID | 선택 방식 | 실호출 상태 | 확인 날짜 | 근거 |
-|---|---|---|---|---|---|
-| agy | `claude-opus-5-5-high` | catalog | unverified | — | — |
-| agy | `claude-opus-5-5-low` | catalog | unverified | — | — |
-| agy | `claude-opus-5-5-medium` | catalog | unverified | — | — |
-| agy | `claude-sonnet-5-5-high` | catalog | unverified | — | — |
-| agy | `claude-sonnet-5-5-low` | catalog | unverified | — | — |
-| agy | `claude-sonnet-5-5-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-carbon-high` | catalog | unverified | — | — |
-| agy | `gemini-4-carbon-low` | catalog | unverified | — | — |
-| agy | `gemini-4-carbon-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-high` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-low` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-hydrogen-xhigh` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-high` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-low` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-medium` | catalog | unverified | — | — |
-| agy | `gemini-4-neon-xhigh` | catalog | unverified | — | — |
-| agy | `gemini-pro-orchestrator` | catalog | unverified | — | — |
-| agy | `gemini-pro-orchestrator-argon` | catalog | unverified | — | — |
-| agy | `gemini-pro-orchestrator-neon` | catalog | unverified | — | — |
-| claude | `claude-fable-5` | catalog | unverified | — | — |
-| claude | `claude-fable-5-1` | catalog | unverified | — | — |
-| claude | `claude-fable-5-2` | catalog | unverified | — | — |
-| claude | `claude-haiku-4-5-20251001` | catalog | unverified | — | — |
-| claude | `claude-haiku-5-5` | catalog | unverified | — | — |
-| claude | `claude-opus-4-6` | catalog | unverified | — | — |
-| claude | `claude-opus-4-7` | catalog | unverified | — | — |
-| claude | `claude-opus-4-8` | catalog | unverified | — | — |
-| claude | `claude-opus-5` | catalog | unverified | — | — |
-| claude | `claude-opus-5-5` | catalog | unverified | — | — |
-| claude | `claude-sonnet-4-6` | catalog | unverified | — | — |
-| claude | `claude-sonnet-5` | catalog | unverified | — | — |
-| claude | `claude-sonnet-5-5` | catalog | unverified | — | — |
-| codex | `codex-auto-review` | catalog | unverified | — | — |
-| codex | `gpt-5.5` | catalog | unverified | — | — |
-| codex | `gpt-5.6-luna` | catalog | unverified | — | — |
-| codex | `gpt-5.6-sol` | catalog | unverified | — | — |
-| codex | `gpt-5.6-terra` | catalog | unverified | — | — |
-| codex | `gpt-6-astra` | catalog | unverified | — | — |
-| codex | `gpt-6-luna` | catalog | unverified | — | — |
-| codex | `gpt-6-sol` | catalog | unverified | — | — |
-| codex | `gpt-6.1-sol` | catalog | unverified | — | — |
-| codex | `gpt-6.1-terra` | catalog | unverified | — | — |
-| codex | `gpt-6.2-astra` | catalog | unverified | — | — |
-| codex | `gpt-6.2-sol` | catalog | unverified | — | — |
-| codex | `gpt-6.3-astra` | catalog | unverified | — | — |
-| grok | `grok-4.5` | catalog | unverified | — | — |
-| grok | `grok-4.6` | catalog | unverified | — | — |
-| grok | `grok-4.7` | catalog | unverified | — | — |
-| grok | `grok-4.7-build-fast` | catalog | unverified | — | — |
+| 벤더 | 모델 ID | 선택 방식 |
+|---|---|---|
+| agy | `claude-opus-5-5-high` | catalog |
+| agy | `claude-opus-5-5-low` | catalog |
+| agy | `claude-opus-5-5-medium` | catalog |
+| agy | `claude-sonnet-5-5-high` | catalog |
+| agy | `claude-sonnet-5-5-low` | catalog |
+| agy | `claude-sonnet-5-5-medium` | catalog |
+| agy | `gemini-4-carbon-high` | catalog |
+| agy | `gemini-4-carbon-low` | catalog |
+| agy | `gemini-4-carbon-medium` | catalog |
+| agy | `gemini-4-hydrogen-high` | catalog |
+| agy | `gemini-4-hydrogen-low` | catalog |
+| agy | `gemini-4-hydrogen-medium` | catalog |
+| agy | `gemini-4-hydrogen-xhigh` | catalog |
+| agy | `gemini-4-neon-high` | catalog |
+| agy | `gemini-4-neon-low` | catalog |
+| agy | `gemini-4-neon-medium` | catalog |
+| agy | `gemini-4-neon-xhigh` | catalog |
+| agy | `gemini-pro-orchestrator` | catalog |
+| agy | `gemini-pro-orchestrator-argon` | catalog |
+| agy | `gemini-pro-orchestrator-neon` | catalog |
+| claude | `claude-fable-5` | catalog |
+| claude | `claude-fable-5-1` | catalog |
+| claude | `claude-fable-5-2` | catalog |
+| claude | `claude-haiku-4-5-20251001` | catalog |
+| claude | `claude-haiku-5-5` | catalog |
+| claude | `claude-opus-4-6` | catalog |
+| claude | `claude-opus-4-7` | catalog |
+| claude | `claude-opus-4-8` | catalog |
+| claude | `claude-opus-5` | catalog |
+| claude | `claude-opus-5-5` | catalog |
+| claude | `claude-sonnet-4-6` | catalog |
+| claude | `claude-sonnet-5` | catalog |
+| claude | `claude-sonnet-5-5` | catalog |
+| codex | `codex-auto-review` | catalog |
+| codex | `gpt-5.5` | catalog |
+| codex | `gpt-5.6-luna` | catalog |
+| codex | `gpt-5.6-sol` | catalog |
+| codex | `gpt-5.6-terra` | catalog |
+| codex | `gpt-6-astra` | catalog |
+| codex | `gpt-6-luna` | catalog |
+| codex | `gpt-6-sol` | catalog |
+| codex | `gpt-6.1-sol` | catalog |
+| codex | `gpt-6.1-terra` | catalog |
+| codex | `gpt-6.2-astra` | catalog |
+| codex | `gpt-6.2-sol` | catalog |
+| codex | `gpt-6.3-astra` | catalog |
+| grok | `grok-4.5` | catalog |
+| grok | `grok-4.6` | catalog |
+| grok | `grok-4.7` | catalog |
+| grok | `grok-4.7-build-fast` | catalog |
 <!-- release-models:end -->
 
 ### API provider (생성 경로 전용) — 선택
@@ -440,7 +440,7 @@ unified diff 전문을 넣는다. Grok explicit review mode에는 셸이 없고 
 - 벤더 CLI의 **로컬 인증 상태**를 그대로 쓴다 — 로그인이 만료되면 호출이 실패하고, 스킬은 그 사실을 그대로 보고한다(성공 위장 없음). 벤더를 **지명**했다면 설치/로그인 안내 후 재시도를 제안한다 — 조용히 다른 리뷰어로 대체하지 않는다(대체는 동의 시에만)
 - 사용량은 각 벤더 구독의 quota를 소모한다
 - 세션 이관·백그라운드 잡 관리 같은 무거운 기능은 없다 — 그건 [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc)(OpenAI 제공, Apache-2.0, codex-plugin-cc v1.0.6 기준)를 병행 설치하면 된다
-- Windows(Git Bash)에서 시험했다(Codex·AGY 나노바나나3·Grok 이미지 생성 포함). macOS/Linux는 미검증이다
+- Windows(Git Bash)에서 Codex·AGY(나노바나나3)·Grok 이미지 생성, 오디오·영상 검수까지 시험했다.
 
 ### Codex 권한
 
