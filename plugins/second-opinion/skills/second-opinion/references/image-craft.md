@@ -57,7 +57,7 @@ blurry, low quality, distorted, extra fingers, watermark, cartoon, plastic skin,
 plastic skin, beauty filter` · UGC(의도적 불완전): `professional studio, perfect lighting` ·
 텍스트 포함: `gibberish text, distorted letters, melted typography`
 
-> ⚠ 일부 모델은 별도 negative prompt 매개변수가 없다(예: gpt-image-2). 그 경우 제외할 것을
+> ⚠ 일부 벤더·내장 이미지 도구는 별도 negative prompt 매개변수가 없다(예: Codex 내장 `image_gen`). 그 경우 제외할 것을
 > 프롬프트 본문에 짧게 적고(예: no watermark, no extra text) 원하는 모습은 긍정문으로 함께 묘사한다("sharp focus"). §12 참조.
 
 ## 7. 플랫폼별 종횡비

@@ -52,7 +52,7 @@ dispatcher가 stderr 마지막 16KB에서 이 문장의 도구 이름을 뽑아 
   쓸 수 있지만, 그 결과는 Antigravity 호스트의 Claude-family 의견으로 라벨링하고
   Claude Code host/runtime 검증으로 포장하지 말 것
 - Codex 불능 상태에서 GPT 계보의 제3 시각이 필요하면: **`"GPT-OSS 120B (Medium)"`**
-  (OpenAI 오픈웨이트, Antigravity 제공. AGY가 받는 라벨이 이 문자열로 정해져 있어 그대로 적는다). 단 Codex 본체의 대체가 아니라 추가
+  (OpenAI 오픈웨이트, Antigravity 제공. AGY가 받는 라벨이 이 문자열로 정해져 있어 그대로 적는다; 최신 카탈로그는 `dispatch.mjs --list-models`로 확인). 단 Codex 본체의 대체가 아니라 추가
   시각이며, 지명 벤더 무단 대체 금지 규칙은 그대로 적용된다(agy 1.1.5 기준)
 - **인증: Antigravity IDE 로그인을 공유** — App·CLI·IDE 확장이 하나의 인증 계층을 쓰므로 IDE에 로그인돼 있으면 agy 별도
   로그인이 필요 없다(agy 1.5.11 문서 기준). IDE가 없거나 응답 없이 exit 0이면 `agy` 1회 대화 실행(로그인) 안내
@@ -93,7 +93,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor agy --operation media-a
 
 ## 파일 산출물 과업 — 이미지 생성
 
-실제 백엔드 이미지 모델 ID는 `gemini-nano-banana-3`(나노바나나3)이다. 이는 `12-10 11:09` `image-generator` 호출 때 Google 서버가 돌려준 `503` 오류 원문에 찍힌 모델 ID에 근거하며, 앱 화면 배지에는 「Neon Banana」로 표시된다.
+실제 백엔드 이미지 모델 ID는 `gemini-nano-banana-3`(나노바나나3)이고, 앱 화면 배지에는 「Neon Banana」로 표시된다.
 
 이미지 생성 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로 프롬프트를 채운다. AGY CLI stdout과 디스패처 영수증의 `model`은 호출로 넘긴 Gemini 모델 ID를 기록할 뿐 백엔드 이미지 모델 ID(`gemini-nano-banana-3`)를 따로 보고하지 않는다(`--mode`는 생략하고 산출 파일 존재와 내용을 직접 확인한다).
 

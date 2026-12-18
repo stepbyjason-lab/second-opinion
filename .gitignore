@@ -6,3 +6,6 @@ dist/
 .env
 .env.*
 !.env.*.sample
+
+# 로컬 gstack 도구 실행 리포트/상태 디렉터리 (추적 및 공개 배포 제외)
+.gstack/
