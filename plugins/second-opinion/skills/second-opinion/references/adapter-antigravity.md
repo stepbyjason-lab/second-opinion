@@ -51,9 +51,6 @@ dispatcher가 stderr 마지막 16KB에서 이 문장의 도구 이름을 뽑아 
   벤더로 교차 검증했다는 증거가 아니다. 사용자가 Claude-family 고추론 렌즈를 명시하면
   쓸 수 있지만, 그 결과는 Antigravity 호스트의 Claude-family 의견으로 라벨링하고
   Claude Code host/runtime 검증으로 포장하지 말 것
-- Codex 불능 상태에서 GPT 계보의 제3 시각이 필요하면: **`"GPT-OSS 120B (Medium)"`**
-  (OpenAI 오픈웨이트, Antigravity 제공. AGY가 받는 라벨이 이 문자열로 정해져 있어 그대로 적는다; 최신 카탈로그는 `dispatch.mjs --list-models`로 확인). 단 Codex 본체의 대체가 아니라 추가
-  시각이며, 지명 벤더 무단 대체 금지 규칙은 그대로 적용된다(agy 1.1.5 기준)
 - **인증: Antigravity IDE 로그인을 공유** — App·CLI·IDE 확장이 하나의 인증 계층을 쓰므로 IDE에 로그인돼 있으면 agy 별도
   로그인이 필요 없다(agy 1.5.11 문서 기준). IDE가 없거나 응답 없이 exit 0이면 `agy` 1회 대화 실행(로그인) 안내
 
