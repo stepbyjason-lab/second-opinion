@@ -62,7 +62,7 @@ function providerConfig(provider, model, env) {
       code: "unsupported_provider",
       failureClass: "unknown-vendor",
       failureActor: "caller",
-      remedy: `Choose one provider from: ${[...Object.keys(HTTP_PROVIDERS), ...SUBSCRIPTION_PROVIDERS].filter((name) => name !== "claude" && name !== "agy").join(", ")}.`,
+      remedy: `Choose one provider from: ${[...Object.keys(HTTP_PROVIDERS), ...SUBSCRIPTION_PROVIDERS].filter((name) => name !== "github_models" && name !== "claude" && name !== "agy").join(", ")}.`,
     });
   }
   const apiKey = String(env[definition.key] ?? "").trim();

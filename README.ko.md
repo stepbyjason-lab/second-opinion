@@ -333,7 +333,7 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
 ### API provider (생성 경로 전용) — 선택
 
 위 CLI 벤더는 각 CLI가 자체 로그인을 쓰므로 이 디스패처에 **키를 줄 필요가 없다**(Codex의 API 키 로그인은 CLI가 따로 관리한다). 아래 표의 키는 `--request-json`의
-**API transport**에만 쓰인다 — HTTP provider 하나에 직접 붙는 경로다. 6종을 지원한다.
+**API transport**에만 쓰인다 — HTTP provider 하나에 직접 붙는 경로다. 5종을 지원한다.
 
 | provider | 키 변수 | 기본 base URL |
 |---|---|---|
@@ -341,7 +341,6 @@ HTTP 실패 response와 raw 영수증은 실패한 호출의 마지막 시도 `r
 | NVIDIA NIM | `NVIDIA_NIM_API_KEY` | `https://integrate.api.nvidia.com/v1` |
 | Gemini (AI Studio) | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta` |
 | Mistral | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
-| GitHub Models | `GITHUB_MODELS_API_KEY` | `https://models.github.ai/inference` |
 | Zhipu (Z.ai / GLM) | `ZHIPU_API_KEY` | `https://api.z.ai/api/paas/v4` |
 
 provider마다 `<PROVIDER>_BASE_URL`도 받으며 모델은 항상 요청 JSON에서 온다. base URL

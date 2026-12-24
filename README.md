@@ -424,7 +424,7 @@ Release maintainers can create a new snapshot with `node plugins/second-opinion/
 The CLI vendors above take no key from this plugin; each CLI carries its own login (for Codex that
 can be an API key, which Codex itself manages). The variables below matter only for the
 **API transport** of `--request-json`, which contacts one HTTP provider
-directly. Six are supported:
+directly. Five are supported:
 
 | Provider | Key variable | Default base URL |
 |---|---|---|
@@ -432,7 +432,6 @@ directly. Six are supported:
 | NVIDIA NIM | `NVIDIA_NIM_API_KEY` | `https://integrate.api.nvidia.com/v1` |
 | Gemini (AI Studio) | `GEMINI_API_KEY` | `https://generativelanguage.googleapis.com/v1beta` |
 | Mistral | `MISTRAL_API_KEY` | `https://api.mistral.ai/v1` |
-| GitHub Models | `GITHUB_MODELS_API_KEY` | `https://models.github.ai/inference` |
 | Zhipu (Z.ai / GLM) | `ZHIPU_API_KEY` | `https://api.z.ai/api/paas/v4` |
 
 Each provider also accepts `<PROVIDER>_BASE_URL`. The model always comes from the request

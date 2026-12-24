@@ -6,6 +6,8 @@
 
 ## Unreleased
 
+- 공개 문서(README 한·영, `.env.local.sample`)와 지원하지 않는 provider 오류의 안내 목록에서 GitHub Models를 뺐다.
+
 ## 0.9.31 — 2026-12-24
 
 - `--request-json`의 `claude`·`agy` provider는 지원하지 않는다. 시작 전에 `unsupported-capability`로 거절하고 `--vendor` 일반 호출을 안내한다. 이전에도 모든 호출이 실패했다.
