@@ -7,6 +7,7 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { AGY_NATIVE_READONLY_PROFILE, CODEX_AUDIO_DISCLOSURE, CODEX_VIDEO_DISCLOSURE, DISPATCH_MODES, OPERATIONS, VENDORS, reviewerShellDenyRules } from "./vendor-policy.mjs";
+import { NO_ISOLATION_NOTICE } from "./core/constants.mjs";
 
 // Shared parser/help/portable boundary prevents divergent acceptance. The token
 // length limit is exported for the same reason the count is: the parser rejects
@@ -162,6 +163,7 @@ function vendorDenialRecord(value) {
 
 const MEDIA_INSPECTION_MODES = new Set(["video-keyframes-audio", "native-audio"]);
 const MEDIA_INSPECTION_DISCLOSURES = new Set([CODEX_VIDEO_DISCLOSURE, CODEX_AUDIO_DISCLOSURE]);
+const ISOLATION_NOTICES = new Set([NO_ISOLATION_NOTICE]);
 function mediaInspectionRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
   if (Object.keys(value).some((key) => !["mode", "disclosure", "keyframesExtracted", "audioAttached"].includes(key))) invalid();
@@ -284,6 +286,7 @@ export function buildPortableReceipt(
   permissionMode = null,
   vendorDenial = null,
   mediaInspection = null,
+  isolationNotice = null,
 ) {
   const timestamp = string(ts, { max: 32 });
   try { if (new Date(timestamp).toISOString() !== timestamp) invalid(); } catch { invalid(); }
@@ -333,6 +336,7 @@ export function buildPortableReceipt(
     ...(permissionMode ? { permissionMode: permissionModeRecord(permissionMode) } : {}),
     ...(vendorDenial ? { vendorDenial: vendorDenialRecord(vendorDenial) } : {}),
     ...(mediaInspection ? { mediaInspection: mediaInspectionRecord(mediaInspection) } : {}),
+    ...(isolationNotice ? { isolationNotice: label(isolationNotice, ISOLATION_NOTICES) } : {}),
     attempts: attemptsValue,
     attemptWaitsMs: waitValues,
     successfulAttempt: successfulAttemptValue,

@@ -26,7 +26,7 @@ Devin에는 effort 인자가 없다. **effort는 슬러그 끝으로 고른다**
 | `swe-2-high` | high | Free · 262K context |
 | `swe-2-medium` | medium | Free · 262K context |
 | `swe-2-max` | max | Free · 262K context |
-| `swe` | high | 별칭이며 `SWE-2 High`로 돈다. 실호출 영수증에 남는 모델 이름과 측정 결과는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절 |
+| `swe` | high | 별칭이며 `SWE-2 High`로 돈다. 영수증의 모델 이름을 읽는 법은 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절 |
 
 - 무엇이 실제로 돌았는지 영수증이 어떻게 보여 주는지(그 값의 한계와 비는 경우 포함)는 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다.
   영수증 `model`은 호출자가 준 문자열이다(`--model`을 생략하면 `null`). 환경변수 비밀값과 겹치는 부분은 `[REDACTED]`로 가려지고, portable 영수증은 길이(1,024자)·문자 검사에 걸린 값을 `null`로 기록한다.

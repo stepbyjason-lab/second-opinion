@@ -98,15 +98,15 @@ test("R033-H18 existing four-vendor argv fixtures remain byte-identical", () => 
   const fixtures = [
     {
       options: { vendor: "codex", operation: "text", model: "gpt model \"quoted\"", effort: "high", inputs: [], isGitRepo: false, cwd: root },
-      argv: ["exec", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"],
+      argv: ["exec", "-c", "approval_policy=\"never\"", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"],
     },
     {
       options: { vendor: "codex", operation: "image-analyze", model: "gpt model \"quoted\"", effort: "high", inputs: [image], isGitRepo: false, cwd: root },
-      argv: ["exec", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-i", image, "-"],
+      argv: ["exec", "-c", "approval_policy=\"never\"", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-i", image, "-"],
     },
     {
       options: { vendor: "codex", operation: "image-generate", model: "gpt model \"quoted\"", effort: "high", inputs: [], isGitRepo: false, cwd: root },
-      argv: ["exec", "-s", "workspace-write", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"],
+      argv: ["exec", "-c", "approval_policy=\"never\"", "-s", "workspace-write", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"],
     },
     {
       options: { vendor: "agy", operation: "text", model: "Gemini 3.5 Flash (High)", inputs: [], timeout: 1234, cwd: root },
@@ -1350,9 +1350,10 @@ test("H-1/H-2 receipts place requested and executed evidence side by side", asyn
   const apiRow = rows(apiRaw)[0];
   assert.deepEqual(
     Object.keys(apiRow).filter((key) => key !== "retryAfter").sort(),
-    Object.keys(cliRow).sort(),
+    Object.keys(cliRow).filter((key) => key !== "isolationNotice").sort(),
     "the API-only Retry-After observation must not change CLI receipt schemas",
   );
+  assert.equal(cliRow.isolationNotice, "격리 없음");
   assert.equal(Object.hasOwn(cliRow, "retryAfter"), false);
   assert.deepEqual(apiRow.retryAfter, { observed: false, value: null });
   assert.equal(apiRow.executable, null);

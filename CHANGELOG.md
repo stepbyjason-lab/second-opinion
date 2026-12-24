@@ -6,6 +6,17 @@
 
 ## Unreleased
 
+## 0.9.31 — 2026-12-24
+
+- `--request-json`의 `claude`·`agy` provider는 지원하지 않는다. 시작 전에 `unsupported-capability`로 거절하고 `--vendor` 일반 호출을 안내한다. 이전에도 모든 호출이 실패했다.
+- NTFS의 큰 파일 ID가 숫자 반올림으로 겹쳐 서로 다른 두 파일을 같은 파일로 보던 결함을 고쳤다. 멀쩡한 호출이 exit 2로 거절되거나 영수증 행이 빠지거나 작업 트리 관측에서 파일이 제외될 수 있었다(0.9.30에도 있었다).
+- 생성 경로의 단독 진입점 `scripts/generation-dispatch.mjs --request-json <파일> --response-json <파일>`를 추가했다(`dispatch.mjs --request-json`과 같은 계약).
+- `provider-probe.mjs`는 `codex`·`grok` provider를 받으면 실제 CLI를 띄운다(사용량이 든다. `claude`·`agy`는 시작 전에 거절한다). 0.9.30은 전송 없이 `unsupported-capability`로 실패했다.
+- `--dry-run`의 `stdinMode`는 Grok·Devin·Codex 오디오·영상에서 `none`이다(0.9.30은 항상 `brief-file`).
+- 디스패처를 `core/`·`adapters/`·`generation/`·`operations/` 모듈로 분리했다.
+- `--expect-output`·`--expect-output-file`은 저자 본문에서 앞뒤 공백을 뺀 한 줄이 token과 정확히 같거나 백틱 한 쌍으로 감싼 token일 때만 센다. 문장 속 언급·부정문·목록·같은 줄의 다른 글자는 세지 않는다. 모든 token의 기본 판정이며 opt-in 인자는 없다. Claude는 검증된 JSON의 `result`, Grok은 `text`만 검사해 도구 결과·다시 흘러나온 입력을 제외하고, Codex·AGY·Devin은 plain 답변 stdout(Codex `app-server`는 추출된 최종 응답 텍스트)을 쓴다. 표시가 없으면 raw output을 보존하고 exit 4·`missing`이며, 본문에 언급만 된 이름은 stderr의 `mentioned without marker line`으로 따로 알린다. 영수증 status 값 집합·무토큰 호출은 유지한다. 숨은 토큰 읽기 검사 brief에는 토큰을 한 줄로 내라고 적는다.
+- Codex 비대화형 `exec`·`app-server` 호출에 `-c approval_policy="never"`(및 `thread/start` `approvalPolicy: "never"`)를 호출 단위로 주입하고, 직접 `run()`의 `null`·빈 문자열·오타 등 비유효 `mode`를 exit 2(`invalid_mode`)로 거절한다(raw `requestedMode`는 문자열 정규화, portable은 `"invalid"` 기록). `--mode`를 생략하고 호스트·호출자 격리 축이 하나도 활성화되지 않았을 때만 stderr `[dispatch] 격리 없음` 한 줄과 raw·portable 영수증 `isolationNotice: "격리 없음"`을 기록한다.
+
 ## 0.9.30 — 2026-12-15
 
 - **3벤더 구독 CLI 이미지 생성 통합 옵션 5종(`--aspect-ratio`·`--background`·`--input`·`--image-out`·`--count`) 및 사전 거절**: `--operation image-generate`(Codex·AGY·Grok)에 벤더별 내장 도구 스키마와 일치하는 다섯 옵션을 추가했다. `--aspect-ratio`는 AGY 7종(`1:1`·`2:3`·`3:2`·`3:4`·`4:3`·`9:16`·`16:9`, 생략 시 `1:1`), Grok 14종(`1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`2:1`·`1:2`·`19.5:9`·`9:19.5`·`20:9`·`9:20`·`auto`, 생략 시 `auto`), Codex 8종(`1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`auto`, 생략 시 `auto`)을 받고, `--background`(`transparent`·`opaque`·`auto`)는 내장 `transparent_background`를 지원하는 Codex에서만 허용한다. `--input`은 `image-generate`에서도 참고·편집 이미지(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 50MB 이하; Codex 최대 5장, Grok·AGY 최대 3장)를 받으며 AGY에는 입력·출력 부모 폴더를 `--add-dir`에 자동 결속하고 Grok(`--add-dir` 미지원, `--cwd` 세션 전용)과 Codex에는 각각 내장 `image_edit` 및 `referenced_image_paths` 제어 블록으로 전달한다(옵션 없는 기존 `image-generate` argv는 그대로 유지). `--image-out`은 목표 파일 경로(`--count 2..4`이면 `<stem>-1<ext>`..`<stem>-N<ext>`)를 지정하고 입출력·영수증 경로 충돌 및 `transparent` + JPEG 모순을 막는다. `--count`(`1..4`)는 Grok에서 1회 실행 내 병렬 도구 호출로, Codex·AGY에서 디스패처 내부 순차 반복 호출로 동작한다. 미지원 벤더·옵션·값·장수는 모두 spawn 전 `exit 2`로 거절하고 허용 목록을 stderr로 안내한다.

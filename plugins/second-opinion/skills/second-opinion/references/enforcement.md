@@ -23,7 +23,7 @@ PreToolUse 훅은 stdin으로 JSON을 받는다:
 
 ```js
 // your-project/.claude/hooks/block-direct-vendor.mjs
-import { detectDirectInference } from "./detect-vendor.mjs";  // (3)에서 복사한 탐지 로직 — `detectDirectInference`와 그 의존 상수·보조 함수·`basename` import를 함께 복사하고 이 이름으로 export
+import { detectDirectInference } from "./detect-vendor.mjs";  // (3)에서 복사한 탐지 로직 — `detectDirectInference`라는 이름으로 export
 let raw = ""; for await (const c of process.stdin) raw += c;
 let cmd = "";
 try { cmd = JSON.parse(raw)?.tool_input?.command ?? ""; }
@@ -54,9 +54,9 @@ process.exit(0);
 
 ### 3. 탐지 로직 — 복사해서 쓴다 (import 아님)
 
-탐지 참조 구현은 `scripts/vendor-policy.mjs`의 `detectDirectInference(command)`다. 모델은 **default-deny**다 — codex/agy/grok 실행 자체를 기본 차단하고, 관리 서브커맨드(`login`·`--version`·`models` 등)와 `--help`/`--version` 같은 정보 조회는 통과시킨다. 어느 조합이 통과하는지는 그 함수가 정본이다. codex는 bare 호출·`review`·`resume`·`fork`·추론전용 플래그(`-m`/`-i` 등)로도 추론을 돌리므로 이 진입점도 차단 대상이다. Grok은 `$grok`/`${grok}` 변수형과 `--prompt-file` 추론도 같은 default-deny다. 셸 구분자·투명 wrapper(`timeout`·`env` 등)·셸 wrapper(`bash -lc`·`cmd /c`·`powershell -Command`) 재귀·패키지 러너(`npx`·`pnpm exec` 등)·heredoc 본문 제외·`codex sandbox`/`codex cloud exec` 커맨드 캐리어까지 판정해 벤더명 또는 null을 돌려준다. 다만 `codex sandbox linux -- codex exec -`처럼 플랫폼 하위 명령이 `sandbox` 바로 뒤에 오면 그 토큰을 실행 명령으로 읽어 안쪽 `codex`까지 가지 못하고 null을 돌려준다.
+탐지 참조 구현은 `scripts/core/enforcement.mjs`와 어댑터 선언(`scripts/adapters/codex.mjs`·`scripts/adapters/agy.mjs`·`scripts/adapters/grok.mjs`)이며, `scripts/vendor-policy.mjs`가 이를 묶은 `detectDirectInference(command)`를 re-export한다. 모델은 **default-deny**다 — codex/agy/grok 실행 자체를 기본 차단하고, 관리 서브커맨드(`login`·`--version`·`models` 등)와 `--help`/`--version` 같은 정보 조회는 통과시킨다. 어느 조합이 통과하는지는 그 함수가 정본이다. codex는 bare 호출·`review`·`resume`·`fork`·추론전용 플래그(`-m`/`-i` 등)로도 추론을 돌리므로 이 진입점도 차단 대상이다. Grok은 `$grok`/`${grok}` 변수형과 `--prompt-file` 추론도 같은 default-deny다. 셸 구분자·투명 wrapper(`timeout`·`env` 등)·셸 wrapper(`bash -lc`·`cmd /c`·`powershell -Command`) 재귀·패키지 러너(`npx`·`pnpm exec` 등)·heredoc 본문 제외·`codex sandbox`/`codex cloud exec` 커맨드 캐리어까지 판정해 벤더명 또는 null을 돌려준다. 다만 `codex sandbox linux -- codex exec -`처럼 플랫폼 하위 명령이 `sandbox` 바로 뒤에 오면 그 토큰을 실행 명령으로 읽어 안쪽 `codex`까지 가지 못하고 null을 돌려준다.
 
-**그 파일을 직접 import하지 말 것.** 플러그인은 호스트가 버전별 캐시 경로(예: Claude Code는 `~/.claude/plugins/cache/second-opinion/second-opinion/<버전>/scripts/vendor-policy.mjs`)에 설치하므로 버전이 오르면 그 경로가 깨질 수 있다. 대신 `detectDirectInference`와 그것이 쓰는 상수·보조 함수(`stripHeredocBodies`·`tokenizeShell`·`detectSegment` 등)·`basename` import까지 **네 레포로 복사**해(위 예시의 `./detect-vendor.mjs`, 같은 함수명 유지) 직접 관리하라.
+**그 파일을 직접 import하지 말 것.** 플러그인은 호스트가 버전별 캐시 경로(예: Claude Code는 `~/.claude/plugins/cache/second-opinion/second-opinion/<버전>/scripts/vendor-policy.mjs`)에 설치하므로 버전이 오르면 그 경로가 깨질 수 있다. 대신 `scripts/core/enforcement.mjs` 전체와 세 어댑터의 `CODEX_ENFORCEMENT_SPEC`·`AGY_ENFORCEMENT_SPEC`·`GROK_ENFORCEMENT_SPEC`(그 선언이 쓰는 상수·함수 포함)을 **네 레포로 복사**하고, `export const detectDirectInference = createDirectInferenceDetector(() => [세 spec]);`로 묶어(위 예시의 `./detect-vendor.mjs`) 직접 관리하라.
 
 ### 4. 한계 (공시)
 

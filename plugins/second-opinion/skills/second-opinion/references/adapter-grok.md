@@ -127,7 +127,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation image-
 
 ## 모델
 
-예시는 `--model grok --effort medium`을 쓴다. 버전 없는 `grok`은 `grok models` 카탈로그의 최신 모델로 풀리도록 되어 있고, 규칙은 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다. 어느 ID로 풀렸는지는 `--dry-run`의 `modelRequested`→`model`과 영수증 `model`로 확인한다. 반환된 `modelUsage` 키 중 요청 모델과 맞는 키가 하나 이상 있어야 귀속으로 인정하며, 키 이름을 맞추는 규칙도 정본 절이 정한다.
+예시는 `--model grok --effort medium`을 쓴다. 버전 없는 `grok`은 `grok models` 카탈로그의 최신 모델로 풀리도록 되어 있고, 규칙은 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다. 어느 ID로 풀렸는지는 `--dry-run`의 `modelRequested`→`model`과 영수증 `model`로 확인한다. 반환된 `modelUsage` 키 중 요청 모델과 맞는 키가 하나 이상 있어야 귀속으로 인정한다.
 `--vendor`를 생략한 자동 라우팅은 카탈로그에 맞는 모델이 없으면 거절한다(exit 2). `--vendor grok`을 명시하면 이름이 Grok CLI에 쓴 그대로 갈 수 있다. 디스패처가 그 모델을 호출 전에 막지는 않으며, 받아들일지는 Grok CLI가 정한다.
 
 ## 복구

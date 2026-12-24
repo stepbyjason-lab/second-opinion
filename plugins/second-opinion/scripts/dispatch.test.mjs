@@ -8,6 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { pbkdf2 } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { sameFileIdentity } from "./core/io-guards.mjs";
 import {
   AGY_NATIVE_READONLY_PROFILE,
   CODEX_AUDIO_DISCLOSURE,
@@ -433,7 +434,7 @@ test("P0 generation redaction survives spaced keys, overlapping keys, the stack 
 });
 
 // 0.9.28 security patch, new approach (generated cases). Every exit in
-// .handoff/r036-0927-fix/sec-0928/exits.md is checked: the thrown error (E1), the
+// the failure path is checked: the thrown error (E1), the
 // response file (E2), the stderr line (E3), and both receipts (E4). Keys overlap
 // (contained, partial, adjacent), differ in inner whitespace, and sit in message,
 // remedy and Retry-After, including across the 300-character cut.
@@ -686,7 +687,7 @@ test("attribution evidence, not usage alone, gates generation success", async ()
 
   await assert.rejects(
     dispatchGeneration({
-      schema_version: 1, operation: "generate", provider: "agy", model: "fixture-model", user: "u", max_retries: 0,
+      schema_version: 1, operation: "generate", provider: "codex", model: "fixture-model", user: "u", max_retries: 0,
     }, { env: {}, subscriptionAdapter: async () => ({ text: "unattributed", model: null, usage: null }) }),
     (error) => error.failureClass === "attribution-unavailable",
   );
@@ -822,7 +823,7 @@ test("generation help and documentation teach the repaired safety contracts", ()
     encoding: "utf8", shell: false, windowsHide: true,
   });
   assert.equal(probeHelp.status, 0, probeHelp.stderr);
-  assert.match(probeHelp.stdout, /64-token, zero-retry request through/);
+  assert.match(probeHelp.stdout, /zero-retry request through/);
   assert.match(probeHelp.stdout, /printed and not retained/);
 });
 
@@ -880,12 +881,12 @@ test("skill resolves the catalog path directly before declaring it missing", () 
   assert.match(skill, /검색 결과가 비었다는 이유만으로 설치 누락이나 카탈로그 오류라고 단정하지 않는다/);
 });
 
-test("0.9.30 public help and documentation describe cache-first ranked routing", () => {
+test("0.9.31 public help and documentation describe cache-first ranked routing", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
   const publicReadmeUrls = [new URL("../../../README.md", import.meta.url), new URL("../../../README.ko.md", import.meta.url)];
   const publicReadmes = publicReadmeUrls.filter((url) => existsSync(url)).map((url) => readFileSync(url, "utf8"));
-  assert.equal(plugin.version, "0.9.30");
+  assert.equal(plugin.version, "0.9.31");
   assert.ok(publicReadmes.length === 0 || publicReadmes.length === 2, "public snapshot must carry both README files");
   // Derived from plugin.json rather than written out again: the literal was a
   // third place a release had to edit, and a bump that missed it failed here
@@ -978,11 +979,11 @@ test("dispatch runs its main module guard through a junction or symlink", (t) =>
 // Hand-written literal fixtures copied from contract section 4. Never generate these from the builder.
 const FIXTURES = [
   { vendor: "codex", operation: "text", model: "gpt model \"quoted\"", effort: "high", inputs: [], isGitRepo: false, cwd: root,
-    argv: ["exec", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"] },
+    argv: ["exec", "-c", "approval_policy=\"never\"", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"] },
   { vendor: "codex", operation: "image-analyze", model: "gpt model \"quoted\"", effort: "high", inputs: [input1, input2], isGitRepo: false, cwd: root,
-    argv: ["exec", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-i", input1, "-i", input2, "-"] },
+    argv: ["exec", "-c", "approval_policy=\"never\"", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-i", input1, "-i", input2, "-"] },
   { vendor: "codex", operation: "image-generate", model: "gpt model \"quoted\"", effort: "high", inputs: [], isGitRepo: false, cwd: root,
-    argv: ["exec", "-s", "workspace-write", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"] },
+    argv: ["exec", "-c", "approval_policy=\"never\"", "-s", "workspace-write", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"] },
   // agy carries our timeout into its own --print-timeout (default 5m0s would
   // otherwise kill long jobs with exit 1 before the dispatcher acts). 1234 is
   // deliberately not the dispatcher default, so a passing fixture proves the
@@ -1044,7 +1045,7 @@ const MODE_FIXTURES = [
     effort: "high", inputs: [], isGitRepo: false, cwd: root,
     effectiveMode: "review",
     inputProfile: "none",
-    argv: ["exec", "review", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"],
+    argv: ["exec", "review", "-c", "approval_policy=\"never\"", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "--skip-git-repo-check", "-m", "gpt model \"quoted\"", "-c", "model_reasoning_effort=\"high\"", "-"],
   },
   {
     vendor: "grok", operation: "text", mode: "plan", model: "grok-4.6",
@@ -1271,10 +1272,10 @@ test("Devin config-hook unit: each configured name returns a block reason; remov
   }
 });
 
-test("the 0.9.30 plugin bundle carries every Devin runtime and adapter asset", () => {
+test("the 0.9.31 plugin bundle carries every Devin runtime and adapter asset", () => {
   const plugin = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const marketplace = JSON.parse(readFileSync(new URL("../../../.claude-plugin/marketplace.json", import.meta.url), "utf8"));
-  assert.equal(plugin.version, "0.9.30");
+  assert.equal(plugin.version, "0.9.31");
   assert.match(plugin.description, /Devin/);
   assert.match(marketplace.plugins.find(({ name }) => name === "second-opinion")?.description ?? "", /Grok, Devin/);
   for (const asset of [
@@ -1886,7 +1887,7 @@ test("AGY explicit modes compose the native-readonly profile while every other i
 test("codex omits --skip-git-repo-check inside a git work tree", () => {
   const inTree = buildVendorArgv({ vendor: "codex", operation: "text", model: "m", effort: "high", inputs: [], isGitRepo: true });
   assert.equal(inTree.includes("--skip-git-repo-check"), false);
-  assert.deepEqual(inTree, ["exec", "-m", "m", "-c", "model_reasoning_effort=\"high\"", "-"]);
+  assert.deepEqual(inTree, ["exec", "-c", "approval_policy=\"never\"", "-m", "m", "-c", "model_reasoning_effort=\"high\"", "-"]);
 });
 
 function modelCache(entries, raw) {
@@ -3091,7 +3092,7 @@ test("Codex CLI dry-run separates requested shorthand from the normalized execut
   const value = JSON.parse(stdout.value());
   assert.equal(value.modelRequested, "luna@high");
   assert.equal(value.model, "gpt-5.6-luna");
-  assert.deepEqual(value.argv, ["exec", "review", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "--skip-git-repo-check", "-m", "gpt-5.6-luna", "-c", "model_reasoning_effort=\"high\"", "-"]);
+  assert.deepEqual(value.argv, ["exec", "review", "-c", "approval_policy=\"never\"", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "--skip-git-repo-check", "-m", "gpt-5.6-luna", "-c", "model_reasoning_effort=\"high\"", "-"]);
 
   const explicit = parseCli(
     ["--vendor", "codex", "--operation", "text", "--brief", brief, "--model", "luna@high", "--effort", "xhigh"],
@@ -3279,7 +3280,7 @@ test("unsupported and ambiguous CLI inputs exit 2", async () => {
 
 function claudeResult({
   model = "claude-opus-4-8[1m]",
-  result = "P0/P1: NONE",
+  result = "P0/P1:\nNONE",
   isError = false,
   auxiliaryModel = null,
   auxiliaryOutputTokens = 0,
@@ -4423,7 +4424,7 @@ test("opt-in receipt appends typed JSONL for dry-run and invoked children", asyn
   assert.equal(dryRun.invoked, false);
   assert.equal(completed.invoked, true);
   for (const row of [dryRun, completed]) {
-    assert.deepEqual(Object.keys(row).sort(), ["argv", "attemptWaitsMs", "attempts", "completionTokenLimit", "cwd", "durationSec", "effectiveMode", "effort", "effortRequested", "errPath", "executable", "exit", "failureActor", "failureClass", "finishReason", "finish_reason", "incomplete_details", "inputProfile", "invoked", "hostIsolation", "lensId", "model", "modelReported", "modelRequested", "operation", "expectedTotal", "outPath", "outputCheckStatus", "outputChecks", "pid", "promptBytes", "promptSource", "provider", "remedy", "requestedMode", "schemaVersion", "successfulAttempt", "transport", "truncatedSuspected", "ts", "vendor", "vendorUsage", "vendorUsageStatus"].sort());
+    assert.deepEqual(Object.keys(row).sort(), ["argv", "attemptWaitsMs", "attempts", "completionTokenLimit", "cwd", "durationSec", "effectiveMode", "effort", "effortRequested", "errPath", "executable", "exit", "failureActor", "failureClass", "finishReason", "finish_reason", "incomplete_details", "inputProfile", "invoked", "hostIsolation", "isolationNotice", "lensId", "model", "modelReported", "modelRequested", "operation", "expectedTotal", "outPath", "outputCheckStatus", "outputChecks", "pid", "promptBytes", "promptSource", "provider", "remedy", "requestedMode", "schemaVersion", "successfulAttempt", "transport", "truncatedSuspected", "ts", "vendor", "vendorUsage", "vendorUsageStatus"].sort());
     assert.equal(row.schemaVersion, 1);
     assert.equal(row.vendor, "codex");
     assert.equal(row.transport, "cli");
@@ -4434,7 +4435,8 @@ test("opt-in receipt appends typed JSONL for dry-run and invoked children", asyn
     assert.equal(row.effectiveMode, "default");
     // The receipt must carry what was actually set, so a reader can tell an
     // isolated review from a contaminated one without trusting the caller.
-    assert.deepEqual(row.hostIsolation, { argv: [], env: [] });
+    assert.deepEqual(row.hostIsolation, { argv: ["-c", "approval_policy=\"never\""], env: [] });
+    assert.equal(row.isolationNotice, "격리 없음");
     assert.equal(row.inputProfile, "none");
     assert.equal(row.modelRequested, FIXTURES[0].model);
     assert.equal(row.model, FIXTURES[0].model);
@@ -4666,7 +4668,7 @@ test("timeout escalates to a forced tree-kill and stays bounded when close never
     child.stderr = new PassThrough();
     child.pid = 999999;
     child.kill = () => true; // ignores termination — never emits "close"
-    queueMicrotask(() => child.stdout.end("FIRST_TOKEN ... THIRD_TOKEN"));
+    queueMicrotask(() => child.stdout.end("FIRST_TOKEN\nTHIRD_TOKEN"));
     return child;
   };
   let code;
@@ -4773,6 +4775,218 @@ test("run returns only after both output files are readable under pending filesy
   } finally { await Promise.all(busy); }
 });
 
+// R035 시험은 가짜 자식 프로세스만 사용하며 실제 벤더 CLI를 절대 호출하지 않는다.
+const R035_TOKENS = ["repair", "verify", "rerun"].map((stage) => `MADI-REPAIR-DONE:${stage}`);
+let r035Call = 0;
+async function r035Output(printed, { tokens = R035_TOKENS, vendor = "codex", file = false, code = 0, pieces = 0, noTokens = false, stream = false } = {}) {
+  const stem = `r035-${++r035Call}`;
+  const raw = join(root, `${stem}.raw.jsonl`), portable = join(root, `${stem}.portable.jsonl`);
+  const out = join(root, `${stem}.out`), err = join(root, `${stem}.err`);
+  const tokenFile = join(root, `${stem}.tokens`);
+  if (file) writeFileSync(tokenFile, tokens.join("\n"), "utf8");
+  const args = ["--vendor", vendor, "--brief", brief, "--out", out, "--err", err,
+    ...(vendor === "claude" ? ["--model", "opus", "--effort", "high", ...(stream ? [] : ["--mode", "review", "--no-host-shell"])] : []),
+    ...(vendor === "grok" ? ["--model", "grok-4.6"] : []),
+    ...(noTokens ? [] : file ? ["--expect-output-file", tokenFile] : tokens.flatMap((token) => ["--expect-output", token]))];
+  const options = parseCli(args, root);
+  const stderr = memoryWriter();
+  let argv;
+  const bytes = Buffer.isBuffer(printed) ? printed : Buffer.from(printed);
+  const exit = await run({ ...options, timeout: 2 }, {
+    env: { SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable }, stderr: stderr.stream,
+    spawn: (_executable, childArgs) => {
+      argv = childArgs;
+      return fakeChild((child) => {
+        const emit = () => {
+          child.stdout.once("end", () => queueMicrotask(() => child.emit("close", code, null)));
+          if (pieces) for (let at = 0; at < bytes.length; at += pieces) child.stdout.write(bytes.subarray(at, at + pieces));
+          else child.stdout.write(bytes);
+          child.stdout.end(); child.stderr.end();
+        };
+        child.stdin.on("end", emit); child.stdin.resume();
+      });
+    },
+  });
+  return { exit, raw: receiptLines(raw)[0], portable: receiptLines(portable)[0], stderr: stderr.value(), out: readFileSync(out), argv };
+}
+function r035Checks(result, tokens, status, exit) {
+  assert.equal(result.exit, exit, result.stderr);
+  for (const row of [result.raw, result.portable]) {
+    assert.equal(row.exit, exit);
+    assert.equal(row.outputCheckStatus, status);
+    assert.deepEqual(row.outputChecks, tokens.map((token) => ({ token, status })));
+  }
+}
+function r035MentionedOnly(result, tokens) {
+  const prefix = "dispatch output check failed: mentioned without marker line: ";
+  const notices = result.stderr.split("\n").filter((line) => line.startsWith(prefix));
+  assert.deepEqual(notices, tokens.length ? [`${prefix}${tokens.join(", ")}`] : []);
+}
+
+const R83B_FIXTURE = new URL("./fixtures/r83b-r2b-repair-out.md", import.meta.url);
+// 공개 배포판은 이 픽스처와 .gitattributes를 함께 뺀다. 개발 저장소에서 픽스처만 사라지면 그대로 실패한다.
+const R83B_SKIP = !existsSync(R83B_FIXTURE) && !existsSync(new URL("../../../.gitattributes", import.meta.url))
+  && "fixture is export-ignored from the public archive";
+
+test("R035 R83b byte-exact repair output leaves all three markers missing", { skip: R83B_SKIP }, async () => {
+  const printed = readFileSync(R83B_FIXTURE);
+  for (const file of [false, true]) {
+    const result = await r035Output(printed, { file });
+    r035Checks(result, R035_TOKENS, "missing", 4);
+    assert.deepEqual(result.out, printed);
+    r035MentionedOnly(result, R035_TOKENS);
+  }
+});
+
+test("R035 sipher R50-H1 reconstructed token list is not completion", async () => {
+  // 재구성 픽스처: 원본 R50-H1 출력이 없어 보고서에 기록된 「본문 토큰 목록 문자열」 모양을 재구성했다.
+  const printed = `The token list is ${R035_TOKENS.join(", ")}.\n- ${R035_TOKENS.join("\n- ")}\n`;
+  r035Checks(await r035Output(printed), R035_TOKENS, "missing", 4);
+});
+
+test("R035 exact standalone lines accept bare and one-pair backtick markers", async () => {
+  for (const vendor of ["codex", "agy", "devin"]) for (const quoted of [false, true]) {
+    const printed = R035_TOKENS.map((token) => `\u2003${quoted ? `\`${token}\`` : token}\t `).join("\r\n");
+    const result = await r035Output(printed, { vendor, pieces: 1 });
+    r035Checks(result, R035_TOKENS, "matched", 0);
+    assert.deepEqual(result.out, Buffer.from(printed));
+  }
+});
+
+test("R035 rejects prose, negation, lists, prefixes, suffixes and extra backticks", async () => {
+  const token = "DONE";
+  for (const printed of ["not DONE", "DONE was not emitted", "DONE, OTHER", "- DONE", "prefixDONE", "DONEsuffix", "`DONE` suffix", "``DONE``", "DONE\tOTHER", "x".repeat(100000) + "DONE"]) {
+    const result = await r035Output(printed, { tokens: [token], pieces: 7 });
+    r035Checks(result, [token], "missing", 4);
+    r035MentionedOnly(result, [token]);
+  }
+  // 미완 후보 줄은 뒤쪽 접미사가 나중에 도착하므로 조기 일치하면 안 된다.
+  r035Checks(await r035Output("DONEsuffix\n", { tokens: [token], pieces: 4 }), [token], "missing", 4);
+  const absent = await r035Output("no markers here", { tokens: [token] });
+  r035MentionedOnly(absent, []);
+  r035Checks(absent, [token], "missing", 4);
+});
+
+test("R035 JSON stdout checks only the author's decoded answer, not tool results or echoed inputs", async () => {
+  for (const vendor of ["claude", "grok"]) for (const stream of vendor === "claude" ? [false, true] : [false]) {
+    const payload = vendor === "claude" ? JSON.parse(claudeResult({ result: "No completion markers." })) : {
+      text: "No completion markers.", modelUsage: { "grok-4.6": {} }, usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 },
+    };
+    payload.tool_results = [{ content: R035_TOKENS.join("\n") }];
+    payload.input = R035_TOKENS.join("\n");
+    const encode = () => stream ? claudeStream(JSON.stringify(payload), { between: [JSON.stringify({ type: "user", message: { content: payload.tool_results } })] }) : JSON.stringify(payload);
+    const toolOnly = await r035Output(encode(), { vendor, stream, pieces: 3 });
+    r035Checks(toolOnly, R035_TOKENS, "missing", 4);
+    r035MentionedOnly(toolOnly, []);
+    payload[vendor === "claude" ? "result" : "text"] = R035_TOKENS.map((t) => `\`${t}\``).join("\n");
+    const answer = await r035Output(encode(), { vendor, stream, pieces: 1 });
+    r035Checks(answer, R035_TOKENS, "matched", 0);
+    payload[vendor === "claude" ? "result" : "text"] = `Did not emit ${R035_TOKENS.join(", ")}.`;
+    const mentioned = await r035Output(encode(), { vendor, stream });
+    r035Checks(mentioned, R035_TOKENS, "missing", 4);
+    r035MentionedOnly(mentioned, R035_TOKENS);
+  }
+});
+
+test("R035 mention-only diagnostic excludes matched and absent tokens", async () => {
+  const [repair, verify, rerun] = R035_TOKENS;
+  for (const file of [false, true]) {
+    const result = await r035Output(`${repair}\nDid not emit ${verify}.\n`, { file, pieces: 1 });
+    assert.equal(result.exit, 4);
+    for (const row of [result.raw, result.portable]) {
+      assert.equal(row.exit, 4);
+      assert.equal(row.outputCheckStatus, "missing");
+      assert.deepEqual(row.outputChecks, [
+        { token: repair, status: "matched" },
+        { token: verify, status: "missing" },
+        { token: rerun, status: "missing" },
+      ]);
+    }
+    r035MentionedOnly(result, [verify]);
+  }
+});
+
+test("R035 substring and duplicate tokens retain exact identity and receipt order", async () => {
+  const tokens = ["DONE", "DONE_MORE", "DONE", "`DONE`", "A+B[0]"];
+  const result = await r035Output("DONE_MORE\n`DONE`\nA+B[0]\n", { tokens });
+  r035Checks(result, tokens, "matched", 0);
+  const partial = await r035Output("DONE_MORE", { tokens: ["DONE", "DONE_MORE"] });
+  assert.equal(partial.exit, 4);
+  assert.deepEqual(partial.raw.outputChecks, [{ token: "DONE", status: "missing" }, { token: "DONE_MORE", status: "matched" }]);
+});
+
+test("R035 help and documents teach the standalone author marker rule", () => {
+  const english = [usageText(), readFileSync(new URL("../../../README.md", import.meta.url), "utf8")];
+  // 마크다운 줄바꿈 차이만 정규화하고 필수 계약 문구는 그대로 검증한다.
+  for (const text of english.map((value) => value.replace(/\s+/g, " "))) {
+    assert.match(text, /must occupy a standalone line in the author answer/);
+    assert.match(text, /trim(?:ming)? whitespace/);
+    assert.match(text, /one pair of backticks/);
+    assert.match(text, /Prose, negation, lists and extra text do not match/);
+    assert.match(text, /Claude.*result.*Grok.*text/s);
+    assert.match(text, /tool results and echoed input are excluded/);
+    assert.match(text, /mentioned without marker line/);
+    assert.doesNotMatch(text, /every token must occur literally in stdout|literal matching does not infer token boundaries|Every token is checked literally in stdout/);
+  }
+  for (const rel of ["../../../README.ko.md", "../skills/second-opinion/SKILL.md", "../skills/second-opinion/references/adapter-antigravity.md", "../skills/second-opinion/references/adapter-claude.md", "../../../CHANGELOG.md"]) {
+    const text = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.match(text, /앞뒤 공백을 뺀.*한 줄/s, rel);
+    assert.match(text, /백틱 한 쌍/, rel);
+    assert.match(text, /문장 속 언급·부정문·목록·같은 줄의 다른 글자/, rel);
+    assert.match(text, /mentioned without marker line/, rel);
+  }
+  const agy = readFileSync(new URL("../skills/second-opinion/references/adapter-antigravity.md", import.meta.url), "utf8");
+  assert.match(agy, /읽은 토큰을 한 줄로 내라/);
+  const skill = readFileSync(new URL("../skills/second-opinion/SKILL.md", import.meta.url), "utf8");
+  assert.doesNotMatch(skill, /토큰이 출력에 글자 그대로 있는지만 보므로|서로의 부분 문자열이 되지 않게 고른다|확인하는 것은 `--expect-output` 토큰이 출력에 있는지뿐이다/);
+});
+
+test("R035 no-token calls retain argv, exit and not-requested receipts", async () => {
+  for (const code of [0, 1]) {
+    const result = await r035Output("tokens mentioned without markers", { noTokens: true, code });
+    assert.equal(result.exit, code);
+    assert.deepEqual(result.argv, buildVendorArgv({ vendor: "codex", operation: "text", isGitRepo: false }));
+    for (const row of [result.raw, result.portable]) {
+      assert.equal(row.outputCheckStatus, "not-requested"); assert.equal(row.outputChecks, null);
+    }
+  }
+});
+
+test("R035 app-server final answer rejects inline mention and requires standalone marker line", async () => {
+  const dir = makeTempDir("second-opinion-r035-app-server-");
+  const codexHome = writeCodexAudioCatalogHome(join(dir, "codex-home"));
+  const aud = join(dir, "voice.mp3");
+  const out = join(dir, "out.txt");
+  const rawReceipt = join(dir, "raw.jsonl");
+  const portableReceipt = join(dir, "portable.jsonl");
+  writeFileSync(aud, Buffer.from("ID3-direct-audio"));
+
+  const mock = mockCodexAppServerSpawn({
+    threadId: "0199f2c8-bbbb-7ccc-8ddd-112233445566",
+    commentary: "FINAL_AUDIO_CHECK_OK",
+    finalAnswer: "Did not emit FINAL_AUDIO_CHECK_OK in this turn.",
+  });
+  const stderr = memoryWriter();
+  const code = await executeCli([
+    "--vendor", "codex", "--operation", "media-analyze", "--model", "astra", "--effort", "low",
+    "--brief", brief, "--input", aud, "--out", out, "--expect-output", "FINAL_AUDIO_CHECK_OK",
+  ], {
+    cwd: dir,
+    spawn: mock.spawn,
+    stderr: stderr.stream,
+    env: { CODEX_HOME: codexHome, SECOND_OPINION_RECEIPT: rawReceipt, SECOND_OPINION_PORTABLE_RECEIPT: portableReceipt },
+  });
+  assert.equal(code, 4, stderr.value());
+  assert.match(stderr.value(), /dispatch output check failed: missing token: FINAL_AUDIO_CHECK_OK/);
+  assert.match(stderr.value(), /dispatch output check failed: mentioned without marker line: FINAL_AUDIO_CHECK_OK/);
+  for (const sink of [rawReceipt, portableReceipt]) {
+    const [row] = receiptLines(sink);
+    assert.equal(row.exit, 4);
+    assert.equal(row.outputCheckStatus, "missing");
+    assert.deepEqual(row.outputChecks, [{ token: "FINAL_AUDIO_CHECK_OK", status: "missing" }]);
+  }
+});
+
 test("--expect-output matches across chunks and fails closed without changing raw output", async () => {
   const token = "TOKEN_0123456789abcdef";
   const matchedOut = join(root, "expect-matched.out");
@@ -4785,8 +4999,8 @@ test("--expect-output matches across chunks and fails closed without changing ra
     return fakeChild((child) => {
       child.stdin.on("data", (chunk) => seen.push(chunk.toString()));
       child.stdin.on("end", () => {
-        child.stdout.write("prefix TOKEN_0123");
-        child.stdout.end("456789abcdef suffix");
+        child.stdout.write("prefix\nTOKEN_0123");
+        child.stdout.end("456789abcdef\nsuffix");
         queueMicrotask(() => child.emit("close", 0, null));
       });
     });
@@ -4842,7 +5056,7 @@ const H17_TOKENS = ["TOKEN_ONE", "TOKEN_TWO", "TOKEN_THREE", "TOKEN_FOUR", "TOKE
 function matchedTokenSpawn(tokens = H17_TOKENS) {
   return () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.end(tokens.join(" | "));
+      child.stdout.end(tokens.join("\n"));
       queueMicrotask(() => child.emit("close", 0, null));
     });
     child.stdin.resume();
@@ -5007,7 +5221,7 @@ test("existing explicit-operation dry-run output and receipt retain the pinned b
   ], { cwd: root, stdout: stdout.stream, stderr: stderr.stream, env: { SECOND_OPINION_RECEIPT: receipt } }), 0, stderr.value());
   assert.deepEqual(JSON.parse(stdout.value()), {
     vendor: "codex", operation: "text", requestedMode: "default", effectiveMode: "default", inputProfile: "none",
-    modelRequested: null, model: null, executable: "codex", argv: ["exec", "--skip-git-repo-check", "-"],
+    modelRequested: null, model: null, executable: "codex", argv: ["exec", "-c", "approval_policy=\"never\"", "--skip-git-repo-check", "-"],
     stdinMode: "brief-file", cwd: root,
   });
   const row = receiptLines(receipt)[0];
@@ -5017,9 +5231,10 @@ test("existing explicit-operation dry-run output and receipt retain the pinned b
     requestedMode: "default", effectiveMode: "default", inputProfile: "none", modelRequested: null, model: null,
     effort: null, modelReported: "none", effortRequested: null, truncatedSuspected: null, promptSource: null,
     promptBytes: 0, finish_reason: null, finishReason: null, incomplete_details: null, lensId: null, exit: 0,
-    invoked: false, cwd: root, outPath: null, errPath: null, argv: ["exec", "--skip-git-repo-check", "-"],
+    invoked: false, cwd: root, outPath: null, errPath: null, argv: ["exec", "-c", "approval_policy=\"never\"", "--skip-git-repo-check", "-"],
     executable: "codex", vendorUsage: null, vendorUsageStatus: "not-invoked", outputCheckStatus: "not-requested",
-    outputChecks: null, expectedTotal: null, hostIsolation: { argv: [], env: [] }, attempts: 0, attemptWaitsMs: [],
+    outputChecks: null, expectedTotal: null, hostIsolation: { argv: ["-c", "approval_policy=\"never\""], env: [] },
+    isolationNotice: "격리 없음", attempts: 0, attemptWaitsMs: [],
     successfulAttempt: null, completionTokenLimit: { requested: null, status: "not-applicable-cli" },
     failureClass: null, failureActor: null, remedy: null,
   });
@@ -5067,15 +5282,15 @@ test("repeated --expect-output preserves order, requires every token, and reject
   const portable = join(root, "ordered-portable.jsonl");
   const allSpawn = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.write("FIRST_TOKEN ... SECOND_");
-      child.stdout.end("TOKEN ... THIRD_TOKEN");
+      child.stdout.write("FIRST_TOKEN\nSECOND_");
+      child.stdout.end("TOKEN\nTHIRD_TOKEN");
       queueMicrotask(() => child.emit("close", 0, null));
     });
     child.stdin.resume();
   });
   const partialSpawn = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.write("FIRST_TOKEN ... THIRD_");
+      child.stdout.write("FIRST_TOKEN\nTHIRD_");
       child.stdout.end("TOKEN");
       queueMicrotask(() => child.emit("close", 0, null));
     });
@@ -5106,7 +5321,7 @@ test("output checks retain observed matches when the vendor exits unsuccessfully
   const portable = join(root, "failed-output-checks-portable.jsonl");
   const partialFailure = () => fakeChild((child) => {
     child.stdin.on("end", () => {
-      child.stdout.end("FIRST_TOKEN ... THIRD_TOKEN");
+      child.stdout.end("FIRST_TOKEN\nTHIRD_TOKEN");
       queueMicrotask(() => child.emit("close", 1, null));
     });
     child.stdin.resume();
@@ -6157,11 +6372,13 @@ test("help, comments, skill, READMEs, Claude adapter, changelog, and version tea
 // step with it, which is what the earlier shape spent five repairs on.
 test("the isolation plan is the flags this dispatcher hands each vendor", () => {
   const claude = { vendor: "claude", operation: "text", model: "opus", effort: "high" };
-  // codex takes one flag per path, defaulting on in explicit modes only.
+  // codex는 비대화형 호출마다 approval_policy="never"를 싣고, 명시 모드나 스위치에 따라 훅·문서를 차단한다.
   assert.deepEqual(hostIsolationRecord({ vendor: "codex", operation: "text", mode: "review" }), {
-    argv: ["--disable", "hooks", "-c", "project_doc_max_bytes=0"], env: [],
+    argv: ["-c", "approval_policy=\"never\"", "--disable", "hooks", "-c", "project_doc_max_bytes=0"], env: [],
   });
-  assert.deepEqual(hostIsolationRecord({ vendor: "codex", operation: "text", mode: "default" }), { argv: [], env: [] });
+  assert.deepEqual(hostIsolationRecord({ vendor: "codex", operation: "text", mode: "default" }), {
+    argv: ["-c", "approval_policy=\"never\""], env: [],
+  });
   // claude with skills closed carries the one wholesale switch, and states the
   // document variable rather than trusting that switch to set it.
   const claudeReviewIsolation = hostIsolationRecord({ ...claude, mode: "review" });
@@ -6200,7 +6417,7 @@ test("each switch moves its own path and leaves the others where they were", () 
   // The blocking direction reaches the full-access mode, which would otherwise
   // hand nothing over at all.
   assert.deepEqual(hostIsolationRecord({ vendor: "codex", mode: "default", hostDocs: "blocked" }), {
-    argv: ["-c", "project_doc_max_bytes=0"], env: [],
+    argv: ["-c", "approval_policy=\"never\"", "-c", "project_doc_max_bytes=0"], env: [],
   });
 });
 
@@ -6248,12 +6465,12 @@ test("every vendor invocation carries its receipt isolation as one contiguous ar
 
 test("codex review blocks both host paths and each flag moves exactly one axis", () => {
   const review = buildVendorArgv({ vendor: "codex", operation: "text", mode: "review", isGitRepo: true });
-  assert.deepEqual(review, ["exec", "review", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "-"]);
+  assert.deepEqual(review, ["exec", "review", "-c", "approval_policy=\"never\"", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "-"]);
   const allowHooks = buildVendorArgv({ vendor: "codex", operation: "text", mode: "review", hostHooks: "allowed", isGitRepo: true });
   assert.equal(allowHooks.includes("hooks"), false, "re-allowing hooks drops only that switch");
   assert.ok(allowHooks.includes("project_doc_max_bytes=0"), "the document axis is untouched by the hook flag");
   const blockInDefault = buildVendorArgv({ vendor: "codex", operation: "text", mode: "default", hostDocs: "blocked", isGitRepo: true });
-  assert.deepEqual(blockInDefault, ["exec", "-c", "project_doc_max_bytes=0", "-"]);
+  assert.deepEqual(blockInDefault, ["exec", "-c", "approval_policy=\"never\"", "-c", "project_doc_max_bytes=0", "-"]);
 });
 
 test("claude opens skills by replacing the wholesale switch with one lever per thing it had been doing", () => {
@@ -6479,14 +6696,16 @@ test("public documents and help carry no round numbers, dated measurements or me
   assert.match("R033-H25 and 2026-11-16", /\bR0\d\d\b/);
 });
 
-test("Codex public permission guidance covers inheritance, overrides, consent and write verification", () => {
+test("Codex public permission guidance covers sandbox inheritance, per-call approval_policy=never, consent and write verification", () => {
   for (const path of ["../skills/second-opinion/references/adapter-codex.md", "../../../README.md", "../../../README.ko.md"]) {
     const text = readFileSync(new URL(path, import.meta.url), "utf8");
     for (const term of ["~/.codex/config.toml", "sandbox_mode", "approval_policy", "danger-full-access", "stderr"]) assert.ok(text.includes(term), `${path}: ${term}`);
-    for (const pattern of [/inherit|상속/, /CLI.*(?:profiles|프로필).*?(?:app session|앱 세션)/, /execution header|실행 헤더/, /administrator|관리자/, /user consent|사용자 동의/, /implicitly|묵시적으로/, /remove only the two[^.]*if you added them, or restore their original values if they already existed|새로 추가했다면 그 두 줄만 지우[^.]*이미 있던 값을 바꿨다면 원래 값으로 복원/, /write a file|파일을 써서/]) assert.match(text, pattern, `${path}: ${pattern}`);
+    for (const pattern of [/inherit|상속/, /approval_policy="never"/, /CLI.*(?:profiles|프로필).*?(?:app session|앱 세션)/, /execution header|실행 헤더/, /administrator|관리자/, /user consent|사용자 동의/, /implicitly|묵시적으로/, /remove only the line\(s\) you added, or restore their original values if they already existed|새로 추가한 줄만 지우고, 이미 있던 값을 바꿨다면 원래 값으로 복원/, /write a file|파일을 써서/]) assert.match(text, pattern, `${path}: ${pattern}`);
+    assert.doesNotMatch(text, /does not set sandbox or approval|sandbox와 approval은 디스패처가 정하지 않고/, path);
   }
   const argv = buildVendorArgv({ vendor: "codex", operation: "text", mode: "review", model: "sol", effort: "high" });
-  assert.equal(argv.some((part) => /sandbox_mode|approval_policy|danger-full-access/.test(part)), false);
+  assert.equal(argv.some((part) => /sandbox_mode|danger-full-access/.test(part)), false);
+  assert.ok(argv.includes('approval_policy="never"'));
 });
 
 test("published changelog sections remain present beside Unreleased", () => {
@@ -6724,7 +6943,8 @@ test("a requested permission mode that matches leaves the caller with what it ha
     // --out is what json mode printed: the result object on one line plus a newline.
     assert.deepEqual(result.out, Buffer.from(`${claudeResult()}\n`), `${label}: --out`);
     assert.match(result.stderr, /^\[dispatch\] vendor=claude op=text mode=\S+ model=opus exit=0 duration=[\d.]+s\n$/, `${label}: stderr is the one summary line`);
-    // Worktree observation runs for plan/review only, so a call with no --mode has none.
+    // Worktree observation runs for plan/review only, so a call with no --mode has none;
+    // default Claude runs with --safe-mode host isolation, so 「격리 없음」 is not emitted.
     const observed = BYPASS_CALLS[name].mode !== undefined;
     assert.deepEqual(Object.keys(result.raw).sort(), observed ? withObservation(RAW_ROW_KEYS) : RAW_ROW_KEYS, `${label}: raw fields`);
     assert.deepEqual(Object.keys(result.portable).sort(), observed ? withObservation(PORTABLE_ROW_KEYS) : PORTABLE_ROW_KEYS, `${label}: portable fields`);
@@ -7055,7 +7275,7 @@ test("model name contract ④: automatic routing refuses a name no catalog model
   assert.match(result.stderr, /unknown model for automatic vendor routing|model catalog unavailable/);
 });
 
-// D10 (docs/decisions.md): model versions live in one support table per README and
+// Model versions live in one support table per README and
 // nowhere else, except a spot that states in the same sentence why it needs a version.
 test("D10: model versions appear only in each README's support table or with a stated reason", () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -7283,7 +7503,7 @@ test("R041 T1: static-image Codex calls keep byte-identical codex exec -i argv a
       isGitRepo: false,
       cwd: dir,
     });
-    assert.deepEqual(inv.argv, ["exec", "--skip-git-repo-check", "-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=\"low\"", "-i", png, "-"]);
+    assert.deepEqual(inv.argv, ["exec", "-c", "approval_policy=\"never\"", "--skip-git-repo-check", "-m", "gpt-6.3-astra", "-c", "model_reasoning_effort=\"low\"", "-i", png, "-"]);
   }
 
   const stderr = memoryWriter();
@@ -7398,7 +7618,7 @@ test("R041 T4: app-server hostIsolation, --dry-run no-ffmpeg invariant, and medi
   assert.equal(status, 0, stderr.value());
   assert.equal(ffmpegCalled, false);
   const dry = JSON.parse(stdout.value().trim());
-  assert.deepEqual(dry.argv, ["app-server", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "--stdio"]);
+  assert.deepEqual(dry.argv, ["app-server", "-c", "approval_policy=\"never\"", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "--stdio"]);
   assert.equal(dry.model, "gpt-6.3-astra");
   assert.equal(dry.inputProfile, "none");
   assert.match(stderr.value(), new RegExp(`media=${JSON.stringify(CODEX_VIDEO_DISCLOSURE)}`));
@@ -7408,7 +7628,7 @@ test("R041 T4: app-server hostIsolation, --dry-run no-ffmpeg invariant, and medi
     assert.equal(row.invoked, false);
     assert.equal(row.promptBytes, 0);
     assert.equal(row.inputProfile, "none");
-    assert.deepEqual(row.hostIsolation.argv, ["--disable", "hooks", "-c", "project_doc_max_bytes=0"]);
+    assert.deepEqual(row.hostIsolation.argv, ["-c", "approval_policy=\"never\"", "--disable", "hooks", "-c", "project_doc_max_bytes=0"]);
     assert.deepEqual(row.mediaInspection, {
       mode: "video-keyframes-audio",
       disclosure: CODEX_VIDEO_DISCLOSURE,
@@ -7456,7 +7676,7 @@ test("R041 T5/T9: app-server JSON-RPC full turn strips internal events, matches 
   const mock = mockCodexAppServerSpawn({
     threadId,
     commentary: "INTERMEDIATE_COMMENTARY_ONLY",
-    finalAnswer: "FINAL_AUDIO_CHECK_OK: three beeps then high tone",
+    finalAnswer: "FINAL_AUDIO_CHECK_OK\nthree beeps then high tone",
   });
   const stderr = memoryWriter();
   // --err 없이 실행해도 app-server thread.id로 rollout usage + actualModels를 회수해야 한다.
@@ -7476,6 +7696,7 @@ test("R041 T5/T9: app-server JSON-RPC full turn strips internal events, matches 
   const methods = mock.received.map((m) => m.method ?? `resp:${m.id}`);
   assert.deepEqual(methods, ["initialize", "initialized", "thread/start", "turn/start"]);
   const threadStart = mock.received.find((m) => m.method === "thread/start");
+  assert.equal(threadStart.params.approvalPolicy, "never");
   assert.deepEqual(threadStart.params.config, { project_doc_max_bytes: 0 });
   assert.equal(threadStart.params.ephemeral, false);
 
@@ -7488,7 +7709,7 @@ test("R041 T5/T9: app-server JSON-RPC full turn strips internal events, matches 
   assert.equal(turnStart.params.input[2].type, "text");
 
   const outContent = readFileSync(out, "utf8");
-  assert.equal(outContent, "FINAL_AUDIO_CHECK_OK: three beeps then high tone\n");
+  assert.equal(outContent, "FINAL_AUDIO_CHECK_OK\nthree beeps then high tone\n");
   assert.doesNotMatch(outContent, /PRIVATE_HOST_CONFIG_PATH|INTERMEDIATE_COMMENTARY_ONLY/);
 
   for (const sink of [rawReceipt, portableReceipt]) {
@@ -8254,8 +8475,8 @@ test("0.9.30 T-IMG-6: public docs synchronize 0.9.30 image-generate options and 
   assert.ok(grokDoc.includes("19.5:9") && grokDoc.includes("image_edit"));
   assert.ok(agyDoc.includes("ImagePaths") || agyDoc.includes("--aspect-ratio"));
   assert.ok(craftDoc.includes("--aspect-ratio"));
-  assert.ok(enReadme.includes("version-0.9.30") && enReadme.includes("--aspect-ratio"));
-  assert.ok(koReadme.includes("버전 0.9.30") && koReadme.includes("--aspect-ratio"));
+  assert.ok(enReadme.includes("version-0.9.31") && enReadme.includes("--aspect-ratio"));
+  assert.ok(koReadme.includes("버전 0.9.31") && koReadme.includes("--aspect-ratio"));
   assert.match(changelog, /^## 0\.9\.30 — 2026-12-15$/m);
 });
 
@@ -8500,4 +8721,304 @@ test("0.9.30 T-IMG-7: pre-existing stale --image-out files fail closed (exit 4) 
   });
   assert.equal(grokShortCountCode, 4);
   assert.match(grokShortCountErr.value(), /expected 2 generated images.*found 1/i);
+});
+
+test("Codex approval_policy=never always pairs with read-only, isolation, and sandbox flags across invocations", async () => {
+  const dir = makeTempDir("second-opinion-codex-approval-sandbox-");
+  const audio = join(dir, "clip.mp3");
+  const img = join(dir, "frame.png");
+  writeFileSync(audio, Buffer.from("ID3-mock-audio"));
+  writeFileSync(img, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]));
+
+  // 1) Codex review 모드: approval_policy="never"와 exec review·훅/문서 차단이 항상 함께 붙고 danger-full-access/sandbox_mode는 주입하지 않는다.
+  const reviewInv = buildVendorInvocation({
+    vendor: "codex", operation: "text", mode: "review", model: "gpt-6.3-sol", effort: "high", isGitRepo: true, cwd: dir,
+  });
+  assert.equal(reviewInv.argv[0], "exec");
+  assert.equal(reviewInv.argv[1], "review");
+  assert.ok(reviewInv.argv.includes("-c") && reviewInv.argv.includes('approval_policy="never"'));
+  assert.ok(reviewInv.argv.includes("--disable") && reviewInv.argv.includes("hooks"));
+  assert.ok(reviewInv.argv.includes("project_doc_max_bytes=0"));
+  assert.equal(reviewInv.argv.some((part) => /sandbox_mode|danger-full-access/.test(part)), false);
+  assert.deepEqual(reviewInv.hostIsolation.argv, ["-c", 'approval_policy="never"', "--disable", "hooks", "-c", "project_doc_max_bytes=0"]);
+
+  // 2) Codex image-generate: approval_policy="never"와 -s workspace-write 샌드박스 인자가 항상 함께 붙는다.
+  const imageGenInv = buildVendorInvocation({
+    vendor: "codex", operation: "image-generate", mode: "default", model: "gpt-6.3-luna", isGitRepo: true, cwd: dir,
+  });
+  const sIdx = imageGenInv.argv.indexOf("-s");
+  assert.ok(sIdx > 0, "image-generate must carry -s sandbox flag");
+  assert.equal(imageGenInv.argv[sIdx + 1], "workspace-write");
+  assert.ok(imageGenInv.argv.includes('approval_policy="never"'));
+  assert.equal(imageGenInv.argv.some((part) => /danger-full-access/.test(part)), false);
+
+  // 3) Codex image-analyze & media-analyze(app-server): approval_policy="never"가 모든 경로에 붙고 명시 격리 축도 유지된다.
+  const imgAnalyzeInv = buildVendorInvocation({
+    vendor: "codex", operation: "image-analyze", mode: "default", model: "gpt-6.3-astra",
+    inputs: [img], hostHooks: "blocked", hostDocs: "blocked", isGitRepo: true, cwd: dir,
+  });
+  assert.deepEqual(imgAnalyzeInv.hostIsolation.argv, ["-c", 'approval_policy="never"', "--disable", "hooks", "-c", "project_doc_max_bytes=0"]);
+  assert.equal(imgAnalyzeInv.argv.some((part) => /sandbox_mode|danger-full-access/.test(part)), false);
+
+  const appServerInv = buildVendorInvocation({
+    vendor: "codex", operation: "media-analyze", mode: "default", model: "gpt-6.3-astra",
+    inputs: [audio], hostHooks: "blocked", hostDocs: "blocked", isGitRepo: true, cwd: dir,
+  });
+  assert.equal(appServerInv.argv[0], "app-server");
+  assert.equal(appServerInv.argv.at(-1), "--stdio");
+  assert.deepEqual(appServerInv.hostIsolation.argv, ["-c", 'approval_policy="never"', "--disable", "hooks", "-c", "project_doc_max_bytes=0"]);
+
+  // 4) Codex --mode plan은 미지원이므로 exit 2로 거절되고 default로 폴백하지 않는다.
+  let spawned = 0;
+  const planErr = memoryWriter();
+  const planCode = await run({
+    vendor: "codex", operation: "text", mode: "plan", model: "gpt-6.3-sol", brief, cwd: dir, inputs: [],
+  }, {
+    spawn: () => { spawned += 1; throw new Error("must not spawn"); },
+    stderr: planErr.stream,
+    env: {},
+  });
+  assert.equal(planCode, 2);
+  assert.equal(spawned, 0);
+  assert.match(planErr.value(), /mode_unsupported/);
+
+  // 5) 타 벤더(claude·agy·grok·devin)의 읽기 전용 모드는 각자 격리·읽기 전용 인자를 그대로 유지한다.
+  const claudeRev = buildVendorInvocation({ vendor: "claude", operation: "text", mode: "review", model: "opus", effort: "high", cwd: dir });
+  assert.ok(claudeRev.argv.some((a) => a.startsWith("--tools=Read,Glob,Grep")));
+  const agyRev = buildVendorInvocation({ vendor: "agy", operation: "text", mode: "review", model: "gemini-4-hydrogen-high", cwd: dir });
+  assert.ok(agyRev.argv.includes("--mode") && agyRev.argv.includes("plan"));
+  const grokRev = buildVendorInvocation({ vendor: "grok", operation: "text", mode: "review", model: "grok-4.6", brief, cwd: dir });
+  assert.ok(grokRev.argv.includes("--permission-mode") && grokRev.argv.includes("plan") && grokRev.argv.includes("--no-subagents"));
+  const devinRev = buildVendorInvocation({ vendor: "devin", operation: "text", mode: "review", model: "swe-2-max", brief, cwd: dir, devinTranscript: join(dir, "t.jsonl") });
+  assert.ok(devinRev.argv.includes(DEVIN_READONLY_CONFIG));
+});
+
+test("--mode validation: CLI missing value exits 2, direct run() rejects null/empty/typo with exit 2, and omitted mode logs 「격리 없음」 in stderr and receipts", async () => {
+  const dir = makeTempDir("second-opinion-mode-rules-");
+  const outPath = join(dir, "out.txt");
+  const errPath = join(dir, "err.txt");
+
+  // 1) CLI에서 --mode 값 누락 및 비유효 값은 기존대로 exit 2.
+  for (const args of [
+    ["--vendor", "codex", "--brief", brief, "--mode"],
+    ["--vendor", "codex", "--mode", "--brief", brief],
+    ["--vendor", "codex", "--mode", "", "--brief", brief],
+    ["--vendor", "codex", "--mode", "default", "--brief", brief],
+    ["--vendor", "codex", "--mode", "Review", "--brief", brief],
+  ]) {
+    let cliSpawned = 0;
+    const cliErr = memoryWriter();
+    const status = await executeCli(args, {
+      cwd: dir,
+      stderr: cliErr.stream,
+      env: {},
+      spawn: () => { cliSpawned += 1; throw new Error("must not spawn"); },
+    });
+    assert.equal(status, 2, `CLI args should exit 2: ${JSON.stringify(args)}`);
+    assert.equal(cliSpawned, 0);
+  }
+
+  // 2) run() 직접 호출에서 null·빈 문자열·오타 등 명시된 비유효 값은 exit 2 거절(스폰 0, raw 문자열 정규화·portable "invalid" 기록, 격리 없음 미출력).
+  for (const badMode of [null, "", "Review", "readonly", 123]) {
+    const rawInvalid = join(dir, `invalid-${String(badMode)}.raw.jsonl`);
+    const portInvalid = join(dir, `invalid-${String(badMode)}.port.jsonl`);
+    let runSpawned = 0;
+    const runErr = memoryWriter();
+    const code = await run({
+      vendor: "codex", operation: "text", mode: badMode, model: "gpt-6.3-sol", brief, cwd: dir, inputs: [],
+    }, {
+      spawn: () => { runSpawned += 1; throw new Error("must not spawn"); },
+      stderr: runErr.stream,
+      env: { SECOND_OPINION_RECEIPT: rawInvalid, SECOND_OPINION_PORTABLE_RECEIPT: portInvalid },
+    });
+    assert.equal(code, 2, `direct run() mode=${JSON.stringify(badMode)} must exit 2`);
+    assert.equal(runSpawned, 0);
+    assert.match(runErr.value(), /invalid_mode/);
+    assert.ok(runErr.value().includes(`unsupported dispatch mode ${JSON.stringify(badMode)}`), runErr.value());
+    assert.equal(runErr.value().includes("격리 없음"), false);
+    const [rawRow] = receiptLines(rawInvalid);
+    assert.equal(typeof rawRow.requestedMode, "string");
+    assert.equal(rawRow.requestedMode, String(badMode));
+    assert.equal(rawRow.effectiveMode, "invalid");
+    assert.equal(rawRow.inputProfile, "invalid");
+    assert.equal(rawRow.invoked, false);
+    assert.equal(rawRow.exit, 2);
+    assert.equal(Object.hasOwn(rawRow, "isolationNotice"), false);
+    const [portRow] = receiptLines(portInvalid);
+    assert.equal(portRow.requestedMode, "invalid");
+    assert.equal(portRow.effectiveMode, "invalid");
+    assert.equal(portRow.inputProfile, "invalid");
+    assert.equal(portRow.invoked, false);
+    assert.equal(portRow.exit, 2);
+    assert.equal(Object.hasOwn(portRow, "isolationNotice"), false);
+  }
+
+  // 3) run() 직접 호출에서 mode === undefined이면서 호스트 격리 축이 없는 경우(Codex 기본)는 막지 않고 「격리 없음」을 기록한다.
+  const rawDirect = join(dir, "omitted-direct.raw.jsonl");
+  const portDirect = join(dir, "omitted-direct.port.jsonl");
+  const directErr = memoryWriter();
+  const directExit = await run({
+    vendor: "codex", operation: "text", model: "gpt-6.3-sol", brief, cwd: dir, out: outPath, err: errPath, inputs: [], timeout: 2, dryRun: false,
+  }, {
+    spawn: () => fakeChild((child) => {
+      child.stdin.on("end", () => {
+        child.stdout.end("OK\n");
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+    stderr: directErr.stream,
+    env: { SECOND_OPINION_RECEIPT: rawDirect, SECOND_OPINION_PORTABLE_RECEIPT: portDirect },
+  });
+  assert.equal(directExit, 0, directErr.value());
+  const directNoticeLines = directErr.value().split(/\r?\n/).filter((line) => line.includes("격리 없음"));
+  assert.deepEqual(directNoticeLines, ["[dispatch] 격리 없음"]);
+  for (const sink of [rawDirect, portDirect]) {
+    const [row] = receiptLines(sink);
+    assert.equal(row.requestedMode, "default");
+    assert.equal(row.effectiveMode, "default");
+    assert.equal(row.isolationNotice, "격리 없음");
+  }
+
+  // 4) CLI에서 --mode를 생략하고 호스트 격리 축이 없는 호출(Codex·AGY·Grok·모든 축을 연 Claude)은 「격리 없음」 한 줄을 기록한다.
+  for (const [label, args] of [
+    ["codex-unisolated", ["--vendor", "codex", "--brief", brief, "--dry-run"]],
+    ["agy-unisolated", ["--vendor", "agy", "--model", "gemini-4-hydrogen-high", "--brief", brief, "--dry-run"]],
+    ["grok-unisolated", ["--vendor", "grok", "--model", "grok-4.6", "--brief", brief, "--out", outPath, "--err", errPath, "--dry-run"]],
+    ["claude-all-open", ["--vendor", "claude", "--model", "opus", "--effort", "high", "--host-skills", "--host-hooks", "--host-mcp", "--host-docs", "--brief", brief, "--out", outPath, "--err", errPath, "--dry-run"]],
+  ]) {
+    const rawCli = join(dir, `${label}.raw.jsonl`);
+    const portCli = join(dir, `${label}.port.jsonl`);
+    const cliErr = memoryWriter();
+    const cliExit = await executeCli(args, {
+      cwd: dir,
+      stdout: memoryWriter().stream,
+      stderr: cliErr.stream,
+      env: { SECOND_OPINION_RECEIPT: rawCli, SECOND_OPINION_PORTABLE_RECEIPT: portCli },
+    });
+    assert.equal(cliExit, 0, `${label}: ${cliErr.value()}`);
+    const cliNoticeLines = cliErr.value().split(/\r?\n/).filter((line) => line.includes("격리 없음"));
+    assert.deepEqual(cliNoticeLines, ["[dispatch] 격리 없음"], label);
+    for (const sink of [rawCli, portCli]) {
+      const [row] = receiptLines(sink);
+      assert.equal(row.isolationNotice, "격리 없음", label);
+    }
+  }
+
+  // 5) --mode review이거나 --mode 생략이라도 실제 호스트 격리가 걸린 호출(Codex --no-host-*, Claude --safe-mode/차단 축, Devin bundled config)은 「격리 없음」을 출력하지 않는다.
+  for (const [label, args] of [
+    ["codex-review", ["--vendor", "codex", "--mode", "review", "--brief", brief, "--dry-run"]],
+    ["codex-no-host-hooks", ["--vendor", "codex", "--no-host-hooks", "--brief", brief, "--dry-run"]],
+    ["codex-no-host-docs", ["--vendor", "codex", "--no-host-docs", "--brief", brief, "--dry-run"]],
+    ["claude-safe-mode", ["--vendor", "claude", "--model", "opus", "--effort", "high", "--brief", brief, "--out", outPath, "--err", errPath, "--dry-run"]],
+    ["claude-skills-still-blocked", ["--vendor", "claude", "--model", "opus", "--effort", "high", "--host-skills", "--brief", brief, "--out", outPath, "--err", errPath, "--dry-run"]],
+    ["devin-bundled-config", ["--vendor", "devin", "--model", "swe-2-max", "--brief", brief, "--dry-run"]],
+  ]) {
+    const rawIso = join(dir, `${label}.raw.jsonl`);
+    const portIso = join(dir, `${label}.port.jsonl`);
+    const isoErr = memoryWriter();
+    const isoExit = await executeCli(args, {
+      cwd: dir,
+      stdout: memoryWriter().stream,
+      stderr: isoErr.stream,
+      env: { SECOND_OPINION_RECEIPT: rawIso, SECOND_OPINION_PORTABLE_RECEIPT: portIso },
+    });
+    assert.equal(isoExit, 0, `${label}: ${isoErr.value()}`);
+    assert.equal(isoErr.value().includes("격리 없음"), false, `${label} must not emit 「격리 없음」`);
+    for (const sink of [rawIso, portIso]) {
+      const [row] = receiptLines(sink);
+      assert.equal(Object.hasOwn(row, "isolationNotice"), false, `${label} must not set isolationNotice`);
+    }
+  }
+});
+
+test("R035 sequential image-generate isolates iteration line boundaries for --expect-output", async () => {
+  const dir = makeTempDir("second-opinion-r035-seq-");
+  const outPath = join(dir, "seq.out");
+  const errPath = join(dir, "seq.err");
+  const imgOut = join(dir, "hero.png");
+  const rawReceipt = join(dir, "raw.jsonl");
+  const portableReceipt = join(dir, "portable.jsonl");
+  const tinyPng = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x10,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0xf3, 0xff, 0x61,
+  ]);
+  let iter = 0;
+  const stderr = memoryWriter();
+  // 두 반복이 각각 개행 없이 토큰만 출력해도 반복 경계에서 줄이 합쳐지지 않고 모두 일치해야 한다.
+  const exit = await run({
+    vendor: "codex", operation: "image-generate", mode: "default", model: "gpt-6.3-luna",
+    count: 2, imageOut: imgOut, brief, cwd: dir, out: outPath, err: errPath,
+    expectOutputs: ["SEQ_TOKEN_1", "SEQ_TOKEN_2"], inputs: [], timeout: 10, dryRun: false, isGitRepo: false,
+  }, {
+    spawn: () => fakeChild((child) => {
+      const n = ++iter;
+      child.stdin.on("end", () => {
+        writeFileSync(join(dir, `hero-${n}.png`), tinyPng);
+        child.stdout.end(`SEQ_TOKEN_${n}`);
+        child.stderr.end();
+        queueMicrotask(() => child.emit("close", 0, null));
+      });
+      child.stdin.resume();
+    }),
+    stderr: stderr.stream,
+    env: { SECOND_OPINION_RECEIPT: rawReceipt, SECOND_OPINION_PORTABLE_RECEIPT: portableReceipt },
+  });
+  assert.equal(exit, 0, stderr.value());
+  for (const sink of [rawReceipt, portableReceipt]) {
+    const [row] = receiptLines(sink);
+    assert.equal(row.outputCheckStatus, "matched");
+    assert.deepEqual(row.outputChecks, [
+      { token: "SEQ_TOKEN_1", status: "matched" },
+      { token: "SEQ_TOKEN_2", status: "matched" },
+    ]);
+  }
+});
+
+test("R034 help and documents keep the no-isolation notice and invalid_mode contract", () => {
+  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8").replace(/\s+/g, " ");
+  const english = [usageText().replace(/\s+/g, " "), read("../../../README.md")];
+  for (const text of english) {
+    assert.match(text, /no host\/caller isolation axis is active/);
+    assert.match(text, /ends before the vendor arguments are assembled, in validation or preparation, and a `?--request-json`? call, have neither/);
+    assert.match(text, /\[dispatch\] 격리 없음/);
+    assert.match(text, /isolationNotice/);
+    assert.match(text, /exit `?2`? \(`?invalid_mode`?\)/);
+  }
+  for (const rel of ["../../../README.ko.md", "../skills/second-opinion/SKILL.md", "../skills/second-opinion/references/adapter-codex.md"]) {
+    assert.match(read(rel), /격리 축이 하나도/, rel);
+    assert.match(read(rel), /isolationNotice/, rel);
+  }
+  for (const rel of ["../../../README.ko.md", "../skills/second-opinion/SKILL.md"]) {
+    assert.match(read(rel), /조립하기 전에 끝난/, rel);
+    assert.match(read(rel), /--request-json/, rel);
+    assert.match(read(rel), /invalid_mode/, rel);
+  }
+  // hostIsolation 단락: Codex 괄호는 raw 실행 행에, 「집행 미기록」 문장은 빈 배열 문장 바로 뒤에.
+  assert.match(english[1], /handed to the child \(a Codex call always includes/);
+  assert.match(english[1], /has empty arrays\. What the child then enforced is not recorded/);
+  assert.match(read("../../../README.ko.md"), /\*\*빈 배열\*\*로 적는다\. 자식이 그것을 어떻게 집행했는지는 적지 않는다/);
+});
+
+test("sameFileIdentity never merges distinct files and still catches the same file and hard links", () => {
+  const dir = mkdtempSync(join(tmpdir(), "so-identity-"));
+  try {
+    for (let i = 0; i < 3000; i += 1) {
+      const a = join(dir, `a${i}`), b = join(dir, `b${i}`);
+      writeFileSync(a, "1");
+      writeFileSync(b, "1");
+      assert.equal(sameFileIdentity(a, b), false, `pair ${i} is two files`);
+      if (i % 2) { rmSync(a); rmSync(b); }
+    }
+    const original = join(dir, "original"), hard = join(dir, "hard");
+    writeFileSync(original, "1");
+    linkSync(original, hard);
+    assert.equal(sameFileIdentity(original, original), true);
+    assert.equal(sameFileIdentity(original, hard), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

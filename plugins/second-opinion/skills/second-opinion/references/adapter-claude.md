@@ -50,7 +50,7 @@ PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내�
   완료된 dispatch는 설정된 각 sink에 append를 한 번씩 독립 시도한다. portable I/O 실패는
   경로 없는 고정 경고만 남기는 fail-open이며 다른 sink나 dispatch exit를 바꾸지 않는다.
   정규화 후 같은 경로 또는 이미 존재하는 같은 파일은 spawn 전 exit 2로 거부하지만, 이는
-  보안 경계가 아닌 평범한 오설정 방지다. 디스패처 자체의 exit 집합은 `0`·`2`·`3`·`4`·`124`(실패한 벤더 자식은 자기 코드, 예: `1`)이고,
+  보안 경계가 아닌 평범한 오설정 방지다. 디스패처 자체의 exit 집합은 `0`·`2`·`3`·`4`·`124`(실패한 벤더 자식은 자기 코드, 예: `1`. Codex 오디오·영상 `app-server` 호출의 프로토콜 오류·turn 실패는 자식이 0이 아닌 코드로 끝나지 않았으면 `1`)이고,
   자식이 exit 0으로 끝났고 결과 검증·`--expect-output` 검사도 통과한 호출에 한해 plan/review의
   변경 관측·관측 실패에는 각각 `5`·`6`이, `bypassPermissions`를 요청한 claude 호출의 실제 권한 모드가
   다르거나 확인되지 않으면 `7`이 추가된다.
@@ -60,7 +60,7 @@ PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내�
 - safe mode의 보조 Haiku classifier도 `modelUsage`에 남을 수 있다. 요청 모델 검증은
   최대 output token을 낸 dominant model에 결속하며, 최대값이 다른 model family 사이에서
   동률이면 fail-closed한다(output token 최대값이 없으면 모든 모델을 대조한다). 검증이 통과했을 때와 실패했을 때 영수증에 무엇이 남는지는 위 정본 절이 정한다.
-- `modelUsage` key 이름의 표시 조각 처리와 영수증의 실제 모델 기록은 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다.
+- `modelUsage` key 이름의 터미널 색 코드 조각은 지우고 대조한다. 영수증의 실제 모델 기록은 `plugins/second-opinion/skills/second-opinion/SKILL.md`의 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정한다.
 
 ## Timeout과 hang
 
@@ -155,7 +155,12 @@ full-access와 공존한다 — `claude --help`는 customization 비활성만 �
 (`system/init`)의 `permissionMode`를 요청한 값과 비교한다.
 
 - 같다 — 호출자에게 달라지는 것이 없다. `--out`은 결과 줄 한 줄과 줄바꿈으로 지금과 같은 형식이고,
-  `--expect-output`은 그 결과 줄에서만 찾는다. exit·stderr·영수증 필드도 그대로다(raw 영수증의 `argv`와
+  `--expect-output`·`--expect-output-file`은 검증된 JSON의 `result` 저자 본문만 검사한다. 앞뒤 공백을 뺀 한 줄이
+  token과 정확히 같거나 백틱 한 쌍으로 감싼 token일 때만 센다. 문장 속 언급·부정문·목록·같은 줄의 다른 글자는
+  세지 않고 도구 결과·다시 흘러나온 입력·다른 JSON 필드도 제외한다. 표시가 없으면 exit 4이며 본문에 언급만 된 이름은
+  stderr의 `mentioned without marker line`으로 따로 알린다. exit·stderr·영수증 필드도 그대로다(단 `--mode`를
+  생략하고 `--host-skills --host-hooks --host-mcp --host-docs`로 모든 호스트 격리 축을 연 호출은 별도
+  `[dispatch] 격리 없음` stderr 줄과 `isolationNotice: "격리 없음"` 영수증 필드가 붙는다. raw 영수증의 `argv`와
   dry-run에는 바뀐 출력 형식 인자가 그대로 보인다).
 - 다르다 — exit 7. stderr에 `dispatch permission mode differs: requested bypassPermissions, the child reported <실제 모드>`가 나온다.
 - 확인 못 한다(시작 이벤트나 `permissionMode`가 없음) — 같은 exit 7. stderr는

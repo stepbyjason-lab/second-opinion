@@ -14,7 +14,7 @@ description: >
 
 # second-opinion — 외부 AI 어댑터
 
-**버전 0.9.30** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달(이미지·오디오·영상) 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
+**버전 0.9.31** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달(이미지·오디오·영상) 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
 
 이 스킬은 **호출자를 막지 않는다** — 중개(relay)만 한다. 디스패처는 지원하지 않는 인자·조합을 실행 전에 거절하지만, 호출자의 다른 경로를 차단하지는 않는다. "Claude가 디스패처를 반드시 거치게" 강제하는 것은 **부르는 쪽(caller)의 책임**이다 → [references/enforcement.md](references/enforcement.md).
 
@@ -43,9 +43,9 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 
 | 호출 | 의미 | provider translation |
 |---|---|---|
-| mode 생략 | 기존 범용 호출 | plan/review 제한을 붙이지 않는다 — AGY는 `--dangerously-skip-permissions`, Codex는 `exec`(호스트 격리 플래그를 줬으면 그 인자, 이미지 생성이면 `-s workspace-write`가 더해진다); Claude는 모든 기본 도구; Devin은 `dangerous`로 승인 대기 없는 전권 실행 |
+| mode 생략 | 기존 범용 호출 | plan/review 제한을 붙이지 않는다 — AGY는 `--dangerously-skip-permissions`, Codex는 `exec -c approval_policy="never"`(호스트 격리 플래그를 줬으면 그 인자, 이미지 생성이면 `-s workspace-write`가 더해진다); Claude는 모든 기본 도구(기본 `--safe-mode` 격리); Devin은 bundled config와 `dangerous`로 승인 대기 없는 실행. 실제 호스트·호출자 격리 축이 하나도 걸리지 않은 mode 생략 호출은 stderr `[dispatch] 격리 없음`과 영수증 `isolationNotice: "격리 없음"`을 기록한다 |
 | `--mode plan` | 같은 실제 project cwd를 전체 탐색하는 제한된 계획 | AGY native plan; Claude는 `Read,Glob,Grep` + git·시험 셸; Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex는 호출 전 실패 |
-| `--mode review` | 같은 실제 project cwd를 전체 탐색하는 리뷰 | AGY native plan; Claude review(plan과 같은 `Read,Glob,Grep` + git·시험 셸); Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex native `exec review` — **권한 제한 없음(아래 주의)** |
+| `--mode review` | 같은 실제 project cwd를 전체 탐색하는 리뷰 | AGY native plan; Claude review(plan과 같은 `Read,Glob,Grep` + git·시험 셸); Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex native `exec review -c approval_policy="never"` — **권한 제한 없음(아래 주의)** |
 
 - 이번 mode는 text operation 전용이다.
 - Claude plan/review에는 `Bash,PowerShell`과 `--permission-mode bypassPermissions`가 있어 `git diff`와
@@ -57,7 +57,7 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
   요청을 무시하고 그 설정의 `defaultMode`로 돈다. 셸 명령이 거부되는데도 호출은 exit 0으로 끝날 수 있다.
   디스패처는 `bypassPermissions`를 요청한 모든 claude
   호출(셸을 연 plan/review, `--mode`를 생략한 호출)에서 자식이 시작 이벤트로 알린 실제 권한 모드를 읽어
-  요청과 비교한다. 같으면 호출자에게 달라지는 것이 없다. 다르면 exit 7이고, 자식이 모드를 알리지 않아
+  요청과 비교한다. 같으면 호출자에게 달라지는 것이 없다(단 `--mode` 생략 후 `--host-skills --host-hooks --host-mcp --host-docs`로 모든 호스트 격리 축을 연 경우에만 별도 `[dispatch] 격리 없음` 줄과 `isolationNotice` 필드가 붙는다). 다르면 exit 7이고, 자식이 모드를 알리지 않아
   확인하지 못한 경우도 exit 7이다. stderr는 `permission mode differs`(다름)와
   `permission mode unconfirmed`(확인 못 함)를 구별해 적고(다름은 요청·실제 모드, 확인 못 함은 요청 모드만), raw·portable
   영수증에는 `permissionMode {requested, actual, status}`가 더해진다(`status`는 `different`·`unconfirmed`,
@@ -82,8 +82,8 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 - ⚠ **`--mode review`의 강도는 벤더마다 다르다 — Codex에서는 권한을 제한하지 않는다.**
   Claude는 `--tools` allowlist에서 **내장 Write·Edit를 빼되 셸은 기본으로 남기고**, AGY는
   native plan + 입력 프로필(쓰지 말라는 지시)로 쓰기를 막으려 한다 — 디스패처가 AGY의 도구를 제거하지는 않는다. 반면 **Codex CLI에는 그런 층이 없다** — 권한을 좁히는 수단이 샌드박스
-  (`-s read-only`)뿐이고, 이 프로젝트는 샌드박스를 쓰지 않는다(맥락 전달이 어렵고 결과
-  품질이 떨어진다). 그래서 Codex의 `exec review`는 **"무엇을 볼지"를 정하는 워크플로**이지
+  (`-s read-only`)뿐이고, 이 프로젝트는 리뷰에 `-s read-only`를 쓰지 않는다(맥락 전달이 어렵고 결과
+  품질이 떨어진다. 이미지 생성에만 `-s workspace-write`를 붙인다). 그래서 Codex의 `exec review`는 **"무엇을 볼지"를 정하는 워크플로**이지
   권한 축소가 아니다(codex-cli 0.169.0의 `codex exec review --help`는 `--uncommitted`·`--base`·`--commit`
   같은 대상 지정과 모델·설정 옵션을 두고 `-s/--sandbox`는 없다 — 그 `--help`를 직접 읽어 확인). `--mode review`로 부른 Codex 호출의 sandbox 값은 mode가 아니라
   `~/.codex/config.toml`의 `sandbox_mode`에서 온다. **Codex 리뷰에서 파일을 지키는 것은
@@ -95,7 +95,7 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
   아래 「codex에 `--mode review`를 붙이지 않는 이유」).
 - reviewer는 파일 수정·stage·commit·설치·공개를 하지 않는다.
 - receipt의 `requestedMode`·`effectiveMode`·`inputProfile`로 요청 mode와 provider translation을 확인한다.
-- 지원하지 않는 조합은 default로 조용히 폴백하지 않는다.
+- 지원하지 않는 조합은 default로 조용히 폴백하지 않는다. 직접 `run()` 호출에 `null`·빈 문자열·오타 등 비유효 `mode`를 넘겨도 스폰 없이 `exit 2`(`invalid_mode`)로 거절한다.
 - 명시적 plan/review가 0바이트를 반환하면 provider exit 0이어도 dispatcher exit 4다.
 
 ## Madi 게이트 바로 보내기 — 저자게이트·리뷰게이트
@@ -106,7 +106,7 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 그 벤더가 받는 `--model`·`--effort`·mode·격리 플래그로 바꾼다(Devin은 `--effort`를 받지 않는다. 아래 「독립 2차 패스」).
 
 **brief는 게이트의 조립기가 만든다 — 손으로 짜지 않는다.** 저자게이트와 리뷰게이트는 각자 조립기를
-갖고 있고, 완주 토큰·동결 범위·렌즈 전문도 거기서 나온다. 위의 5필드(역할/대상/제약/출력 형식/Do NOT)는
+갖고 있고, 완주 토큰·동결 범위·렌즈 전문도 거기서 나온다. 아래 「공통: brief 파일 먼저」의 5필드(역할/대상/제약/출력 형식/Do NOT)는
 **게이트가 아닌 일반 호출을 손으로 조립할 때**의 지침이다.
 
 ```bash
@@ -122,13 +122,13 @@ node <dispatch> --vendor codex --model terra --effort high \
 대조 두 간선, 수리, 재실행, 그리고 2회차부터 판본 대조 — **여섯이나 일곱**이다. 리뷰게이트는 렌즈마다
 하나로 **보통 하나에서 셋**이라, 파일보다 `--expect-output`을 반복하는 게 간단하다. 어느 쪽이든 등록한 토큰이
 모두 출력에 나왔는지가 **끝까지 간 호출과 중간에 멈춘 호출을 가르는 근거**다 — 산출물만 봐서는 안 갈린다.
-단 디스패처는 토큰이 출력에 글자 그대로 있는지만 보므로 토큰이 없는 단계는 검사하지 못하고, 토큰끼리 서로 다른지·
-순서대로 나왔는지·그 단계가 실제로 수행됐는지도 검사하지 않는다(토큰은 서로의 부분 문자열이 되지 않게 고른다).
+단 디스패처는 저자 본문에서 앞뒤 공백을 뺀 단독 줄이 토큰(또는 백틱 한 쌍으로 감싼 토큰)과 정확히 일치하는지만 보므로 토큰이 없는 단계는 검사하지 못하고, 토큰끼리 서로 다른지·
+순서대로 나왔는지·그 단계가 실제로 수행됐는지도 검사하지 않는다.
 `--expect-total`은 자동 계산되지 않고 호출자가 「구획이 몇이었나」를 직접 신고하는 값이다.
 
 **codex에 `--mode review`를 붙이지 않는 이유** — brief가 findings 형식을 정하는 게이트에서는 호출자가
 codex에 `--mode`를 주지 않는다. mode를 주면 codex 자체 리뷰 보고 형식이 brief의 형식보다 앞서기 때문이다
-(디스패처가 mode를 대신 빼 주지는 않고, 형식도 검증하지 않는다. 확인하는 것은 `--expect-output` 토큰이 출력에 있는지뿐이다). 게다가 codex의
+(디스패처가 mode를 대신 빼 주지는 않고, 형식도 검증하지 않는다. 확인하는 것은 `--expect-output` 토큰이 저자 본문에 단독 줄로 나왔는지뿐이다). 게다가 codex의
 review는 권한을 좁히지도 않으므로(아래 ⚠, codex-cli 0.169.0 기준 `exec review`에 `-s` 없음) mode로 얻을 게 없다. 그래서 **mode를 빼고 격리를 직접
 준다** — `--no-host-hooks --no-host-docs`. Claude 리뷰어는 반대로
 `--mode review`를 쓴다 — 그쪽은 mode가 실제로 권한을 좁히고 호스트 설정도 기본 차단한다.
@@ -194,9 +194,10 @@ review는 권한을 좁히지도 않으므로(아래 ⚠, codex-cli 0.169.0 기�
 ## 호출 fast-path
 
 소비 애플리케이션의 텍스트 생성은 `dispatch.mjs --request-json <파일>
---response-json <파일>` 통합 경로를 쓸 수 있다. request schema v1은 `operation=generate`,
+--response-json <파일>` 통합 경로(또는 단독 진입점 `scripts/generation-dispatch.mjs --request-json <파일> --response-json <파일>`)를 쓸 수 있다. request schema v1은 `operation=generate`,
 요청 provider/model, 분리된 `system`/`user`, stream, env-file 포인터,
 `max_retries`(기본 5, 0~16), `lens_id`(최대 64자)를 받는다. `budget`은 거부한다.
+`model`에는 전체 모델 ID를 쓴다(계열 이름은 여기서 풀지 않는다). `claude`·`agy` provider는 `--request-json`에서 지원하지 않으며 시작 전에 거절한다. `--vendor claude`·`--vendor agy` 일반 호출을 쓴다.
 한 요청은 지정 provider 하나만 접촉하며 같은 provider의 일시 실패만 2초·2배·최대 60초로
 재시도하고 full jitter를 적용한다. `Retry-After`가 없으면 `[0, 계획 백오프]`, 있으면
 스케줄링 값을 최대 3600초로 제한한 뒤 `[Retry-After, max(계획 백오프, Retry-After)]`에서
@@ -249,7 +250,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/provider-probe.mjs" --targets-json providers.j
 ```
 
 `providers.json`은 `schema_version: 1`, `providers: [{ provider, model }]`, 선택적 `env_file`을
-갖는다. 각 항목에 64-token·재시도 0회 요청을 기존 `--request-json` 경로로 보내고 status·
+갖는다. 각 항목에 `max_completion_tokens` 64·재시도 0회 요청(구독 CLI provider에는 64 제한이 적용되지 않고 실제 CLI를 띄워 사용량이 든다. `claude`·`agy`는 거절)을 기존 `--request-json` 경로로 보내고 status·
 소요시간·`failureClass` 표를 출력한다. 프로브 결과는 저장·캐시하지 않고 대체 모델을 선택하지
 않는다. 일반 raw/portable 영수증이 유일한 영구 증거다.
 
@@ -258,7 +259,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/provider-probe.mjs" --targets-json providers.j
 대조해 벤더를 고른다(`gemini`와 허용되는 Gemini 4 이름은 카탈로그 이름 조회 없이 AGY로 가고, 그 밖의 Gemini 4 꼴은
 exit 2로 거부한다 — 아래 AGY 절). 모델 메타데이터는 `~/.second-opinion/model-catalog-v1.json`에 캐시되고
 디스패처가 정해진 주기로 갱신한다(Codex는 매 호출 자기 로컬 캐시를 읽는다). `--vendor devin`은 카탈로그를 읽지 않고,
-`--request-json` 경로는 카탈로그도 최신 모델 규칙도 쓰지 않는다. 자동 라우팅에서 카탈로그가 이름 하나로 모델을
+`--request-json` 경로는 통합 카탈로그·갱신·최신 모델 규칙을 쓰지 않으며, codex 이름만 Codex 로컬 카탈로그와 대조한다. 자동 라우팅에서 카탈로그가 이름 하나로 모델을
 정하지 못하면(맞는 모델이 없거나 여럿이면) 실행 전에 exit 2로 거절한다.
 
 `--vendor`를 명시했을 때의 모델 이름과 버전 없는 이름 규칙은 아래 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정본이다. 박힌 `--vendor`는 절대 바뀌지 않는다.
@@ -305,7 +306,7 @@ Claude·AGY의 review와 강도가 다르니 같은 안전장치로 취급하지
 
 이미지·오디오·영상 과업은 `--operation media-analyze`(또는 하위호환 `image-analyze`, 입력 `--input <파일>`)·`--operation image-generate`를 쓴다. Codex 정적 이미지 단독 입력은 `codex exec -i`를 유지하고, 오디오·영상 입력은 구독 기반 `codex app-server --stdio`(`--model astra` 등 `audio` 모달리티 모델 필수)로 실행한다. Codex 영상 검수는 네이티브 영상 디코더가 없어 `ffprobe`/`ffmpeg`가 키프레임(최대 8장)과 추출 오디오를 임시 폴더에 뽑아 주입하고 종료 시 삭제하는 **「키프레임과 추출 오디오로 본 검수」** 다. Codex 이미지 생성(`--operation image-generate`)은 `--aspect-ratio` (`1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`auto`), `--background` (`transparent`·`opaque`·`auto`), `--input` (참고·편집 이미지 최대 5장), `--image-out`, `--count` (`1..4`, 순차 반복 호출)를 받는다 — 상세는 `references/adapter-codex.md`.
 
-정본은 `scripts/vendor-policy.mjs`다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
+정본은 `scripts/adapters/codex.mjs`(호환 파사드 `scripts/vendor-policy.mjs`)다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
 timeout이 나면 먼저 직접 자식에 `child.kill()`을 보내고, 유예가 끝날 때까지 자식이 정리되지 않으면 강제 종료를 시도한다(Windows는 `taskkill /T /F`로 트리를 끊으려 하며 실패해도 무시, POSIX는 직접 자식에 `SIGKILL`만 보낸다). 벤더가 만든 자손 프로세스가 남을 수 있다.
 
 - brief 내용은 stdin으로 전달된다(디스패처가 처리) — argv에 콘텐츠를 넣지 않는다.
@@ -341,7 +342,7 @@ AGY headless는 command permission을 물을 수 없으므로 dispatcher가 expl
 디스패처가 그 도구를 차단하지는 않는다.
 원 brief는 손실 없이 보존되고, 적용 사실은 receipt의 `inputProfile`에 기록된다.
 그래도 command auto-denial 뒤 출력이 비고 agy가 0으로 끝났으면 dispatcher가 exit 4로 실패시킨다(0이 아닌 코드는 그대로).
-**AGY plan/review는 `--cwd` 안만 읽는다(agy 1.3.1 기준, `dispatch.mjs`의 `agyHeadlessDenial` 주석).** 밖의 파일을 읽으려 하면 agy가 헤드리스에서 자동 거부하고,
+**AGY plan/review는 `--cwd` 안만 읽는다(agy 1.3.1 기준, `scripts/adapters/agy.mjs`의 `agyHeadlessDenial`).** 밖의 파일을 읽으려 하면 agy가 헤드리스에서 자동 거부하고,
 그때까지의 작업을 버린 채 출력 없이 턴을 끝낸다. `--err`를 주었고 stdout이 비었으며 timeout이 아니면,
 stderr 마지막 16KB에 agy의 거부 문장(또는 auto-denied·denied permission 낱말)이 있을 때 dispatcher가
 거부된 도구를 적은 `dispatch agy permission denied` 줄을 내고, 영수증 sink가 설정돼 쓰기가 성공했다면 raw·portable 영수증에 `vendorDenial {tool, source}`가
@@ -351,7 +352,7 @@ stderr 마지막 16KB에 agy의 거부 문장(또는 auto-denied·denied permiss
 
 이미지·미디어 분석은 `--operation image-analyze` 또는 `--operation media-analyze`(입력 `--input <파일>`), 이미지 생성(나노바나나3)은 `--operation image-generate`(`--mode` 생략; `--aspect-ratio` `1:1`·`2:3`·`3:2`·`3:4`·`4:3`·`9:16`·`16:9`, `--input` 참고 이미지 최대 3장, `--image-out`, `--count` `1..4` 순차 반복 지원, `--background`는 exit 2 거절)를 사용한다 — 상세는 `references/adapter-antigravity.md`.
 
-정본은 `scripts/vendor-policy.mjs`다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
+정본은 `scripts/adapters/agy.mjs`(호환 파사드 `scripts/vendor-policy.mjs`)다. 아래 raw 벤더 커맨드 언급은 비정본인 내부 동작 설명·수동 디버깅용이다.
 
 - brief는 무-플래그 stdin으로 넘어가며 8 MiB를 넘으면 거절된다(`MAX_BRIEF_BYTES`, 정본은 `references/adapter-antigravity.md`). 대형 입력이나 stdin 재파손 때는 읽을 파일을 `--cwd` 안에 두고 그 경로를 brief에 적어 읽게 한다(`--add-dir`은 디스패처 인자가 아니라 내부 조립 인자다).
 - 디스패처는 요청 `--cwd`를 AGY의 `--add-dir`로 항상 결속한다. AGY는 process cwd와 무관하게
@@ -359,7 +360,11 @@ stderr 마지막 16KB에 agy의 거부 문장(또는 auto-denied·denied permiss
   결속하지 못한다.
 - 파일 읽기 성공을 hidden token으로 확인해야 하는 호출은 `--out <path>`와
   `--expect-output <ASCII-token, 최대 1024자>`을 함께 쓴다. token은 공백 없는 출력 가능 ASCII(0x21–0x7e)다. 이 flag는 최대 12회 반복할 수 있으며 준
-  순서대로 모든 token을 stdout에서 literal 검사한다. token은 brief나 vendor argv로 보내지 않고,
+  순서대로 저자 본문에서 앞뒤 공백을 뺀 한 줄이 token과 정확히 같거나 백틱 한 쌍으로 감싼 token일 때만 센다.
+  문장 속 언급·부정문·목록·같은 줄의 다른 글자는 세지 않는다. 두 token 출처에 같은 기본 판정을 쓰며 opt-in 인자는 없다.
+  Claude는 검증된 JSON의 `result`, Grok은 `text`만 검사해 도구 결과·다시 흘러나온 입력은 제외한다.
+  Codex·AGY·Devin은 plain 답변 stdout을 쓴다. 본문에 언급만 된 이름은 stderr의 `mentioned without marker line`으로
+  따로 알린다. 숨은 토큰 검사 brief에는 파일을 읽고 토큰을 한 줄로 내라고 지시한다. token은 brief나 vendor argv로 보내지 않고,
   벤더가 0으로 끝났는데 하나라도 없으면 dispatcher/receipt exit 4이며 stderr가 빠진 token 이름 전부를 낸다(벤더가 실패하면
   그 코드를 유지하고, Claude·Grok 결과 형식 검사가 먼저 실패하면 token 목록 없이 exit 4다). token 원문은
   영수증에 남으므로 두 영수증 sink를 벤더가 읽을 수 있는 `--cwd` 아래나 다음 호출 입력으로 두지 않는다.
@@ -524,7 +529,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 | `--aspect-ratio <비율>` | **AGY**: `1:1`·`2:3`·`3:2`·`3:4`·`4:3`·`9:16`·`16:9` (생략 시 `1:1`)<br>**Grok**: `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`2:1`·`1:2`·`19.5:9`·`9:19.5`·`20:9`·`9:20`·`auto` (생략 시 `auto`)<br>**Codex**: `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`auto` (생략 시 `auto`) | 미지원 비율 값은 spawn 전 `exit 2`로 거절하고 해당 벤더 허용 목록을 stderr에 안내 |
 | `--background <모드>` | **Codex 전용**: `transparent`·`opaque`·`auto` | Grok·AGY에 주거나 `transparent`를 `.jpg`/`.jpeg` `--image-out`과 함께 주면 spawn 전 `exit 2` 거절 |
 | `--input <파일>` | 반복 가능(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 파일당 50MB 이하): **Codex 최대 5장**, **Grok·AGY 최대 3장** | AGY는 입력·출력 부모 폴더를 `--add-dir`에 자동 추가(Grok 세션은 `--add-dir`를 받지 않고 `--cwd`로만 열림). Grok에서 `--input` 1장과 입력 픽셀 비율과 다른 `--aspect-ratio`(`auto` 제외)를 함께 주면 단일 편집이 입력 비율로 고정되므로 spawn 전 `exit 2` 거절(입력 그림 2장 이상 또는 Codex/AGY 사용 안내) |
-| `--image-out <파일>` | `.png`·`.jpg`·`.jpeg`·`.webp` 목표 경로 (`--brief`·`--input`·`--out`·`--err`·영수증 경로와 충돌 시 `exit 2`) | `--count 1`(또는 생략)은 `<dir>/<stem><ext>`, `--count 2..4`는 `<dir>/<stem>-1<ext>`..`<dir>/<stem>-N<ext>`로 저장 |
+| `--image-out <파일>` | `.png`·`.jpg`·`.jpeg`·`.webp` 목표 경로 (`--brief`·`--input`·`--out`·`--err`·영수증 경로와 충돌 시 `exit 2`) | `--count 1`(또는 생략)은 `<dir>/<stem><ext>`, `--count 2..4`는 `<dir>/<stem>-1<ext>`..`<dir>/<stem>-N<ext>`로 저장. Codex는 `--cwd` 안의 경로를 준다. |
 | `--count <1..4>` | 정수 `1..4` (범위 밖·비정수는 spawn 전 `exit 2` 거절) | **Grok**은 1회 실행 안에서 내장 병렬 도구 호출로 처리하고, **Codex·AGY**는 디스패처가 내부 순차 반복 호출(`1..N`)로 생성 |
 
 - **정확한 비율 맞춤(가운데 자르기와 원본 보존)**: 명시한 `--aspect-ratio`(`auto` 제외)와 실제 생성 이미지의 픽셀 비율이 `0.5%` 넘게 어긋나면(참고 이미지 비율 끌림이나 벤더 프리셋 비율 스냅 포함), 세 벤더 공통으로 원본을 `<dir>/<stem>.original<ext>`(다중 장수는 `<dir>/<stem>-i.original<ext>`)에 먼저 보존한 뒤 로컬 `ffmpeg` 가운데 자르기(`center crop`, PNG는 RGBA 알파 보존)로 정확한 비율 파일을 목표 경로에 기록하고 순수 Node 바이너리 헤더 파서로 픽셀 크기를 재검증한다(검증 실패 시 fail-closed `exit 4`). raw 영수증(`SECOND_OPINION_RECEIPT`)은 `imageGenerate`에 요청 옵션과 파일별 `width`·`height`·`format`·`cropped`·`originalPath`를 기록한다.
@@ -573,7 +578,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
    완료된 dispatch는 설정된 각 sink에 append를 한 번씩 독립 시도한다. portable I/O 실패는
    경로 없는 고정 경고만 남기는 fail-open이며 다른 sink나 dispatch exit를 바꾸지 않는다.
    정규화 후 같은 경로 또는 이미 존재하는 같은 파일은 spawn 전 exit 2지만, 이는 보안 경계가
-    아닌 평범한 오설정 방지다. 디스패처 자체의 exit 집합은 `0`·`2`·`3`·`4`·`124`(실패한 벤더 자식은 자기 코드, 예: `1`)이고,
+    아닌 평범한 오설정 방지다. 디스패처 자체의 exit 집합은 `0`·`2`·`3`·`4`·`124`(실패한 벤더 자식은 자기 코드, 예: `1`. Codex 오디오·영상 `app-server` 호출의 프로토콜 오류·turn 실패는 자식이 0이 아닌 코드로 끝나지 않았으면 `1`)이고,
     자식이 성공해 기대 출력 검사 등까지 통과해 0이 될 plan/review의 변경 관측·관측 실패에는 각각 `5`·`6`이, `bypassPermissions`를 요청한
     claude 호출의 실제 권한 모드가 다르거나 확인되지 않으면 `7`이 추가된다(이미 4나 자식 실패 코드가 정해졌으면 그 코드가 유지된다). `ts`는
    타임스탬프일 뿐 상관 키가 아니다. 원자성·동일 행수·순서·행별 짝짓기와 항상 두 행을 보증하지 않는다.
@@ -585,13 +590,13 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 
 ## 릴리스 모델 목록 조회
 
-`node <dispatch.mjs> --list-models`는 네트워크 호출이나 갱신 없이 JSON을 출력한다. `release`는 릴리스 스냅샷이며 `execution`은 현재 로컬 원천이다. Codex는 활성 `CODEX_HOME`의 `models_cache.json`, 그 밖의 카탈로그 벤더는 통합 캐시를 읽는다. `network: not-used`와 `connectivity: unknown`은 접속 상태를 측정하지 않았다는 뜻이다. 상태는 `ok`, `empty`, `missing`, `corrupt`, `unavailable`, Devin의 `direct-only`로 표시한다. 모든 원천이 `ok` 또는 `direct-only`면 exit 0, 그 외는 exit 1, 추가 인자는 exit 2다. 등재는 실호출 성공이 아니며 확인 상태와 증거는 릴리스 스냅샷의 행마다 다르다.
+`node <dispatch.mjs> --list-models`는 네트워크 호출이나 갱신 없이 JSON을 출력한다. `release`는 릴리스 스냅샷이며 `execution`은 현재 로컬 원천이다. Codex는 활성 `CODEX_HOME`의 `models_cache.json`, 그 밖의 카탈로그 벤더는 통합 캐시를 읽는다. `network: not-used`와 `connectivity: unknown`은 접속 상태를 측정하지 않았다는 뜻이다. 상태는 `ok`, `empty`, `missing`, `corrupt`, `unavailable`, Devin의 `direct-only`로 표시한다. 모든 원천이 `ok` 또는 `direct-only`면 exit 0, 그 외는 exit 1, 추가 인자는 exit 2다. 등재는 실호출 성공을 뜻하지 않는다.
 
 릴리스 생성기의 선택 입력 confirmations JSON은 `vendor`, `model`, 공개 HTTPS `evidence` 링크와 `receipt`를 가진 객체 배열이다. `receipt`의 벤더·전달 모델이 일치하고 호출 실행·성공·시각과 `vendorUsage.actualModels`의 단일 실제 모델이 있어야 한다. 관리자가 원본 영수증과 공개할 링크·필드를 확인한다. 생성기는 링크나 영수증의 진위를 인증하지 않는다.
 
 ## 영수증 필드와 버전 없는 모델 이름 규칙 (정본)
 
-이 절이 영수증 필드(`vendorUsage`·`vendorUsageStatus`·`actualModels`·`cachedInputTokens`·`retryAfter`)와 모델 이름 계약의 정본이다. `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --help`가 같은 계약을 영어로 짧게 말한다. README 두 편과 `references/*.md`는 이 절을 가리킨다. 이 절과 `--help`가 어긋나면 코드(`dispatch.mjs`·`generation-dispatch.mjs`·`portable-receipt.mjs`)가 맞는 쪽이다.
+이 절이 영수증 필드(`vendorUsage`·`vendorUsageStatus`·`actualModels`·`cachedInputTokens`·`retryAfter`·`isolationNotice`)와 모델 이름 계약의 정본이다. `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --help`가 같은 계약을 영어로 짧게 말한다. README 두 편과 `references/*.md`는 이 절을 가리킨다. 이 절과 `--help`가 어긋나면 코드(`scripts/core/receipt.mjs`·`scripts/core/orchestrator.mjs`·`scripts/core/resolve.mjs`·`scripts/adapters/*.mjs`·`scripts/generation-dispatch.mjs`·`scripts/generation/errors.mjs`·`scripts/portable-receipt.mjs`)가 맞는 쪽이다.
 
 ### 영수증 필드
 
@@ -609,16 +614,17 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
   ```
 
   `reasoningOutputTokens`는 `outputTokens`의 내역이므로 따로 더하지 않는다(OpenAI usage 규약, codex-cli 0.169.0에서 필드 존재 확인). 이 식은 토큰 수를 세는 것이지 가격이 아니므로 모델별 요율로 따로 가중한다. Claude·Grok·agy 행에는 이 식을 쓰지 않는다(Claude·Grok은 `cacheCreationInputTokens`·`cacheReadInputTokens`로 따로 남기고, agy는 사용량이 없다). API provider 영수증은 usage가 있으면 raw·portable 모두 `cachedInputTokens`가 `null`이고(provider가 usage를 주지 않으면 `vendorUsage` 자체가 `null`) 디스패처는 provider가 알린 캐시량을 보존하지 않으므로, 이 식을 API에 옮기지 않는다. 캐시 할인이 반영되지 않은 값이라 CLI와 같은 기준이 아니고, 옮기면 캐시 입력을 이중으로 차감할 수 있다.
+- **`isolationNotice`** — `--mode`를 생략(`default`)하고 실제 호스트·호출자 격리 축이 하나도 활성화되지 않았을 때만(`--no-host-hooks`·`--no-host-docs` 미지정, Claude `--safe-mode`·차단 축 없음, Devin bundled config 없음) raw·portable 양쪽 영수증에 `"격리 없음"`으로 기록되고 stderr에 `[dispatch] 격리 없음` 한 줄이 출력된다. 명시적 `--mode plan|review`나 호스트 격리가 켜진 호출, 비유효 `mode` 거절 행, 벤더 인자를 조립하기 전에 끝난 행(필수 인자 누락·지원하지 않는 조합 같은 검증 거절, 준비 단계의 파일 입출력 실패), `--request-json` 생성 경로 행, 직접 `run()`에 `mode: "default"`를 넘긴 행에는 이 필드가 없다.
 - **`retryAfter`** — HTTP 생성 경로의 실패 response와 raw 영수증은 **마지막 시도의** `retryAfter: { observed, value }`를 남긴다. `value`는 수신한 `Retry-After` 원문 문자열이고 그 안의 비밀값만 가린다. `observed: true`이면서 `value: null`이면 `Retry-After` 헤더가 없었다는 뜻이다. `observed: false`는 응답 헤더를 관측하지 못했다는 뜻이다. 재시도 끝에 성공한 호출의 영수증은 값을 기록하지 않고 `false`로 두므로 관측 실패의 증거가 아니다.
 
 ### 모델 이름 계약 넷
 
-`--vendor`를 박으면 벤더는 바뀌지 않는다. 그 위에서 호출자가 기댈 수 있는 것은 아래 넷뿐이다. 이름이 풀리는 세부 분기는 코드(`dispatch.mjs`의 `resolveVendorModelAlias`·`latestBareModel`)가 정본이며 문서에 옮기지 않는다.
+`--vendor`를 박으면 벤더는 바뀌지 않는다. 그 위에서 호출자가 기댈 수 있는 것은 아래 넷뿐이다. 이름이 풀리는 세부 분기는 코드(`scripts/core/resolve.mjs`의 `resolveVendorModelAlias`·`latestBareModel`)가 정본이며 문서에 옮기지 않는다.
 
 1. **가족 이름은 최신으로 풀리도록 되어 있다.** 버전 없는 가족 이름(`sol`·`luna`·`terra`·`astra`, `opus`·`sonnet`·`fable`·`haiku`, `grok` 등)은 그 계열의 최신 카탈로그 모델로 풀리도록 되어 있다. 다만 카탈로그 상태에 따라 다른 ID로 풀리거나 쓴 그대로 갈 수 있다.
 2. **실제 ID는 직접 확인한다.** 어느 ID로 풀렸는지는 호출 전에 `--dry-run` 출력의 `modelRequested`→`model`로, 호출 뒤에 영수증의 `model`로 확인한다.
 3. **재현이 필요하면 전체 ID를 쓴다.**
-4. **자동 라우팅은 모르는 이름을 거절한다.** `--vendor`를 생략했는데 카탈로그에 맞는 모델이 없으면 디스패처가 실행 전에 exit 2로 거절한다(`unknown model for automatic vendor routing`, `dispatch.mjs`의 `resolveModelRouteDetailed`).
+4. **자동 라우팅은 모르는 이름을 거절한다.** `--vendor`를 생략했는데 카탈로그에 맞는 모델이 없으면 디스패처가 실행 전에 exit 2로 거절한다(`unknown model for automatic vendor routing`, `scripts/core/resolve.mjs`의 `resolveModelRouteDetailed`).
 
 예외는 둘이다. AGY의 Gemini 4 이름은 AGY가 정식 ID만 받아서 따로 정해진 허용·거부 규칙을 쓰며(규칙은 `--help`의 Gemini 4 절 한 곳이 정본이다), Devin 슬러그는 해석 없이 그대로 전달된다. `--request-json` 경로는 최신 모델 규칙도 카탈로그 갱신도 쓰지 않는다.
 

@@ -31,13 +31,13 @@ raw/portable 영수증은 `modelReported`·`effortRequested`·`truncatedSuspecte
 `promptSource`·실측 `promptBytes` 필드를 나란히 두지만, Codex 구독 생성 경로는 요청의
 `promptSource`·stop 신호·`truncatedSuspected`·`effortRequested`를 CLI 영수증으로 넘기지 않아 그 값들은 `null`이다
 (`CODEX_EFFORT` 값은 raw의 별도 `effort` 필드에 담길 수 있다). `promptBytes`는 실행된 호출에서 직렬화한 실제 brief 바이트이고
-spawn 전 실패 행에서는 0이다. raw CLI에만 실측·리댁션된 `argv`와
+spawn 전 실패 행에서는 0이다. raw CLI에만 디스패처가 조립해 리댁션한 `argv`와
 `executable`이 추가되고 portable에는 locator를 넣지 않는다.
 
 ### Provider 진단 프로브
 
 `node "$CLAUDE_PLUGIN_ROOT/scripts/provider-probe.mjs" --targets-json providers.json`은 나열한
-provider/model마다 기존 `--request-json` 경로로 64-token·재시도 0회 요청을 한 번 보내고
+provider/model마다 기존 `--request-json` 경로로 `max_completion_tokens` 64·재시도 0회 요청을 한 번 보내고(구독 CLI provider에는 64 제한이 적용되지 않고 실제 CLI를 띄워 사용량이 든다. `claude`·`agy`는 거절)
 status·소요시간·`failureClass`를 표로 낸다. 결과를 저장·캐시하거나 대체 모델을 고르지 않는다.
 설정된 raw/portable 영수증만 영구 증거로 남는다.
 
@@ -55,21 +55,21 @@ Codex cache에는 opencodex가 넣은 프록시 항목(`anthropic/…`·`xai/…
 
 ### 명시적 review mode
 
-`--mode review`는 실제 repo cwd에서 native `codex exec review -`로 번역한다. sandbox,
-worktree, snapshot, packet 분리를 만들지 않는다. mode 생략은 기존 `codex exec -`다.
+`--mode review`는 실제 repo cwd에서 native `codex exec review -c approval_policy="never" ... -`로 번역한다. sandbox,
+worktree, snapshot, packet 분리를 만들지 않는다. mode 생략은 `codex exec -c approval_policy="never" ... -`다(오디오·영상 `app-server` 호출도 `-c approval_policy="never"`와 `thread/start` `approvalPolicy: "never"`를 함께 보낸다).
 Codex CLI에는 이 계약이 요구하는 non-sandbox native plan mapping이 없으므로
 `--mode plan`은 호출 전 `mode_unsupported`로 실패하며 default로 폴백하지 않는다.
 
 ⚠ **Codex의 `--mode review`는 권한을 제한하지 않는다 — Codex CLI의 한계다.**
 Claude는 `--tools` allowlist에서 내장 Write·Edit를 빼되 셸은 기본으로 남기고, AGY는 native
 plan + 읽기 전용 입력 프로필을 사용한다. Codex에는 그 층이 없다 — 권한을 좁히는 수단이 샌드박스(`-s read-only`)
-뿐인데 이 프로젝트는 샌드박스를 쓰지 않는다(맥락 전달이 어렵고 결과 품질이 떨어진다).
+뿐인데 이 프로젝트는 리뷰에 `-s read-only`를 쓰지 않는다(맥락 전달이 어렵고 결과 품질이 떨어진다. 이미지 생성에만 `-s workspace-write`를 붙인다).
 `codex exec review --help`에는 `-s`가 없고(codex-cli 0.169.0 기준), 있는 `--uncommitted`·`--base` 같은 옵션은
 **무엇을 볼지**를 고르는 것이지 권한이 아니다. `--mode review`로 부른 호출의 sandbox 값은 mode가 정하지 않고
 호출 환경에서 온다 — 기본은 `~/.codex/config.toml`의 설정이며, 명시 CLI 옵션·프로필·앱 세션 정책에
 따라 달라질 수 있다(아래 문단).
 
-Codex 텍스트 호출의 sandbox와 approval은 디스패처가 정하지 않고 사용자의 `~/.codex/config.toml`의 `sandbox_mode`·`approval_policy`에서 상속된다. 명시 CLI 옵션·프로필·앱 세션 정책에 따라 실제 호출은 달라질 수 있으므로 config 한 줄로 단정하지 않는다. 발주 전에 stderr 실행 헤더의 sandbox·approval 줄을 확인하고, 구현 루프 전에 작업 폴더에 짧게 파일을 써서 쓰기가 되는지 확인한다. `danger-full-access`는 파일 접근 제한을 푸는 설정이며 OS 관리자 권한과 다르다. 사용자 동의로만 켜며 디스패처나 설치가 묵시적으로 켜지 않는다. 이 설정을 되돌릴 때, `sandbox_mode`·`approval_policy` 두 줄을 새로 추가했다면 그 두 줄만 지우고, 이미 있던 값을 바꿨다면 원래 값으로 복원한다.
+Codex 텍스트 호출의 `sandbox_mode`는 디스패처가 정하지 않고 사용자의 `~/.codex/config.toml`에서 상속된다. 반면 `approval_policy`는 비대화형 호출이 승인 대기·거절로 멈추지 않도록 디스패처가 호출 단위로 `-c approval_policy="never"`(`app-server`는 `thread/start` `approvalPolicy: "never"` 포함)를 주입해 고정하며 `~/.codex/config.toml`은 수정하지 않는다. 명시 CLI 옵션·프로필·앱 세션 정책에 따라 실제 호출은 달라질 수 있으므로 config 한 줄로 단정하지 않는다. 발주 전에 stderr 실행 헤더의 sandbox·approval 줄을 확인하고, 구현 루프 전에 작업 폴더에 짧게 파일을 써서 쓰기가 되는지 확인한다. `danger-full-access`는 파일 접근 제한을 푸는 설정이며 OS 관리자 권한과 다르다. 사용자 동의로만 켜며 디스패처나 설치가 묵시적으로 켜지 않는다. `~/.codex/config.toml`의 `sandbox_mode`(또는 `approval_policy`) 설정을 되돌릴 때, 새로 추가한 줄만 지우고, 이미 있던 값을 바꿨다면 원래 값으로 복원한다.
 → **Codex 리뷰에서는 brief에 쓰기 금지를 명시하고 호출 후 작업 트리 관측 결과를 확인한다.**
 관측 결과는 변경 주체를 가리지 않는다. `--mode review`를 읽기 전용 보증으로 계산하지 않는다.
 
@@ -92,9 +92,12 @@ argv에 `--disable hooks`와 `-c project_doc_max_bytes=0`이 붙는다.
 호출(리뷰 워크플로 형식에 눌리면 안 되는 경우)이 정확히 이 형태다 —
 `--vendor codex --no-host-hooks --no-host-docs`, `--mode` 없이. (`--operation`은 생략하면 `text`라
 적지 않아도 되고, 적어도 같다.)
-영수증의 `hostIsolation`은 **실행 행에는 넘긴 플래그, 유효한
+영수증의 `hostIsolation`은 **실행 행에는 넘긴 플래그(항상 포함되는 `-c approval_policy="never"` 포함), 유효한
 dry-run 행에는 계획, 영수증을 쓰는 그 밖의 spawn 전 실패 행에는 빈 배열**을 남긴다(인자 검증 오류와
-입출력 경로 충돌은 영수증을 쓰기 전에 끝난다). 리뷰를 받는 쪽은 호출자
+입출력 경로 충돌은 영수증을 쓰기 전에 끝난다). `--mode`를 생략하고 `--no-host-hooks`·`--no-host-docs`도
+모두 주지 않아 호스트 격리 축이 하나도 활성화되지 않았을 때만 stderr에 `[dispatch] 격리 없음` 한 줄과
+raw·portable 영수증에 `isolationNotice: "격리 없음"`이 기록된다(`--no-host-hooks`·`--no-host-docs`나
+`--mode review`가 있으면 기록하지 않는다). 리뷰를 받는 쪽은 호출자
 진술이 아니라 그 목록을 보고 판정한다. 그것이 실제로 무엇을 막았는지까지 영수증이 말하지는
 않는다 — 집행은 자식 CLI의 것이다.
 
@@ -107,7 +110,7 @@ dry-run 행에는 계획, 영수증을 쓰는 그 밖의 spawn 전 실패 행에
   `[windows] sandbox="unelevated"`, 또는 bypass를 쓰며, 내용을 brief에 **발췌 동봉**하는 방법은
   안전 폴백으로 유지한다
 
-벤더 argv 조립의 정본은 `scripts/vendor-policy.mjs`이다. 아래 raw `codex` 커맨드는 그 내부 동작을 설명하는 비정본이고, 실행 정본은 dispatcher 호출이다.
+벤더 argv 조립의 정본은 `scripts/adapters/codex.mjs`(호환 파사드 `scripts/vendor-policy.mjs`)이다. 아래 raw `codex` 커맨드는 그 내부 동작을 설명하는 비정본이고, 실행 정본은 dispatcher 호출이다.
 
 > **Codex Desktop / Windows 호스트 참고**:
 > `exec_command`의 셸이 PowerShell이면 Bash의 `timeout`과 `< brief.txt` 리다이렉트를 쓸 수 없다.
@@ -165,7 +168,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image
   - `--aspect-ratio`: `1:1`·`16:9`·`9:16`·`4:3`·`3:4`·`3:2`·`2:3`·`auto` (생략 시 `auto`, 미지원 값은 spawn 전 `exit 2` 거절). 내장 도구에 별도 비율 인자가 없으므로 디스패처가 제어 블록으로 프롬프트 구도를 지시하고, 생성된 픽셀 비율이 명시한 비율(`auto` 제외)과 `0.5%` 넘게 어긋나면 원본을 `<stem>.original<ext>`로 옆에 보존한 뒤 로컬 `ffmpeg` 가운데 자르기(`center crop`, PNG RGBA 알파 보존)로 정확한 비율을 맞춘다.
   - `--background`: `transparent`·`opaque`·`auto` (Codex 전용; `transparent`는 내장 `transparent_background: true`로 매핑되며 `.jpg`/`.jpeg` `--image-out`과 함께 주면 `exit 2` 거절).
   - `--input <파일>`: 참고·편집할 로컬 이미지(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 50MB 이하, 최대 5장; 초과 시 `exit 2`). 디스패처가 `-i` 대신 내장 `referenced_image_paths` 제어 블록으로 전달하며 참고 그림의 비율에 끌리지 않도록 목표 비율 프레이밍을 함께 지시한다.
-  - `--image-out <파일>`: `.png`·`.jpg`·`.jpeg`·`.webp` 저장 경로. `--count 2..4`와 함께 주면 `<stem>-1<ext>`..`<stem>-N<ext>`로 저장한다.
+  - `--image-out <파일>`: `.png`·`.jpg`·`.jpeg`·`.webp` 저장 경로. `--count 2..4`와 함께 주면 `<stem>-1<ext>`..`<stem>-N<ext>`로 저장한다. Codex 자식이 복사하므로 `--cwd` 안의 경로를 준다.
   - `--count <1..4>`: 생성 장수(범위 밖은 `exit 2`). Codex 내장 도구는 1회 호출당 1장을 생성하므로 디스패처가 내부 순차 반복 호출(`1..N`)로 수행한다.
 - **`-s workspace-write` 자동 부착**: 기본 샌드박스에서는 이미지 생성·파일 복사를 수행하지 못해 디스패처가 `-s workspace-write`를 자동 삽입한다. raw `codex exec -s workspace-write` 직접 호출은 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
 - 산출물 원본은 `~/.codex/generated_images/` 아래 생성된 뒤 `--image-out` 목표 경로로 복사되며, raw 영수증(`SECOND_OPINION_RECEIPT`)의 `imageGenerate`에 실측 `width`·`height`·`format`·`cropped`·`originalPath`가 기록된다.

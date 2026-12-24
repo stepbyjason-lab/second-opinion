@@ -14,7 +14,7 @@
 headless plan은 승인 프롬프트를 띄울 수 없어 `command` 도구를 auto-deny한다. dispatcher는
 explicit plan/review 입력에 `agy-native-readonly/v1` control envelope(자연어 지시문)를 자동 결합해
 native 파일 읽기·목록·검색만 사용하고 terminal·command·shell·`git diff`를 실행하지
-않도록 모델에 지시한다. 도구 실행을 dispatcher가 직접 막는 것은 아니다. mode 생략이나 다른 벤더의 입력은 바꾸지 않는다. 적용 사실은 dry-run과
+않도록 모델에 지시한다. 도구 실행을 dispatcher가 직접 막는 것은 아니다. 이 지시문은 mode 생략이나 다른 벤더에는 붙지 않는다(이미지 생성 옵션의 제어 블록은 별개다). 적용 사실은 dry-run과
 receipt의 `inputProfile`에서 확인한다. 그래도 auto-denial 뒤 0바이트가 반환되면
 dispatcher는 provider exit 0을 성공으로 승격하지 않고 exit 4로 닫는다.
 
@@ -36,8 +36,10 @@ dispatcher가 stderr 마지막 16KB에서 이 문장의 도구 이름을 뽑아 
   파일 접근 대상을 결속하지 못한다 — 이 결속이 그 최소 수정이다(AGY 0.8.3에서 확인).
 - hidden sentinel을 읽었는지 기계적으로 확인해야 하면 `--out <path>`와
   `--expect-output <token: 공백 없는 출력 가능 ASCII 0x21-0x7e, max 1024 chars>`을 추가한다. token은 대상 파일에만 두고 brief에는
-  exact 파일 경로와 읽기 지시만 쓴다. token은 AGY argv·stdin에는 전달되지 않지만 raw·portable receipt에는 원문 그대로 기록되며,
-  receipt sink는 벤더가 읽을 수 있는 입력 경로에 두지 않는다. AGY가 exit 0으로 끝났는데 stdout에 없으면 raw `--out`은 보존한 채 exit 4 / `outputCheckStatus=missing`이다(AGY가 비영 종료하거나 timeout이면 그 종료값을 유지하고 검사는 `not-evaluated`다).
+  exact 파일 경로와 읽기 지시, “읽은 토큰을 한 줄로 내라”를 쓴다. 앞뒤 공백을 뺀 저자 본문의 한 줄이 token과
+  정확히 같거나 백틱 한 쌍으로 감싼 token일 때만 센다. 문장 속 언급·부정문·목록·같은 줄의 다른 글자는 세지 않는다.
+  token은 AGY argv·stdin에는 전달되지 않지만 raw·portable receipt에는 원문 그대로 기록되며,
+  receipt sink는 벤더가 읽을 수 있는 입력 경로에 두지 않는다. AGY가 exit 0으로 끝났는데 표시 줄이 없으면 raw `--out`은 보존한 채 exit 4 / `outputCheckStatus=missing`이며, 본문에 언급만 됐으면 stderr가 `mentioned without marker line`으로 따로 알린다(AGY가 비영 종료하거나 timeout이면 그 종료값을 유지하고 검사는 `not-evaluated`다).
 - AGY의 모델 생략과 버전 없는 `gemini`는 Gemini 4 Hydrogen으로 간다. AGY가 받는 Gemini 4 이름이 정해져 있어 허용·거부 규칙이 따로 있고, 그 규칙은 `--help`의 AGY Gemini 4 절 한 곳이 정본이다. Argon·Carbon·Neon은 `argon`·`carbon`·`neon`이나 정확한 ID를 명시해야만 불린다. Orchestrator는 정식 ID `gemini-pro-orchestrator`·`gemini-pro-orchestrator-argon`·`gemini-pro-orchestrator-neon`으로 부른다. 어떤 모델과 effort 변형이 있는지는 계정·카탈로그에 따라 다르다(agy 1.4.6 기준).
 - AGY 모델 목록은 계정·카탈로그에 따라 다르다(`agy models`로 확인한다). 예시의 `--model gemini --effort high`는 Gemini 4 Hydrogen에 effort `high`로 나간다(위 항목의 이유로 `gemini`는 Hydrogen에 고정된다).
 - effort 표기는 두 가지다. 꼬리 없는 기본 ID는 `--effort low|medium|high`를 받고, 꼬리가 붙은 ID(`<기본 ID>-high` 꼴)는 이름에 effort가 있어 `--effort`를 함께 주면 디스패처가 exit 2로 거절한다. `--effort xhigh`는 Gemini 4 Hydrogen·Carbon·Neon의 `-xhigh` ID가 현재 카탈로그에 있을 때만 그 ID로 바뀌고, 이 동작이 구독 권한을 부여하지는 않는다. 나머지 규칙은 `--help`가 정본이다.
@@ -54,7 +56,7 @@ dispatcher가 stderr 마지막 16KB에서 이 문장의 도구 이름을 뽑아 
 - **인증: Antigravity IDE 로그인을 공유** — App·CLI·IDE 확장이 하나의 인증 계층을 쓰므로 IDE에 로그인돼 있으면 agy 별도
   로그인이 필요 없다(agy 1.5.11 문서 기준). IDE가 없거나 응답 없이 exit 0이면 `agy` 1회 대화 실행(로그인) 안내
 
-벤더 argv 조립의 정본은 `scripts/vendor-policy.mjs`이다. 아래 raw `agy` 커맨드는 그 내부 동작을 설명하는 비정본이고, 실행 정본은 아래 dispatcher 호출이다.
+벤더 argv 조립의 정본은 `scripts/adapters/agy.mjs`(호환 파사드 `scripts/vendor-policy.mjs`)이다. 아래 raw `agy` 커맨드는 그 내부 동작을 설명하는 비정본이고, 실행 정본은 아래 dispatcher 호출이다.
 
 > **Codex Desktop / Windows 호스트 참고**:
 > SKILL.md fast-path의 Bash 예시는 Bash 문법이다. 셸이 PowerShell이면 `timeout`과

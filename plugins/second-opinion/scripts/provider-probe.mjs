@@ -16,8 +16,11 @@ function usageText() {
     "Usage: node provider-probe.mjs --targets-json <file>",
     "",
     "The file is { schema_version: 1, providers: [{ provider, model }], env_file? }.",
-    "Each configured provider receives one 64-token, zero-retry request through",
-    "dispatch.mjs --request-json semantics. Results are printed and not retained.",
+    "Each configured provider receives one zero-retry request through dispatch.mjs",
+    "--request-json semantics, asking for at most 64 completion tokens (not applied to",
+    "subscription CLI providers, whose real CLI is started and uses your quota;",
+    "claude and agy are refused before anything starts).",
+    "Results are printed and not retained.",
   ].join("\n");
 }
 

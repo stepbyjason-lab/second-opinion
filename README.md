@@ -2,7 +2,7 @@
 
 **English** | [한국어](./README.ko.md)
 
-![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.30-informational)
+![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Claude Code plugin](https://img.shields.io/badge/Claude_Code-plugin-blue) ![Version](https://img.shields.io/badge/version-0.9.31-informational)
 
 **Use other AI vendors from inside Claude Code — in plain language.**
 Second opinions, task offloading, and vendor capabilities like image generation and audio/video inspection.
@@ -32,6 +32,9 @@ and this skill opens that axis with one sentence.
 ### Unified generation API
 
 Consumer projects can call `dispatch.mjs --request-json <file> --response-json <file>`.
+(Give a full model ID there: family names such as `luna` or `grok` are not expanded. Providers `claude` and `agy`
+are not supported on `--request-json`; the call is refused before anything starts, so use `--vendor claude` or
+`--vendor agy`.)
 That request keeps `system` and `user` in separate JSON fields and names only the
 requested provider/model. The dispatcher never changes provider: it applies bounded
 same-provider retries only (`max_retries` defaults to 5, range 0–16), with 2-second
@@ -109,7 +112,7 @@ diagnostic cost.
 | A pinned `--vendor` should not let an unpublished `--model` string reach the vendor unresolved | the name is resolved through that one vendor's catalog (`--vendor agy --model opus` → a catalog slug). A Devin slug is forwarded as written, and a Gemini 4 name follows the `--help` rules instead. The contract is in the SKILL.md section named in the row above |
 | Provider catalog checks on every call would waste startup and network time, but a catalog that is never refreshed misses new models | caches model-only metadata at `~/.second-opinion/model-catalog-v1.json` and refreshes it in the background on its own schedule, so a later call can see a different catalog. Check what a name resolved to with `--dry-run` or the receipt's `model` |
 | Codex file reads can fail in the Windows sandbox | the Codex adapter has Codex read files by default and keeps excerpting content into the brief only as the fallback when a read fails |
-| An image-generation vendor reports the file as saved or drifts to a reference image's aspect ratio | with `--image-out` (and optional `--count 1..4`, writing `<stem>-1<ext>`..`<stem>-N<ext>` when `>1`), the dispatcher fails closed (`exit 4`) unless every target file exists with a valid PNG/JPEG/GIF/WebP binary header, preserves `<stem>.original<ext>` and center-crops with local `ffmpeg` whenever an explicit non-`auto` `--aspect-ratio` differs by more than `0.5%`, and records measured `width` and `height` in the raw receipt's `imageGenerate` field; without `--image-out`, confirm the target file exists yourself — a vendor saying "saved" is not treated as success |
+| An image-generation vendor reports the file as saved or drifts to a reference image's aspect ratio | with `--image-out` (and optional `--count 1..4`, writing `<stem>-1<ext>`..`<stem>-N<ext>` when `>1`), the dispatcher fails closed (`exit 4`) unless every target file exists with a valid PNG/JPEG/GIF/WebP binary header, preserves `<stem>.original<ext>` and center-crops with local `ffmpeg` whenever an explicit non-`auto` `--aspect-ratio` differs by more than `0.5%`, and records measured `width` and `height` in the raw receipt's `imageGenerate` field; without `--image-out`, confirm the target file exists yourself — a vendor saying "saved" is not treated as success. With Codex give a path inside `--cwd`. |
 | "No issues found" is a weak signal | always relayed as "didn't find problems ≠ no problems" |
 | Grok `--tools` with every name unknown fail-open; Grok also loads Claude/Cursor harness config by default | plan/review use `--permission-mode plan` as a floor and force isolation env: Claude 6 + Cursor 6 + `GROK_CODEX_SESSIONS_ENABLED`. Project-root `CLAUDE.md` can still load |
 | AGY reasoning effort | Without effort, a Gemini 4 model gets the High tail. `--effort xhigh` selects the XHigh variant only when the AGY catalog lists it. Give effort either with `--effort` on a base ID or inside a tailed ID, never both: an ID ending in low, medium, high or xhigh plus `--effort` is refused (exit 2). The rules are in the AGY paragraph of `dispatch.mjs --help` |
@@ -152,12 +155,19 @@ the Codex and Claude lists):
   repeated flags. The two forms cannot be combined: tokens come from one source per call, so a
   written order is never interleaved with a typed one. A rejected token names the flag you
   passed and the failing token's position and value (a value longer than 40 characters is shown shortened).
-  Every token is checked literally in stdout; when the vendor itself exits 0, any missing token
-  returns exit 4 (a vendor that fails or times out keeps its own exit code),
-  names every missing token on stderr (a claude/grok result that fails its format check exits `4`
-  first, without the list), and leaves `--out` as written: the vendor's stdout, except that a
+  Every token must occupy a standalone line in the author answer after trimming whitespace;
+  the exact token or the token wrapped in one pair of backticks matches. Prose, negation,
+  lists and extra text do not match. Claude checks only `result`, Grok only `text` in validated
+  JSON; tool results and echoed input are excluded. Codex/AGY/Devin use plain answer stdout
+  (Codex audio/video `app-server` uses its extracted final answer).
+  This is the default for both token sources, with no opt-in flag. When the vendor itself exits 0,
+  missing markers return exit 4 (a vendor that fails or times out keeps its own exit code),
+  name every missing token on stderr (a claude/grok result that fails its format check exits `4`
+  first, without the list), and `mentioned without marker line` separately names tokens mentioned
+  in the answer but never on a line of their own. `--out` is left as written: the vendor's stdout, except that a
   claude call that requested bypassPermissions writes only its result line (nothing when the
   stream had none) and a Codex audio/video `app-server` call writes only its extracted final answer text.
+  For a hidden-token read check, ask the author to read the file and emit the token on a standalone line.
   `outputCheckStatus` remains the aggregate compatibility value. Both receipts
   always include `outputChecks`: ordered `{ token, status }` records for requested
   tokens, or `null` when no output check was requested.
@@ -202,7 +212,7 @@ the Codex and Claude lists):
   and neither sink can change the other sink or the dispatch exit. Normalized
   same-target paths, and existing files with equal file identity, are rejected with
   exit 2 before spawn as ordinary misconfiguration protection, not a security
-  boundary. The base exit set remains `0`, `2`, `3`, `4`, and `124` (a failed vendor child keeps its own code, for example `1`); live plan/review
+  boundary. The base exit set remains `0`, `2`, `3`, `4`, and `124` (a failed vendor child keeps its own code, for example `1`; a Codex audio/video `app-server` protocol or turn failure exits `1` unless the child itself ended non-zero); live plan/review
   adds `5` and `6` after a successful child when observation changes or fails, and `7` replaces them when a
   Claude call that requested `bypassPermissions` ran in a different permission mode or its mode could not be
   confirmed. `ts` is only a
@@ -225,12 +235,21 @@ the Codex and Claude lists):
   instead of the caller's progress state. `--host-hooks`/`--host-docs` re-allow
   one path (on claude only together with `--host-skills`), `--no-host-hooks`/`--no-host-docs` block it in a call with no `--mode` too,
   and every receipt row records `hostIsolation` (in both receipts when both sinks are configured) — a raw invoked row has
-  the exact flags and environment variables handed to the child, while portable rows replace
+  the exact flags and environment variables handed to the child (a Codex call always includes per-call
+  `-c approval_policy="never"` there and, on `app-server`, also sends `approvalPolicy: "never"` on `thread/start`,
+  without editing `~/.codex/config.toml`), while portable rows replace
   dispatcher-owned config paths and the validated Claude deny-rule vector with stable bundled labels; a valid dry-run
   has its planned vector, and every other pre-spawn failure that writes a receipt has empty arrays.
   What the child then enforced is not recorded:
   passing a flag and the flag taking effect are different things. An `AGENTS.md` in the
-  codex home is NOT covered by the document switch. `--host-skills` (claude only)
+  codex home is NOT covered by the document switch.
+  When `--mode` is omitted AND no host/caller isolation axis is active (for example, no `--no-host-hooks`/`--no-host-docs`,
+  no Claude `--safe-mode` or blocked axes, and no Devin bundled config), stderr emits `[dispatch] 격리 없음`
+  and both raw and portable receipts include `isolationNotice: "격리 없음"` (a call that ends before the vendor
+  arguments are assembled, in validation or preparation, and a `--request-json` call, have neither).
+  Direct `run()` calls reject explicit invalid `mode` values (`null`, empty string, typos) with exit `2`
+  (`invalid_mode`) and zero spawns (portable receipts record `requestedMode: "invalid"`).
+  `--host-skills` (claude only)
   lets the child run skills and plugins; the call then runs without `--safe-mode`,
   and hooks, MCP, and `CLAUDE.md` stay blocked by default in every mode through
   their own switches. A claude reviewer also gets a shell so it can read git
@@ -247,7 +266,9 @@ the Codex and Claude lists):
   `bypassPermissions` (plan/review with the shell open, and a call with no `--mode`) the dispatcher reads
   the permission mode the child reports in its start event and compares it with the request. When they
   match, nothing changes for the caller: `--out` is still the one-line result object, and exit, stderr and
-  receipt fields are the same (the raw receipt's `argv` and dry-run show the stream output flags). When they differ, or the child reports no mode, the call exits `7` — stderr says
+  receipt fields are the same (except that omitting `--mode` with all host isolation axes opened via
+  `--host-skills --host-hooks --host-mcp --host-docs` adds the separate `[dispatch] 격리 없음` stderr line
+  and `isolationNotice: "격리 없음"` receipt field; the raw receipt's `argv` and dry-run show the stream output flags). When they differ, or the child reports no mode, the call exits `7` — stderr says
   `permission mode differs` (requested and actual) or `permission mode unconfirmed` (requested only), and both receipts add
   `permissionMode {requested, actual, status}`. A failed child and exit 4 keep their own exit, and `7`
   comes before `5` and `6`. `--no-host-shell` requests no bypass and is not checked. With `--host-skills`,
@@ -421,11 +442,16 @@ is rejected before the request leaves.
 For a one-shot provider diagnostic, prepare a JSON file with
 `{ "schema_version": 1, "providers": [{ "provider": "...", "model": "..." }], "env_file": "..." }`
 and run `node plugins/second-opinion/scripts/provider-probe.mjs --targets-json <file>`.
-It runs one 64-token, zero-retry request per listed provider through the existing
+It runs one zero-retry request per listed provider, asking for at most 64 completion tokens (not applied to
+subscription CLI providers, whose real CLI is started and uses your quota; `claude` and `agy` are refused), through the existing
 `--request-json` path (a provider that cannot be called, such as one with no key, fails before anything is
 sent) and prints provider, model, status, duration, and `failureClass`.
 It does not cache results or select a replacement model; it prints to standard output, so
 ordinary configured receipts are the durable evidence unless you save that output yourself.
+
+The generation path also has a standalone entrypoint, `plugins/second-opinion/scripts/generation-dispatch.mjs --request-json <file>
+--response-json <file>`. `--dry-run` reports `stdinMode: "none"` for calls that do not feed the brief on stdin
+(Grok, Devin, Codex audio/video).
 
 ```bash
 cp .env.local.sample .env.local   # then fill in only the providers you use
@@ -530,7 +556,7 @@ Triggers are natural language, not keywords — any language Claude understands 
 **Everything placed in the brief is sent, verbatim, to an external vendor
 (OpenAI / Google / xAI / Cognition / Anthropic for the CLI vendors, or the provider you name on the
 `--request-json` path, which receives the request's `system` and `user` fields).** A `--dry-run`, or a call that fails before the vendor starts, sends
-nothing; AGY plan/review wraps your brief in control text and sends the whole. The skill is instructed to keep secrets, credentials, and raw
+nothing; AGY plan/review, image-generation options and Codex video input add the dispatcher's control text to the brief (image control text includes local absolute paths). The skill is instructed to keep secrets, credentials, and raw
 repo dumps out of the brief, but the final responsibility is yours. On sensitive
 codebases, check what's being excerpted before it goes out.
 
@@ -551,7 +577,7 @@ codebases, check what's being excerpted before it goes out.
 
 ### Codex permissions
 
-For Codex text calls, the dispatcher does not set sandbox or approval: they are inherited from the user's `~/.codex/config.toml` (`sandbox_mode` and `approval_policy`). Explicit CLI options, profiles, or app session policy may change the actual call, so one config line does not prove its policy. Before dispatch, check the sandbox and approval lines in the actual stderr execution header; before an implementation loop, briefly write a file in the workspace to verify writing works. `danger-full-access` removes file access restrictions and is different from OS administrator privileges. Enable it only with user consent; neither the dispatcher nor installation enables it implicitly. To revert this configuration change, remove only the two `sandbox_mode` and `approval_policy` lines if you added them, or restore their original values if they already existed and you changed them.
+For Codex text calls, the dispatcher does not set `sandbox_mode`: it is inherited from the user's `~/.codex/config.toml` (whereas `approval_policy` is overridden per invocation with `-c approval_policy="never"`, and `approvalPolicy: "never"` on `app-server` `thread/start`, without modifying `~/.codex/config.toml`, so headless calls never stall on interactive approval prompts). Explicit CLI options, profiles, or app session policy may change the actual call, so one config line does not prove its policy. Before dispatch, check the sandbox and approval lines in the actual stderr execution header; before an implementation loop, briefly write a file in the workspace to verify writing works. `danger-full-access` removes file access restrictions and is different from OS administrator privileges. Enable it only with user consent; neither the dispatcher nor installation enables it implicitly. To revert any `sandbox_mode` (or `approval_policy`) configuration change you made in `~/.codex/config.toml`, remove only the line(s) you added, or restore their original values if they already existed and you changed them.
 
 ### Reviewer shell safety
 
