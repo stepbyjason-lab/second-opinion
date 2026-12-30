@@ -139,6 +139,38 @@
     },
     {
       "vendor": "agy",
+      "id": "gemini-helium-high",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-helium-low",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-helium-medium",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
+      "id": "gemini-helium-xhigh",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "agy",
       "id": "gemini-pro-orchestrator",
       "selection": "catalog",
       "status": "unverified",
@@ -243,6 +275,14 @@
     },
     {
       "vendor": "claude",
+      "id": "claude-opus-5-6",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
       "id": "claude-sonnet-4-6",
       "selection": "catalog",
       "status": "unverified",
@@ -260,6 +300,14 @@
     {
       "vendor": "claude",
       "id": "claude-sonnet-5-5",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "claude",
+      "id": "claude-sonnet-5-6",
       "selection": "catalog",
       "status": "unverified",
       "date": null,
@@ -364,6 +412,14 @@
     {
       "vendor": "codex",
       "id": "gpt-6.3-astra",
+      "selection": "catalog",
+      "status": "unverified",
+      "date": null,
+      "evidence": null
+    },
+    {
+      "vendor": "codex",
+      "id": "gpt-reserve",
       "selection": "catalog",
       "status": "unverified",
       "date": null,

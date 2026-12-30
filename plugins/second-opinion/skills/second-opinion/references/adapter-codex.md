@@ -156,7 +156,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation media
 
 ### Codex (`image_gen` 구독 내장 도구)
 
-**brief 내용 (정본 — Claude가 brief에 담는다)**: 먼저 `references/image-craft.md`로 피사체·카메라·조명·구도 묘사를 채운다. 구독 CLI 내장 `image_gen`(`image_gen.imagegen`) 도구가 직접 받는 인자는 `prompt`·`transparent_background`·`referenced_image_paths`이며, 픽셀 고정 크기나 품질 등급 인자는 내장 도구 스키마에 없다. 종횡비·배경 투명도·참고 이미지·출력 경로·생성 장수는 아래 디스패처 CLI 옵션으로 넘긴다.
+**brief 내용 (정본 — Claude가 brief에 담는다)**: 디스패처가 기본으로 `references/image-craft.md` 비파괴 래퍼를 적용한다(이미 다듬은 프롬프트에서 래퍼를 빼려면 `--no-image-enhance` 또는 `~/.second-opinion/config.json`의 `"imageEnhance": false`를 쓴다). 구독 CLI 내장 `image_gen`(`image_gen.imagegen`) 도구가 직접 받는 인자는 `prompt`·`transparent_background`·`referenced_image_paths`이며, 픽셀 고정 크기나 품질 등급 인자는 내장 도구 스키마에 없다. 종횡비·배경 투명도·참고 이미지·출력 경로·생성 장수는 아래 디스패처 CLI 옵션으로 넘긴다.
 
 ```bash
 node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image-generate \
@@ -172,7 +172,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image
   - `--count <1..4>`: 생성 장수(범위 밖은 `exit 2`). Codex 내장 도구는 1회 호출당 1장을 생성하므로 디스패처가 내부 순차 반복 호출(`1..N`)로 수행한다.
 - **`-s workspace-write` 자동 부착**: 기본 샌드박스에서는 이미지 생성·파일 복사를 수행하지 못해 디스패처가 `-s workspace-write`를 자동 삽입한다. raw `codex exec -s workspace-write` 직접 호출은 비정본(내부 동작 설명용)이며 정본은 디스패처 호출이다.
 - 산출물 원본은 `~/.codex/generated_images/` 아래 생성된 뒤 `--image-out` 목표 경로로 복사되며, raw 영수증(`SECOND_OPINION_RECEIPT`)의 `imageGenerate`에 실측 `width`·`height`·`format`·`cropped`·`originalPath`가 기록된다.
-- **프롬프트 품질**: 이미지 생성 전 `references/image-craft.md`(벤더무관 프롬프트 크래프트)로 조명·카메라·스타일·구도를 구체화한다.
+- **프롬프트 개선 래퍼(`imageEnhance`)**: 디스패처는 `image-generate` 호출에 `references/image-craft.md` 비파괴 래퍼를 기본으로 적용한다(CLI 옵션이 없어도 적용). 끄려면 `--no-image-enhance` 또는 `~/.second-opinion/config.json`의 `"imageEnhance": false`를 쓰고, 이미 `<second-opinion-image-enhance`·`<second-opinion-image-control` 마커가 든 입력은 원본 그대로 통과한다. raw·portable 영수증과 `--dry-run`의 `imageEnhance`로 적용 여부를 확인한다(상세는 `SKILL.md` 「3b. 이미지 생성」).
 - **네거티브 프롬프트**: Codex 내장 `image_gen` 도구에는 별도 negative prompt 매개변수가 없다 — 제외할 것은 프롬프트 본문에 「no extra text」처럼 적는다(OpenAI 이미지 프롬프팅 가이드 기준).
 - **이미지 에러 처리**: 모델 접근 거부 → OpenAI 플랜의 이미지 모델 접근 권한 확인 · 생성 timeout → 프롬프트 복잡도를 줄여 재시도 · rate limit → 잠시 후 재시도.
 
@@ -190,7 +190,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image
 
 - **여러 채널 혼용 금지**: npm 전역·winget·수동 배치본을 섞으면 PATH 순서로
   어느 게 실행될지 모호해져 **낡은 본이 조용히 잡히고**, 최신 모델이 서버에서 400
-  `"requires a newer version of Codex"`를 낸다(= CLI가 낡은 것이지 모델이 막힌 게 아니다. codex-cli 0.143.0에서 관측).
+  `"requires a newer version of Codex"`를 낸다(CLI가 낡은 것이지 모델이 막힌 게 아니다).
   기존 난립본은 정리한다: npm shim(`~/AppData/Roaming/npm/codex{,.cmd}`)·
   winget으로 설치한 본·수동 폴더 삭제. installer 재실행으로 최신 갱신.
 
@@ -204,3 +204,6 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor codex --operation image
 - Codex 인증이 만료되면 터미널에서 `codex login` 1회(codex-cli 0.169.0 기준,
   브라우저 OAuth라 에이전트가 대신 못 한다). 재설치는 `~/.codex/`(auth 포함)를 건드리지 않으므로
   재로그인이 필요 없는 게 정상.
+- **자주 보이는 실패 진단(`failureClass`·`failureActor`·`remedy`)**:
+  - `input_too_large`(stderr 또는 `app-server` `turnErrorMessage`): `bad-invocation`/`caller`로 분류하고 brief 축소·분할을 안내한다(자식 종료 코드 유지, 예: `exit=1`).
+  - `models_cache.json` 스키마 손상(`supports_reasoning_summaries` 누락 등): `vendor-state-corrupt`/`dispatcher`로 분류하고 수동 백업·삭제 명령만 안내한다(디스패처는 벤더 캐시를 자동 백업·삭제·재실행하지 않으며 자식 종료 코드 유지, 예: `exit=1`).

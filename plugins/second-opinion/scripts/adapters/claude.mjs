@@ -6,6 +6,7 @@ import { isReadOnlyMode, isolationBlocks, normalizeCachedCatalogRecord } from ".
 
 export const CLAUDE_DOC_ISOLATION_VAR = "CLAUDE_CODE_DISABLE_CLAUDE_MDS";
 export const CLAUDE_BYPASS_MODE = "bypassPermissions";
+export const CLAUDE_FILE_EDIT_TOOLS = "Read,Edit,Write,Glob,Grep,Bash,PowerShell";
 const PERMISSION_MODE_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 
 export function claudeRequestsBypass(argv) {
@@ -45,7 +46,10 @@ export function reviewerShellDenyRules() {
 }
 
 export function claudeToolArgv(options) {
-  if (!isReadOnlyMode(options)) return ["--dangerously-skip-permissions", "--tools=default"];
+  if (!isReadOnlyMode(options)) {
+    const tools = options.fileEditTools === true ? CLAUDE_FILE_EDIT_TOOLS : "default";
+    return ["--dangerously-skip-permissions", `--tools=${tools}`];
+  }
   const shell = options.hostShell ?? "open";
   const tools = ["Read", "Glob", "Grep"];
   if (shell === "open") tools.push("Bash", "PowerShell");
@@ -60,8 +64,8 @@ export function normalizeClaudeCatalogRecord(value) {
   if (typeof value === "string") value = { value, resolvedModel: value };
   if (!value || typeof value !== "object") return null;
   if (value.canonical && Array.isArray(value.aliases)) {
-    // 0.9.3 development caches created before provider-advertised aliases were
-    // distinguished from display-derived families are unsafe to reuse.
+    // Reject cached rows without latestAlias so provider-advertised aliases stay
+    // distinct from display-derived family names.
     if (!Object.hasOwn(value, "latestAlias")) return null;
     return normalizeCachedCatalogRecord(value, { stripModelDecoration, normalizeModelKey, normalizeEffort, uniqueStrings });
   }
@@ -235,6 +239,17 @@ export function permissionModeNotice(reader, code) {
   return code === 0 ? { requested: CLAUDE_BYPASS_MODE, actual: null, status: "unconfirmed" } : null;
 }
 
+function classifyClaudeFailure({ vendorObservation } = {}) {
+  if (vendorObservation?.status === "vendor-reported-error") {
+    return {
+      failureClass: "vendor-error",
+      failureActor: "vendor",
+      remedy: "Claude reported an execution error in its result JSON; inspect --out and --err before retrying.",
+    };
+  }
+  return null;
+}
+
 export const CLAUDE_ADAPTER = Object.freeze({
   name: "claude",
   displayLabel: "Claude",
@@ -243,6 +258,12 @@ export const CLAUDE_ADAPTER = Object.freeze({
   catalogMode: "unified-cached",
   requiredForAutoRoute: true,
   supportsSubscriptionGeneration: true,
+  subscriptionGeneration: Object.freeze({
+    supported: false,
+    listedInRemedy: false,
+    reason: "claude reports no compatible --request-json usage and answer extraction path",
+    remedy: "Call dispatch.mjs --vendor claude --model <model> --effort <effort> --brief <file> --out <file> --err <file> instead.",
+  }),
   routeHintPrefixes: Object.freeze(["claude code "]),
   supportedOperations: Object.freeze(["text", "image-analyze", "media-analyze"]),
   executable: Object.freeze({
@@ -322,10 +343,13 @@ export const CLAUDE_ADAPTER = Object.freeze({
   imageGenerate: null,
   invocation: Object.freeze({
     stdinMode: () => "brief-file",
+    supportsKeepSession: true,
+    supportsFileEditTools: true,
     usesJsonStdout: () => true,
     usesEventStream: (_options, argv) => claudeRequestsBypass(argv),
     createEventStreamReader: createClaudeStreamReader,
     permissionModeNotice,
+    permissionModeDiffHint: "a host setting such as permissions.disableBypassPermissionsMode can make the child ignore the request",
     inspectJsonOutput: inspectClaudeOutput,
     buildInvocation(options, hostIsolation) {
       const stream = claudeRequestsBypass(hostIsolation.argv);
@@ -336,7 +360,7 @@ export const CLAUDE_ADAPTER = Object.freeze({
           "--effort", options.effort,
           "--output-format", stream ? "stream-json" : "json",
           ...(stream ? ["--verbose"] : []),
-          "--no-session-persistence",
+          ...(options.keepSession === true ? [] : ["--no-session-persistence"]),
           ...hostIsolation.argv,
         ],
         hostIsolation,
@@ -349,6 +373,9 @@ export const CLAUDE_ADAPTER = Object.freeze({
       const inspected = observation ?? inspectClaudeOutput(options, null);
       return { usage: inspected.usage, status: inspected.status };
     },
+  }),
+  diagnostics: Object.freeze({
+    classifyFailure: classifyClaudeFailure,
   }),
   enforcement: null,
 });

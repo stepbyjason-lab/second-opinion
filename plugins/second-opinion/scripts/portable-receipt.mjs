@@ -27,14 +27,14 @@ const USAGE_STATUSES = new Set([
   "vendor-reported-error", "not-reported", "empty-result", "missing-model-usage", "model-mismatch",
 ]);
 const OUTPUT_STATUSES = new Set(["not-requested", "not-evaluated", "matched", "missing"]);
-const FAILURE_CLASSES = new Set([
+export const FAILURE_CLASSES = new Set([
   "bad-invocation", "unknown-vendor", "vendor-discovery-unavailable", "vendor-unknown", "vendor-ambiguous",
   "unsupported-capability", "model-unknown", "model-ambiguous", "auth-failed", "executable-not-found",
   "vendor-state-corrupt", "rate-limited", "vendor-error", "no-output-timeout", "vendor-internal-timeout",
   "oversized-response", "invalid-response", "usage-unavailable", "attribution-unavailable",
   "model-unavailable", "payload-incompatible", "unclassified",
 ]);
-const FAILURE_ACTORS = new Set(["dispatcher", "caller", "user", "vendor"]);
+export const FAILURE_ACTORS = new Set(["dispatcher", "caller", "user", "vendor"]);
 const COMPLETION_STATUSES = new Set(["not-applicable-cli", "applied-unchanged"]);
 const USAGE_KEYS = new Set([
   "source", "actualModels", "sessionId", "inputTokens", "cachedInputTokens", "cacheCreationInputTokens", "cacheReadInputTokens", "outputTokens",
@@ -152,7 +152,7 @@ function permissionModeRecord(value) {
 }
 // A tool the vendor's stderr reports as auto-denied in headless mode before the
 // turn ended without output (detected from the stderr wording). Only the tool
-// name is kept; agy 1.3.1's message names the tool, not the target.
+// name is kept; the stderr message names the tool, not the target.
 function vendorDenialRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
   if (Object.keys(value).some((key) => !["tool", "source"].includes(key))) invalid();
@@ -164,6 +164,28 @@ function vendorDenialRecord(value) {
 const MEDIA_INSPECTION_MODES = new Set(["video-keyframes-audio", "native-audio"]);
 const MEDIA_INSPECTION_DISCLOSURES = new Set([CODEX_VIDEO_DISCLOSURE, CODEX_AUDIO_DISCLOSURE]);
 const ISOLATION_NOTICES = new Set([NO_ISOLATION_NOTICE]);
+const IMAGE_ENHANCE_REASONS = new Set(["default", "cli-flag", "config", "already-wrapped"]);
+const IMAGE_ENHANCE_KEYS = new Set(["enabled", "applied", "reason", "template", "templateSha256"]);
+function imageEnhanceRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
+  const keys = Object.keys(value);
+  if (keys.length !== IMAGE_ENHANCE_KEYS.size || keys.some((key) => !IMAGE_ENHANCE_KEYS.has(key))) invalid();
+  const enabled = boolean(value.enabled);
+  const applied = boolean(value.applied);
+  const reason = label(value.reason, IMAGE_ENHANCE_REASONS);
+  const template = string(value.template, { nullable: true, max: 64 });
+  const templateSha256 = string(value.templateSha256, { nullable: true, max: 64 });
+  if (template !== null && !/^[a-z0-9-]+@[0-9a-f]{12}$/.test(template)) invalid();
+  if (templateSha256 !== null && !/^[0-9a-f]{64}$/.test(templateSha256)) invalid();
+  if ((template === null) !== (templateSha256 === null)) invalid();
+  if (applied && (!enabled || template === null || templateSha256 === null)) invalid();
+  if (!applied && (template !== null || templateSha256 !== null)) invalid();
+  if (applied && reason !== "default") invalid();
+  if (!enabled && reason !== "cli-flag" && reason !== "config") invalid();
+  if (enabled && reason !== "default" && reason !== "already-wrapped") invalid();
+  if (template !== null && !template.endsWith(`@${templateSha256.slice(0, 12)}`)) invalid();
+  return { enabled, applied, reason, template, templateSha256 };
+}
 function mediaInspectionRecord(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
   if (Object.keys(value).some((key) => !["mode", "disclosure", "keyframesExtracted", "audioAttached"].includes(key))) invalid();
@@ -213,7 +235,7 @@ function outputChecks(value) {
 function executionEvidence(value = {}) {
   if (!value || typeof value !== "object" || Array.isArray(value)) invalid();
   const allowed = new Set([
-    "modelReported", "effortRequested", "truncatedSuspected", "promptSource", "promptBytes",
+    "modelReported", "requestedModel", "reportedModel", "effortRequested", "truncatedSuspected", "promptSource", "promptBytes",
     "finish_reason", "finishReason", "incomplete_details",
   ]);
   if (Object.keys(value).some((key) => !allowed.has(key))) invalid();
@@ -225,6 +247,8 @@ function executionEvidence(value = {}) {
   }
   return {
     modelReported,
+    ...(Object.hasOwn(value, "requestedModel") ? { requestedModel: string(value.requestedModel, { nullable: true }) } : {}),
+    reportedModel: string(value.reportedModel ?? null, { nullable: true }),
     effortRequested: string(value.effortRequested, { nullable: true, max: 64 }),
     truncatedSuspected: value.truncatedSuspected === null || value.truncatedSuspected === undefined
       ? null
@@ -287,6 +311,7 @@ export function buildPortableReceipt(
   vendorDenial = null,
   mediaInspection = null,
   isolationNotice = null,
+  imageEnhance = null,
 ) {
   const timestamp = string(ts, { max: 32 });
   try { if (new Date(timestamp).toISOString() !== timestamp) invalid(); } catch { invalid(); }
@@ -337,6 +362,7 @@ export function buildPortableReceipt(
     ...(vendorDenial ? { vendorDenial: vendorDenialRecord(vendorDenial) } : {}),
     ...(mediaInspection ? { mediaInspection: mediaInspectionRecord(mediaInspection) } : {}),
     ...(isolationNotice ? { isolationNotice: label(isolationNotice, ISOLATION_NOTICES) } : {}),
+    ...(imageEnhance ? { imageEnhance: imageEnhanceRecord(imageEnhance) } : {}),
     attempts: attemptsValue,
     attemptWaitsMs: waitValues,
     successfulAttempt: successfulAttemptValue,

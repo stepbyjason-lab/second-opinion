@@ -1,5 +1,12 @@
+import { redactDeep, redactSecrets, sanitizeDiagnosticText } from "../core/redact.mjs";
+
 export const MAX_TIMEOUT_SECONDS = 3600;
 export const MAX_BACKOFF_MS = 60_000;
+export const MAX_HTTP_ERROR_BODY_BYTES = 16 * 1024;
+export const MAX_HTTP_ERROR_BODY_TIMEOUT_MS = 5000;
+const HTTP_ERROR_BODY_TIMEOUT = Symbol("http_error_body_timeout");
+const MAX_REMEDY_LENGTH = 1024;
+const BILLING_BODY_RE = /\b(?:insufficient[_\s-]+(?:balance|funds|credits?|quota)|payment[_\s-]+required|billing[_\s-]+(?:required|hard[_\s-]+limit|limit[_\s-]+reached)|exceeded your current quota|out of credits|no remaining credits|credit balance is too low|top up your balance)\b/i;
 
 export class GenerationDispatchError extends Error {
   constructor(message, {
@@ -69,9 +76,130 @@ function observeRetryAfter(response, now = Date.now()) {
   };
 }
 
-function classifyHttpFailure(response, now) {
+function billingFailure(status, retryAfter, remedy) {
+  return new GenerationDispatchError(`HTTP ${status}`, {
+    statusCode: status,
+    retryable: false,
+    code: "billing_required",
+    failureClass: "auth-failed",
+    failureActor: "user",
+    remedy,
+    retryAfter,
+  });
+}
+
+function cancelReaderBestEffort(reader) {
+  try {
+    const pending = reader?.cancel?.();
+    if (pending && typeof pending.catch === "function") pending.catch(() => {});
+  } catch { /* Do not block error classification. */ }
+}
+
+// Read an error response body up to `limit` bytes (default 16 KiB) and `timeoutMs` (default 5000ms)
+// strictly for classification; never copy raw body text into message, remedy, stderr, or receipts.
+async function readBoundedErrorBody(response, limit = MAX_HTTP_ERROR_BODY_BYTES, options = {}) {
+  if (!response || typeof response !== "object") return "";
+  const rawTimeoutMs = options?.timeoutMs;
+  const budgetMs = Number.isFinite(rawTimeoutMs) ? rawTimeoutMs : MAX_HTTP_ERROR_BODY_TIMEOUT_MS;
+  const setTimeoutFn = options?.setTimeout ?? setTimeout;
+  const clearTimeoutFn = options?.clearTimeout ?? clearTimeout;
+  let timer;
+  let reader = null;
+  let timedOut = false;
+  let cancelNeeded = false;
+  let settled = false;
+  const deadline = new Promise((resolve) => {
+    if (budgetMs <= 0) {
+      timedOut = true;
+      resolve(HTTP_ERROR_BODY_TIMEOUT);
+      return;
+    }
+    timer = setTimeoutFn(() => {
+      if (settled) return;
+      timedOut = true;
+      cancelNeeded = true;
+      resolve(HTTP_ERROR_BODY_TIMEOUT);
+    }, Math.max(1, budgetMs));
+    timer?.unref?.();
+  });
+  const race = (promise) => Promise.race([promise, deadline]);
+  try {
+    reader = response.body?.getReader?.() ?? null;
+    if (budgetMs <= 0) {
+      if (reader) cancelNeeded = true;
+      return "";
+    }
+    if (reader) {
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const part = await race(reader.read());
+        if (part === HTTP_ERROR_BODY_TIMEOUT || timedOut) {
+          cancelNeeded = true;
+          return "";
+        }
+        if (part?.done) break;
+        const value = Buffer.isBuffer(part?.value) ? part.value : Buffer.from(part?.value ?? []);
+        const remaining = limit - total;
+        if (remaining <= 0) {
+          cancelNeeded = true;
+          break;
+        }
+        if (value.length > remaining) {
+          chunks.push(value.subarray(0, remaining));
+          total += remaining;
+          cancelNeeded = true;
+          break;
+        }
+        chunks.push(value);
+        total += value.length;
+      }
+      return Buffer.concat(chunks, total).toString("utf8");
+    }
+    if (typeof response.text === "function") {
+      const raw = await race(response.text());
+      if (raw === HTTP_ERROR_BODY_TIMEOUT || timedOut) return "";
+      return Buffer.from(String(raw), "utf8").subarray(0, limit).toString("utf8");
+    }
+  } catch { /* Fall back to HTTP status code alone when body read fails. */ }
+  finally {
+    settled = true;
+    if (timer !== undefined) clearTimeoutFn(timer);
+    if (cancelNeeded && reader) cancelReaderBestEffort(reader);
+  }
+  return "";
+}
+
+function classifyHttpFailure(response, now, { bodyText = "", classifyProviderError = null } = {}) {
   const status = response.status;
   const retryAfter = observeRetryAfter(response, now);
+  if (typeof classifyProviderError === "function") {
+    let custom = null;
+    try { custom = classifyProviderError(response, bodyText, retryAfter); } catch { custom = null; }
+    if (custom && typeof custom === "object") {
+      const retryable = custom.retryable === true;
+      const remedyText = typeof custom.remedy === "string"
+        ? sanitizeDiagnosticText(custom.remedy, [], MAX_REMEDY_LENGTH)
+        : "";
+      return new GenerationDispatchError(`HTTP ${status}`, {
+        statusCode: status,
+        retryable,
+        retryAfterMs: retryable ? retryAfter.milliseconds : 0,
+        retryAfter,
+        code: closedValue(custom.code, FAILURE_CODES, "http_error"),
+        failureClass: closedValue(custom.failureClass, FAILURE_CLASSES, "unclassified"),
+        failureActor: closedValue(custom.failureActor, FAILURE_ACTORS, "caller"),
+        remedy: remedyText || "Inspect process stderr; no diagnosis was inferred.",
+      });
+    }
+  }
+  if (status === 402) {
+    return billingFailure(
+      status,
+      retryAfter,
+      "The provider requires payment or an active subscription; check billing and plan status before retrying.",
+    );
+  }
   if (status === 401 || status === 403) {
     return new GenerationDispatchError(`HTTP ${status}`, {
       statusCode: status,
@@ -83,6 +211,13 @@ function classifyHttpFailure(response, now) {
     });
   }
   if (status === 429) {
+    if (typeof bodyText === "string" && BILLING_BODY_RE.test(bodyText)) {
+      return billingFailure(
+        status,
+        retryAfter,
+        "The provider reported insufficient balance or credits; recharge or check billing before retrying.",
+      );
+    }
     return new GenerationDispatchError("HTTP 429", {
       statusCode: status,
       retryable: true,
@@ -137,64 +272,12 @@ function classifyHttpFailure(response, now) {
 }
 
 
-function redactSecrets(text, secrets = []) {
-  const value = String(text);
-  let view = "";
-  const from = [];
-  const to = [];
-  for (let index = 0; index < value.length;) {
-    let next = index + 1;
-    if (/\s/.test(value[index])) {
-      while (next < value.length && /\s/.test(value[next])) next += 1;
-      view += " ";
-    } else {
-      view += value[index];
-    }
-    from.push(index);
-    to.push(next);
-    index = next;
-  }
-  const needles = new Set();
-  for (const secret of secrets) {
-    if (secret) needles.add(String(secret).replace(/\s+/g, " "));
-  }
-  const spans = [];
-  for (const needle of needles) {
-    if (!needle) continue;
-    for (let at = view.indexOf(needle); at !== -1; at = view.indexOf(needle, at + 1)) spans.push([at, at + needle.length]);
-  }
-  if (spans.length === 0) return value;
-  spans.sort((left, right) => left[0] - right[0]);
-  const merged = [];
-  for (const [start, end] of spans) {
-    const last = merged.at(-1);
-    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
-    else merged.push([start, end]);
-  }
-  let result = "";
-  let cursor = 0;
-  for (const [start, end] of merged) {
-    result += `${value.slice(cursor, from[start])}[REDACTED]`;
-    cursor = to[end - 1];
-  }
-  return `${result}${value.slice(cursor)}`;
-}
-
-function redactDeep(value, secrets) {
-  if (typeof value === "string") return redactSecrets(value, secrets);
-  if (Array.isArray(value)) return value.map((item) => redactDeep(item, secrets));
-  if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item, secrets)]));
-  }
-  return value;
-}
-
 // Redact before normalizing whitespace and truncating: a key cut by the
 // 300-character limit would no longer match and would survive as a prefix.
 // Normalizing after redaction cannot rebuild a key: any whitespace variant of a
 // key was already found in the normalized view.
 function safeError(error, secrets = []) {
-  return redactSecrets(error?.message ?? error?.code ?? "provider failure", secrets).replace(/\s+/g, " ").slice(0, 300);
+  return redactSecrets(error?.message ?? error?.code ?? "provider failure", secrets).replace(/[\x00-\x1f\x7f\s]+/g, " ").slice(0, 300);
 }
 
 // Structured failure fields come from a closed vocabulary. They are checked, never
@@ -202,7 +285,7 @@ function safeError(error, secrets = []) {
 // non-string such as an object whose property names carry a key) can ride in them,
 // and redaction cannot rewrite a real code such as invalid_request.
 const FAILURE_CODES = new Set([
-  "unsupported_capability", "adapter_unsupported", "attribution_unavailable", "auth_failed", "connect_timeout", "dispatch_failed",
+  "unsupported_capability", "adapter_unsupported", "attribution_unavailable", "auth_failed", "billing_required", "connect_timeout", "dispatch_failed",
   "env_file_error", "http_error", "invalid_request", "invalid_response", "model_mismatch", "model_unavailable",
   "network_error", "oversized_response", "payload_incompatible", "provider_error", "rate_limited", "read_timeout",
   "streaming_unsupported", "subscription_failed", "timeout", "unclassified", "unsupported_provider", "vendor_error",
@@ -231,7 +314,11 @@ function sanitizedFailure(error, secrets = [], overrides = {}) {
     code: closedValue(error?.code, FAILURE_CODES, "dispatch_failed"),
     failureClass: closedValue(error?.failureClass, FAILURE_CLASSES, "unclassified"),
     failureActor: closedValue(error?.failureActor, FAILURE_ACTORS, "caller"),
-    remedy: redactSecrets(typeof error?.remedy === "string" ? error.remedy : "Inspect process stderr; no diagnosis was inferred.", secrets),
+    remedy: sanitizeDiagnosticText(
+      typeof error?.remedy === "string" ? error.remedy : "Inspect process stderr; no diagnosis was inferred.",
+      secrets,
+      MAX_REMEDY_LENGTH,
+    ) || "Inspect process stderr; no diagnosis was inferred.",
     retryAfterMs: Number(error?.retryAfterMs) || 0,
     retryAfter: safeRetryAfter(error?.retryAfter, secrets),
     attempts: Math.max(1, Number(pick("attempts")) || 1),
@@ -241,6 +328,18 @@ function sanitizedFailure(error, secrets = [], overrides = {}) {
   });
   const lensId = pick("lensId");
   if (lensId !== undefined) failure.lensId = typeof lensId === "string" ? redactSecrets(lensId, secrets) : null;
+  const reportedModel = pick("reportedModel");
+  if (reportedModel !== undefined) {
+    failure.reportedModel = typeof reportedModel === "string" && reportedModel.trim()
+      ? (sanitizeDiagnosticText(reportedModel.trim(), secrets, MAX_REMEDY_LENGTH) || null)
+      : null;
+  }
+  const resolvedModel = pick("resolvedModel");
+  if (resolvedModel !== undefined) {
+    failure.resolvedModel = typeof resolvedModel === "string" && resolvedModel.trim()
+      ? (sanitizeDiagnosticText(resolvedModel.trim(), secrets, MAX_REMEDY_LENGTH) || null)
+      : null;
+  }
   const maxCompletionTokens = pick("maxCompletionTokens");
   if (maxCompletionTokens !== undefined) failure.maxCompletionTokens = Number(maxCompletionTokens);
   return failure;
@@ -264,6 +363,7 @@ export {
   emptyResponseFailure,
   invalidResponseFailure,
   observeRetryAfter,
+  readBoundedErrorBody,
   redactDeep,
   redactSecrets,
   safeError,

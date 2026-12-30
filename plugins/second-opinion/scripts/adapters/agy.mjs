@@ -1,9 +1,14 @@
+import { randomBytes } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { CliError, PolicyError } from "../core/constants.mjs";
 import { commandModelCatalog, normalizeEffort, normalizeModelKey, stripModelDecoration, uniqueStrings } from "../core/model-catalog.mjs";
-import { expandImageOutputPaths } from "../operations/image-generate.mjs";
 import { isAnalyzeOperation } from "../operations/registry.mjs";
-import { buildImageControlBuffers, isReadOnlyMode, normalizeCachedCatalogRecord } from "./contract.mjs";
+import {
+  buildImageControlBuffers,
+  expandImageOutputPaths,
+  isReadOnlyMode,
+  normalizeCachedCatalogRecord,
+} from "./contract.mjs";
 
 export const AGY_NATIVE_READONLY_PROFILE = "agy-native-readonly/v1";
 
@@ -35,7 +40,7 @@ Do not edit, create, delete, stage, commit, install, or publish anything.
 
 export const AGY_DEFAULT_MODEL = "gemini-4-hydrogen";
 export const AGY_EFFORT_TAIL_KEY = / (?:low|medium|high|xhigh)$/;
-export const AGY_XHIGH_MODELS = new Set([AGY_DEFAULT_MODEL, "gemini-4-carbon", "gemini-4-neon"]);
+export const AGY_XHIGH_MODELS = new Set([AGY_DEFAULT_MODEL, "gemini-4-carbon", "gemini-4-neon", "gemini-helium"]);
 const GEMINI_4_MODELS = ["gemini-4-argon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-neon"];
 const GEMINI_4_DEFAULT_KEY = /^(?:agy|antigravity)?gemini$/;
 const GEMINI_4_ALLOWED_KEY = /^(?:agy|antigravity)?(?:gemini4?)?(argon|hydrogen|carbon|neon)(low|medium|high|xhigh)?$/;
@@ -72,6 +77,22 @@ export function gemini4Request(model, effort) {
 
 const AGY_DENIAL_SENTENCE = /a tool required the "([a-z][a-z0-9_]{0,63})" permission that headless mode cannot prompt for/;
 const AGY_DENIAL_WORDING = /auto-denied|denied permission/i;
+const AGY_RATE_LIMIT_RE = /\bRESOURCE_EXHAUSTED\b|\b429\b[\s\S]{0,120}(?:quota|limit|rate|exhausted|too many requests)|(?:quota|rate limit|too many requests)[\s\S]{0,120}\b429\b|quota[\s\S]{0,120}(?:exhausted|exceeded|reset)/i;
+const AGY_RESET_WAIT_RE = /resets?\s+in\s+(\d+(?:\.\d+)?\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)(?:\s+\d+(?:\.\d+)?\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?))?)/i;
+
+function classifyAgyFailure({ stderrText = "" } = {}) {
+  if (typeof stderrText !== "string" || !stderrText) return null;
+  if (AGY_RATE_LIMIT_RE.test(stderrText)) {
+    const resetMatch = AGY_RESET_WAIT_RE.exec(stderrText);
+    const resetHint = resetMatch ? ` (reported reset in ${resetMatch[1].replace(/\s+/g, " ")})` : "";
+    return {
+      failureClass: "rate-limited",
+      failureActor: "vendor",
+      remedy: `AGY reported a rate or quota limit (RESOURCE_EXHAUSTED/429)${resetHint}; wait for the limit to reset before retrying, or choose a different model explicitly (no automatic switching).`,
+    };
+  }
+  return null;
+}
 
 export function agyHeadlessDenial(stderrText) {
   if (typeof stderrText !== "string" || !stderrText) return null;
@@ -93,8 +114,7 @@ export function normalizeAgyCatalogRecord(value) {
   return { canonical, aliases: uniqueStrings([canonical, withoutProvider, withoutThinking]), efforts: [] };
 }
 
-// `agy models` prints a header line and then `<slug><TAB><label>` rows (older
-// builds printed the slug alone on its line).
+// `agy models` prints a header followed by `<slug><TAB><label>` rows, or a bare slug per line.
 export function agyModelCatalog(output) {
   const models = [];
   for (const line of String(output).split(/\r?\n/)) {
@@ -112,10 +132,11 @@ function composeAgyImageControl(options) {
   const ratio = options.aspectRatio;
   const effectiveRatio = ratio ?? "1:1";
   const seqIdx = options.imageSequenceIndex ?? 1;
+  const artifactName = options.imageArtifactName || `generated_output_${seqIdx}_${randomBytes(4).toString("hex")}`;
   const lines = [
     "Use the built-in `generate_image` tool (or `image-generator` subagent calling `generate_image`, powered by Nano Banana) to generate 1 image.",
     `Set \`generate_image\` parameter \`AspectRatio\` to "${effectiveRatio}".`,
-    `Set \`generate_image\` parameter \`ImageName\` to "generated_output_${seqIdx}".`,
+    `Set \`generate_image\` parameter \`ImageName\` to "${artifactName}".`,
   ];
   if (inputs.length > 0) {
     lines.push(`Set \`generate_image\` parameter \`ImagePaths\` to ${JSON.stringify(inputs)}.`);
@@ -159,6 +180,12 @@ export const AGY_ADAPTER = Object.freeze({
   catalogMode: "unified-cached",
   requiredForAutoRoute: true,
   supportsSubscriptionGeneration: true,
+  subscriptionGeneration: Object.freeze({
+    supported: false,
+    listedInRemedy: false,
+    reason: "agy reports no token usage for --request-json",
+    remedy: "Call dispatch.mjs --vendor agy --model <model> --effort <effort> --brief <file> --out <file> --err <file> instead.",
+  }),
   routeHintPrefixes: Object.freeze(["antigravity ", "agy "]),
   supportedOperations: Object.freeze(["text", "image-analyze", "media-analyze", "image-generate"]),
   executable: Object.freeze({
@@ -171,6 +198,7 @@ export const AGY_ADAPTER = Object.freeze({
     defaultEfforts: Object.freeze(["low", "medium", "high"]),
     defaultModel: Object.freeze({ token: "gemini", model: AGY_DEFAULT_MODEL }),
     stripEffortTail: true,
+    autoRouteExcludeBareTokens: Object.freeze(["pro", "flash"]),
     normalizeCatalogRecord: normalizeAgyCatalogRecord,
     parseCatalogOutput: agyModelCatalog,
     liveCatalog: (deps = {}) => commandModelCatalog("agy", ["models"], agyModelCatalog, deps),
@@ -200,7 +228,7 @@ export const AGY_ADAPTER = Object.freeze({
         if (effort === "xhigh") {
           const variant = `${model}-xhigh`;
           if (!AGY_XHIGH_MODELS.has(model) || !(availableVendorCatalog?.(vendor, deps) ?? []).some(({ canonical }) => canonical === variant)) {
-            throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen, Carbon or Neon XHigh variant)");
+            throw new CliError("invalid --effort: xhigh (AGY requires a catalogued Hydrogen, Carbon, Neon or Helium XHigh variant)");
           }
           return { model: variant, effort: undefined };
         }
@@ -248,6 +276,7 @@ export const AGY_ADAPTER = Object.freeze({
     supportsBackground: false,
     countStrategy: "sequential",
     usesIsolatedPromptFile: false,
+    requiresCountMatch: false,
     composeControl: composeAgyImageControl,
   }),
   invocation: Object.freeze({
@@ -289,6 +318,9 @@ export const AGY_ADAPTER = Object.freeze({
   }),
   usage: Object.freeze({
     collectUsage: (_options, invoked) => ({ usage: null, status: invoked ? "unsupported-vendor" : "not-invoked" }),
+  }),
+  diagnostics: Object.freeze({
+    classifyFailure: classifyAgyFailure,
   }),
   enforcement: AGY_ENFORCEMENT_SPEC,
 });

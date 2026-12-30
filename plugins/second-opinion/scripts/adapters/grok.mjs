@@ -1,20 +1,73 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse as parsePath, resolve } from "node:path";
-import { PolicyError } from "../core/constants.mjs";
+import { CliError, PolicyError } from "../core/constants.mjs";
+import { invalidResponseFailure } from "../generation/errors.mjs";
 import { applyForcedIsolationEnv, resolveExecutableFromSpec } from "../core/executable.mjs";
 import { commandModelCatalog, normalizeEffort, normalizeModelKey, stripModelDecoration, uniqueStrings } from "../core/model-catalog.mjs";
 import { modelNameMatches } from "../core/resolve.mjs";
-import { expandImageOutputPaths, hasImageGenerateControls } from "../operations/image-generate.mjs";
 import { isAnalyzeOperation } from "../operations/registry.mjs";
 import {
   aspectOrientationHint,
   buildImageControlBuffers,
+  expandImageOutputPaths,
+  hasImageGenerateControls,
   isReadOnlyMode,
   normalizeCachedCatalogRecord,
 } from "./contract.mjs";
 
 const OWNED_GROK_PROMPT_TEMP_ROOT = Symbol("ownedGrokPromptTempRoot");
+const GROK_SINGLE_INPUT_RATIO_TOLERANCE = 0.01;
+const GROK_JSON_EXCERPT_LIMIT_BYTES = 1024 * 1024;
+const GROK_SPENDING_LIMIT_RE = /personal-team-blocked\s*:\s*spending-limit|\bspending[-_\s]?limit\b[\s\S]{0,120}(?:403|blocked|exceeded|credit|billing)|\b403\b[\s\S]{0,120}(?:spending[-_\s]?limit|personal-team-blocked|out of credits|insufficient credit|billing)/i;
+
+// Decode UTF-16LE/BE BOM buffers safely; reject odd-length or truncated buffers without throwing.
+export function decodeGrokBuffer(data) {
+  if (!Buffer.isBuffer(data) || data.length === 0) return { ok: false, text: "" };
+  if (data.length >= 2 && data[0] === 0xff && data[1] === 0xfe) {
+    const payload = data.subarray(2);
+    if (payload.length % 2 !== 0) return { ok: false, text: "" };
+    return { ok: true, text: payload.toString("utf16le") };
+  }
+  if (data.length >= 2 && data[0] === 0xfe && data[1] === 0xff) {
+    const payload = data.subarray(2);
+    if (payload.length % 2 !== 0) return { ok: false, text: "" };
+    const swapped = Buffer.from(payload);
+    swapped.swap16();
+    return { ok: true, text: swapped.toString("utf16le") };
+  }
+  return { ok: true, text: data.toString("utf8") };
+}
+
+// Skip inspecting JSON bodies above 1 MiB and check only the stderr tail.
+function classifyGrokFailure({ vendorObservation, jsonBuffer, jsonTooLarge = false, stderrText = "" } = {}) {
+  const candidates = [];
+  if (!jsonTooLarge) {
+    if (typeof vendorObservation?.authorText === "string"
+      && Buffer.byteLength(vendorObservation.authorText, "utf8") <= GROK_JSON_EXCERPT_LIMIT_BYTES) {
+      candidates.push(vendorObservation.authorText);
+    } else if (Buffer.isBuffer(jsonBuffer) && jsonBuffer.length > 0 && jsonBuffer.length <= GROK_JSON_EXCERPT_LIMIT_BYTES) {
+      const decoded = decodeGrokBuffer(jsonBuffer);
+      if (decoded.ok) {
+        let extracted = decoded.text;
+        try {
+          const parsed = JSON.parse(decoded.text.trim());
+          if (typeof parsed?.text === "string") extracted = parsed.text;
+        } catch { /* Inspect non-JSON error text as decoded. */ }
+        candidates.push(extracted);
+      }
+    }
+  }
+  if (typeof stderrText === "string" && stderrText) candidates.push(stderrText);
+  if (candidates.some((text) => GROK_SPENDING_LIMIT_RE.test(text))) {
+    return {
+      failureClass: "auth-failed",
+      failureActor: "user",
+      remedy: "Grok rejected the request due to a spending limit or credit exhaustion (HTTP 403 / personal-team-blocked:spending-limit); check account credits and billing before retrying.",
+    };
+  }
+  return null;
+}
 
 export const GROK_HARNESS_ISOLATION_ENV = Object.freeze({
   GROK_CLAUDE_SKILLS_ENABLED: "false",
@@ -106,11 +159,10 @@ export function inspectGrokOutput(options, capturedOutput) {
   if (capturedOutput?.tooLarge) return { usage: null, status: "output-too-large", valid: false };
   const data = capturedOutput?.data;
   if (!Buffer.isBuffer(data) || data.length === 0) return { usage: null, status: "empty-output", valid: false };
-  let text = data.toString("utf8");
-  if (data[0] === 0xff && data[1] === 0xfe) text = data.toString("utf16le");
-  else if (data[0] === 0xfe && data[1] === 0xff) text = data.subarray(2).toString("utf16le");
+  const decoded = decodeGrokBuffer(data);
+  if (!decoded.ok) return { usage: null, status: "invalid-json", valid: false };
   let payload;
-  try { payload = JSON.parse(text.trim()); }
+  try { payload = JSON.parse(decoded.text.trim()); }
   catch { return { usage: null, status: "invalid-json", valid: false }; }
   if (typeof payload?.text !== "string" || payload.text.trim() === "") {
     return { usage: null, status: "empty-result", valid: false };
@@ -149,17 +201,62 @@ export function inspectGrokOutput(options, capturedOutput) {
   };
 }
 
+function validateGrokImageOptions({ options, inputHeaders, parseAspectRatio }) {
+  if (inputHeaders.length !== 1 || options.aspectRatio === undefined || options.aspectRatio === "auto") return;
+  const target = parseAspectRatio(options.aspectRatio);
+  const source = inputHeaders[0];
+  if (!target || !source) return;
+  const inputRatio = source.width / source.height;
+  const diff = Math.abs(inputRatio - target.value) / target.value;
+  if (diff > GROK_SINGLE_INPUT_RATIO_TOLERANCE) {
+    throw new CliError(
+      `grok single-image edit locks output to the input image's aspect ratio (${source.width}x${source.height}, requested --aspect-ratio ${options.aspectRatio}). `
+      + "Pass 2 or more --input images, or use --vendor codex or --vendor agy (2+ input images, or use codex / antigravity; 입력 그림 2장 이상, 또는 Codex/AGY 사용)",
+    );
+  }
+}
+
+function extractGrokImageOutputText({ envelopeBuf, stdoutText }) {
+  if (Buffer.isBuffer(envelopeBuf) && envelopeBuf.length > 0) {
+    const decoded = decodeGrokBuffer(envelopeBuf);
+    if (decoded.ok) {
+      try {
+        const parsed = JSON.parse(decoded.text.trim());
+        if (typeof parsed?.text === "string") return parsed.text;
+      } catch { /* ignore */ }
+    }
+  }
+  return stdoutText ?? "";
+}
+
+function parseGrokSubscriptionOutput(raw) {
+  let payload;
+  try { payload = JSON.parse(String(raw).trim()); }
+  catch {
+    throw invalidResponseFailure(
+      "grok adapter returned non-JSON output",
+      "Grok subscription output must be JSON with a string text field.",
+    );
+  }
+  if (typeof payload?.text !== "string") {
+    throw invalidResponseFailure(
+      "grok adapter returned JSON without a text string",
+      "Grok subscription output must include a string text field.",
+    );
+  }
+  return payload.text;
+}
+
 function prepareGrokRun(options, deps = {}) {
-  if (!hasImageGenerateControls(options) || options.dryRun || options.grokPromptFile) return options;
+  if ((!hasImageGenerateControls(options) && !options.composedBriefModified) || options.dryRun || options.grokPromptFile) return options;
   const baseTmpDir = resolve(deps.baseTmpDir ?? tmpdir());
   mkdirSync(baseTmpDir, { recursive: true });
   const grokPromptTempRoot = mkdtempSync(join(baseTmpDir, "second-opinion-grok-prompt-"));
   const grokPromptFile = join(grokPromptTempRoot, "prompt.md");
-  const briefBuf = readFileSync(options.brief);
-  const { prefix, suffix } = composeGrokImageControl(options);
-  const composed = prefix.length > 0 || suffix.length > 0
-    ? Buffer.concat([prefix, briefBuf, suffix])
-    : briefBuf;
+  // Write the exact composedBrief buffer assembled once by the orchestrator before prepareRun.
+  const composed = Buffer.isBuffer(options.composedBrief)
+    ? options.composedBrief
+    : readFileSync(options.brief);
   writeFileSync(grokPromptFile, composed);
   return { ...options, grokPromptTempRoot, grokPromptFile, [OWNED_GROK_PROMPT_TEMP_ROOT]: true };
 }
@@ -207,6 +304,12 @@ export const GROK_ADAPTER = Object.freeze({
   catalogMode: "unified-cached",
   requiredForAutoRoute: false,
   supportsSubscriptionGeneration: true,
+  subscriptionGeneration: Object.freeze({
+    supported: true,
+    listedInRemedy: true,
+    streamMode: "post-parse",
+    parseOutput: parseGrokSubscriptionOutput,
+  }),
   routeHintPrefixes: Object.freeze([]),
   supportedOperations: Object.freeze(["text", "image-generate"]),
   executable: GROK_EXECUTABLE_SPEC,
@@ -248,6 +351,9 @@ export const GROK_ADAPTER = Object.freeze({
   }),
   isolation: Object.freeze({
     supportedFlags: new Set(),
+    // Appended to the hook/document flag refusal. Only the hooks imported from Claude and
+    // Cursor are turned off (GROK_HARNESS_ISOLATION_ENV); do not widen this to all hooks.
+    unsupportedHostFlagHint: "Drop these flags for grok: --mode plan|review already turns off the Claude and Cursor hooks grok imports, while Grok's own hooks and the project CLAUDE.md/AGENTS.md cannot be blocked",
     needsHarnessEnv: grokNeedsHarnessIsolation,
     applyHarnessEnv: applyGrokHarnessIsolationEnv,
     hasActiveIsolation: (options) => isReadOnlyMode(options),
@@ -268,10 +374,14 @@ export const GROK_ADAPTER = Object.freeze({
     supportsBackground: false,
     countStrategy: "parallel-single-run",
     usesIsolatedPromptFile: true,
+    requiresCountMatch: true,
     composeControl: composeGrokImageControl,
+    validateOptions: validateGrokImageOptions,
+    extractOutputText: extractGrokImageOutputText,
   }),
   invocation: Object.freeze({
     stdinMode: () => "none",
+    capturesStderrTail: () => true,
     usesJsonStdout: () => true,
     usesJsonEnvelope: () => true,
     inspectJsonOutput: inspectGrokOutput,
@@ -302,6 +412,9 @@ export const GROK_ADAPTER = Object.freeze({
       const inspected = observation ?? inspectGrokOutput(options, null);
       return { usage: inspected.usage, status: inspected.status };
     },
+  }),
+  diagnostics: Object.freeze({
+    classifyFailure: classifyGrokFailure,
   }),
   enforcement: GROK_ENFORCEMENT_SPEC,
 });

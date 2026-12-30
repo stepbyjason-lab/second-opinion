@@ -17,7 +17,7 @@ export function samePath(left, right, platform = process.platform) {
 
 export function sameFileIdentity(left, right, platform = process.platform) {
   try {
-    // bigint: NTFS file IDs exceed 2^53, and Number rounding made distinct files compare equal.
+    // bigint: NTFS file IDs exceed 2^53, where Number rounding can conflate distinct files.
     const leftInfo = statSync(left, { bigint: true });
     const rightInfo = statSync(right, { bigint: true });
     return leftInfo.dev === rightInfo.dev && leftInfo.ino === rightInfo.ino;
@@ -57,6 +57,8 @@ export function readReceiptConfig(configPath = join(homedir(), ".second-opinion"
     return {};
   }
 }
+
+export const readUserConfig = readReceiptConfig;
 
 export function resolveReceiptSinksFromEnv(env = process.env, configPath) {
   const config = readReceiptConfig(configPath);

@@ -4,6 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, parse as parsePath, resolve } from "node:path";
 import {
   CliError,
+  IMAGE_BACKGROUNDS,
   MAX_INLINE_MEDIA_BYTES as MAX_CODEX_INLINE_MEDIA_BYTES,
   MAX_MEDIA_IMAGES as MAX_CODEX_MEDIA_IMAGES,
   MAX_MEDIA_SOURCE_BYTES as MAX_CODEX_MEDIA_SOURCE_BYTES,
@@ -14,11 +15,11 @@ import {
 } from "../core/constants.mjs";
 import { assertRegularFile, readBoundedRegularFile, samePath } from "../core/io-guards.mjs";
 import { normalizeEffort, normalizeModelKey, stripModelDecoration, uniqueStrings } from "../core/model-catalog.mjs";
-import { expandImageOutputPaths } from "../operations/image-generate.mjs";
 import { isAnalyzeOperation } from "../operations/registry.mjs";
 import {
   aspectOrientationHint,
   buildImageControlBuffers,
+  expandImageOutputPaths,
   isolationBlocks,
   normalizeCachedCatalogRecord,
 } from "./contract.mjs";
@@ -40,6 +41,29 @@ const CODEX_MEDIA_TEMP_PREFIX = "second-opinion-codex-media-";
 const CODEX_MEDIA_OWNER = "second-opinion";
 const OWNED_CODEX_MEDIA_TEMP_ROOT = Symbol("ownedCodexMediaTempRoot");
 const CODEX_MEDIA_OMISSION_RE = /\b(?:audio|image) content omitted\b|could not read the local (?:audio|image)|cannot attach audio/i;
+const CODEX_INPUT_TOO_LARGE_RE = /\binput_too_large\b|input exceeds .*?(?:character|token|length) limit/i;
+const CODEX_MODELS_CACHE_CORRUPT_RE = /supports_reasoning_summaries|(?:models_cache\.json.{0,240}(?:missing field|deserialize|invalid|corrupt|parse|schema|unknown field|expected))|(?:(?:missing field|failed to (?:read|parse|load|deserialize)|invalid|corrupt).{0,240}models_cache\.json)/is;
+
+// Classify CLI failures from stderr and app-server error context (guidance only; never mutates cache or retries).
+function classifyCodexFailure({ stderrText = "", turnErrorMessage = "", protocolError = "" } = {}) {
+  const haystack = [stderrText, turnErrorMessage, protocolError].filter(Boolean).join("\n");
+  if (!haystack) return null;
+  if (CODEX_INPUT_TOO_LARGE_RE.test(haystack)) {
+    return {
+      failureClass: "bad-invocation",
+      failureActor: "caller",
+      remedy: "The Codex input exceeded the model character limit (input_too_large); shorten or split the brief before retrying.",
+    };
+  }
+  if (CODEX_MODELS_CACHE_CORRUPT_RE.test(haystack)) {
+    return {
+      failureClass: "vendor-state-corrupt",
+      failureActor: "dispatcher",
+      remedy: "Codex models_cache.json appears corrupt or incompatible; back it up and remove it manually (PowerShell: Move-Item \"$env:USERPROFILE\\.codex\\models_cache.json\" \"$env:USERPROFILE\\.codex\\models_cache.json.bak\"; POSIX: mv ~/.codex/models_cache.json ~/.codex/models_cache.json.bak), respecting CODEX_HOME if set, then re-run.",
+    };
+  }
+  return null;
+}
 
 export function classifyCodexMediaExtension(filePath) {
   const ext = extname(String(filePath ?? "")).toLowerCase();
@@ -559,7 +583,7 @@ function createCodexAppServerSession({ options, briefText, sendLine, closeStdin,
       id: 1,
       method: "initialize",
       params: {
-        clientInfo: { name: "second-opinion", version: "0.9.31" },
+        clientInfo: { name: "second-opinion", version: "0.9.32" },
         capabilities: { experimentalApi: false },
       },
     });
@@ -919,6 +943,12 @@ export const CODEX_ADAPTER = Object.freeze({
   catalogMode: "local-per-call",
   requiredForAutoRoute: true,
   supportsSubscriptionGeneration: true,
+  subscriptionGeneration: Object.freeze({
+    supported: true,
+    listedInRemedy: true,
+    effortEnvVar: "CODEX_EFFORT",
+    streamMode: "live",
+  }),
   routeHintPrefixes: Object.freeze(["codex "]),
   supportedOperations: Object.freeze(["text", "image-analyze", "media-analyze", "image-generate"]),
   executable: Object.freeze({
@@ -962,8 +992,8 @@ export const CODEX_ADAPTER = Object.freeze({
     supportedFlags: new Set(["hooks", "docs"]),
     hasActiveIsolation: (options) => isolationBlocks(options.hostHooks, options) || isolationBlocks(options.hostDocs, options),
     plan(options) {
-      // 비대화형 exec 및 app-server 호출이 사용자 config.toml의 approval_policy 설정과
-      // 충돌해 승인 거절이나 경고를 내지 않도록 호출 단위에서 never로 덮어쓴다.
+      // Override approval_policy per call so headless exec and app-server runs
+      // never stall on approval prompts from user config.toml.
       const argv = ["-c", 'approval_policy="never"'];
       if (isolationBlocks(options.hostHooks, options)) argv.push("--disable", "hooks");
       if (isolationBlocks(options.hostDocs, options)) argv.push("-c", "project_doc_max_bytes=0");
@@ -975,15 +1005,20 @@ export const CODEX_ADAPTER = Object.freeze({
     aspectRatios: Object.freeze(["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "auto"]),
     defaultAspectRatio: "auto",
     maxInputs: 5,
+    inputExtensions: CODEX_IMAGE_EXTENSIONS,
     supportsBackground: true,
+    allowedBackgrounds: IMAGE_BACKGROUNDS,
     countStrategy: "sequential",
     usesIsolatedPromptFile: false,
+    requiresCountMatch: false,
     composeControl: composeCodexImageControl,
   }),
   invocation: Object.freeze({
     stdinMode: (options) => codexNeedsAppServer(options) ? "none" : "brief-file",
+    capturesStderrTail: () => true,
     usesCustomTransport: (options) => codexNeedsAppServer(options),
     usesAppServerMode: (options) => codexNeedsAppServer(options),
+    customTransportLabel: "app-server",
     initialMediaInspection: initialCodexMediaInspection,
     prepareRun: prepareCodexMediaRun,
     cleanupRun: cleanupCodexRun,
@@ -1017,6 +1052,9 @@ export const CODEX_ADAPTER = Object.freeze({
   }),
   usage: Object.freeze({
     collectUsage: collectCodexUsage,
+  }),
+  diagnostics: Object.freeze({
+    classifyFailure: classifyCodexFailure,
   }),
   enforcement: CODEX_ENFORCEMENT_SPEC,
 });

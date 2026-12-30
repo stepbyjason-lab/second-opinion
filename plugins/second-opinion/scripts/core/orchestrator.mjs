@@ -1,30 +1,18 @@
-// Vendor-ignorant dispatch orchestrator driven by adapter/operation registries and hooks.
 import { spawn, spawnSync } from "node:child_process";
-import {
-  appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, rmSync, writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { finished } from "node:stream/promises";
-import { TextDecoder } from "node:util";
-import { listModels } from "../release-model-catalog.mjs";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { MAX_EXPECT_TOTAL } from "../portable-receipt.mjs";
 import { DEFAULT_ADAPTER_REGISTRY } from "../adapters/registry.mjs";
-import { DEFAULT_OPERATION_REGISTRY } from "../operations/registry.mjs";
 import {
-  defaultImageGenerateReceipt as defaultImageGenReceipt,
   expandImageOutputPaths as defaultExpandImageOutputPaths,
-  finalizeImageGenerateOutputs as defaultFinalizeImageGenerateOutputs,
   hasImageGenerateControls,
   originalImageBackupPath as defaultOriginalImageBackupPath,
-  snapshotImageTargetState as defaultSnapshotImageTargetState,
-  validateImageGenerateOptions as defaultValidateImageGenerateOptions,
-} from "../operations/image-generate.mjs";
+} from "../adapters/contract.mjs";
+import { DEFAULT_OPERATION_REGISTRY } from "../operations/registry.mjs";
 import {
   CliError,
   DISPATCH_MODES,
-  MAX_VENDOR_USAGE_BYTES,
   MODEL_CATALOG_REFRESH_ARG,
   NO_ISOLATION_NOTICE,
   PolicyError,
@@ -32,14 +20,9 @@ import {
 import {
   absoluteFrom,
   createOutputConflicts,
-  hasEnvKey,
+  readUserConfig,
   sameFileIdentity,
 } from "./io-guards.mjs";
-import {
-  appendStderrTail,
-  meaningfulCliPayload,
-  terminateProcessTree as defaultForceKill,
-} from "./process-runner.mjs";
 import {
   redactArgv,
   redactEvidenceValue,
@@ -47,30 +30,14 @@ import {
   resolveReceiptSinks,
   writeCliDispatchReceipts,
 } from "./receipt.mjs";
-import {
-  appendWorktreePreservationLog,
-  beginWorktreeObservation,
-  finishWorktreeObservation,
-} from "./worktree-observation.mjs";
 import { resolveExecutableFromSpec } from "./executable.mjs";
 import { createModelCatalogManager } from "./model-catalog.mjs";
 import { createModelResolver } from "./resolve.mjs";
-import { HELP_FLAGS, createCliParser } from "./cli-parser.mjs";
+import { HELP_FLAGS, createCliParser, validateFileEditTools, validateKeepSession } from "./cli-parser.mjs";
 import { createOutputMarkerCheck } from "./output-checks.mjs";
+import { executeChildInvocation } from "./cli-executor.mjs";
 
 export { createOutputConflicts };
-
-const WORKTREE_CHANGED_EXIT = 5;
-const WORKTREE_FAILED_EXIT = 6;
-const PERMISSION_MODE_EXIT = 7;
-
-function retainObservationFailure(error, snapshots) {
-  return {
-    status: "failed",
-    reason: String(error?.message ?? error).replace(/[\r\n]+/g, " "),
-    ...(snapshots ? { preservationRoot: snapshots } : {}),
-  };
-}
 
 function isGitRepository(cwd) {
   const result = spawnSync("git", ["-C", cwd, "rev-parse", "--is-inside-work-tree"], {
@@ -79,24 +46,6 @@ function isGitRepository(cwd) {
     windowsHide: true,
   });
   return result.status === 0 && result.stdout.trim() === "true";
-}
-
-function receiptPath(env, sinks) {
-  return (sinks ?? resolveReceiptSinks(env)).receipt;
-}
-
-function openOutput(path) {
-  const fd = openSync(path, "w");
-  try {
-    return createWriteStream(path, { fd, autoClose: true });
-  } catch (error) {
-    try { closeSync(fd); } catch { /* best effort */ }
-    throw error;
-  }
-}
-
-function memoryWriterForSeq() {
-  return { write() {} };
 }
 
 export function createRegistryModelServices(registry = DEFAULT_ADAPTER_REGISTRY) {
@@ -118,6 +67,11 @@ export function createRegistryModelServices(registry = DEFAULT_ADAPTER_REGISTRY)
   const stripEffortTailVendors = adapters
     .filter((adapter) => adapter.models?.stripEffortTail)
     .map((adapter) => adapter.name);
+  const autoRouteExcludeBareByVendor = Object.fromEntries(
+    adapters
+      .filter((adapter) => Array.isArray(adapter.models?.autoRouteExcludeBareTokens) && adapter.models.autoRouteExcludeBareTokens.length > 0)
+      .map((adapter) => [adapter.name, adapter.models.autoRouteExcludeBareTokens]),
+  );
   const localResolverVendor = localCatalogVendors[0] ?? null;
 
   const catalogManager = createModelCatalogManager({
@@ -146,26 +100,48 @@ export function createRegistryModelServices(registry = DEFAULT_ADAPTER_REGISTRY)
     defaultModelByVendor,
     familySlugMatch: (vendor, record, key) => registry.get(vendor)?.models?.familySlugMatch?.(record, key) ?? null,
     stripEffortTailVendors,
+    autoRouteExcludeBareByVendor,
     localResolverVendor,
+    localResolverVendors: localCatalogVendors,
     readLocalCatalog: (vendor, env) => registry.get(vendor)?.models?.readLocalCatalog?.(env) ?? [],
   });
 
   return { catalogManager, modelResolver };
 }
 
-function defaultComposeVendorInput(options, brief, adapter) {
-  const input = Buffer.isBuffer(brief) ? brief : Buffer.from(brief);
+// Single prompt composition point: raw brief bytes -> enhancer hook (identity by default) ->
+// adapter input / image control wrapping. Both stdin and temp-file vendors consume the same Buffer.
+const USER_BRIEF_OPEN = Buffer.from("<user-brief>\n", "utf8");
+
+function defaultPromptEnhancer(briefBytes) {
+  return briefBytes;
+}
+
+function defaultComposeVendorInput(options, brief, adapter, promptEnhancer = defaultPromptEnhancer, enhanceContext = {}) {
+  const raw = Buffer.isBuffer(brief) ? brief : Buffer.from(brief);
+  const enhanced = promptEnhancer(raw, { options, adapter, ...enhanceContext });
+  const isStructured = Boolean(enhanced && typeof enhanced === "object" && !Buffer.isBuffer(enhanced) && Buffer.isBuffer(enhanced.brief));
+  const input = isStructured ? enhanced.brief : (Buffer.isBuffer(enhanced) ? enhanced : Buffer.from(enhanced));
+  const imageEnhance = isStructured ? enhanced.imageEnhance : undefined;
+  const wrapBrief = isStructured && Boolean(enhanced.wrapBrief);
+  const enhanceHeader = isStructured && Buffer.isBuffer(enhanced.header) ? enhanced.header : Buffer.alloc(0);
+  const enhanceRawBrief = isStructured && Buffer.isBuffer(enhanced.rawBrief) ? enhanced.rawBrief : raw;
   if (adapter?.modes?.composeInput) {
     const wrapped = adapter.modes.composeInput(options, input);
-    if (wrapped !== input) return wrapped;
+    if (wrapped !== input) return isStructured ? { brief: wrapped, imageEnhance } : wrapped;
   }
   if (hasImageGenerateControls(options) && adapter?.imageGenerate?.composeControl) {
     const { prefix, suffix } = adapter.imageGenerate.composeControl(options);
+    if (wrapBrief && prefix.length >= USER_BRIEF_OPEN.length && prefix.subarray(prefix.length - USER_BRIEF_OPEN.length).equals(USER_BRIEF_OPEN)) {
+      const prefixHead = prefix.subarray(0, prefix.length - USER_BRIEF_OPEN.length);
+      return { brief: Buffer.concat([prefixHead, enhanceHeader, USER_BRIEF_OPEN, enhanceRawBrief, suffix]), imageEnhance };
+    }
     if (prefix.length > 0 || suffix.length > 0) {
-      return Buffer.concat([prefix, input, suffix]);
+      const combined = Buffer.concat([prefix, input, suffix]);
+      return isStructured ? { brief: combined, imageEnhance } : combined;
     }
   }
-  return input;
+  return isStructured ? { brief: input, imageEnhance } : input;
 }
 
 function resolveValidatedEffectiveMode(adapter, options) {
@@ -202,10 +178,11 @@ function buildAdapterInvocation(adapter, options) {
 
 export function createOrchestrator(hooks = {}) {
   const defaultRegistry = hooks.registry ?? DEFAULT_ADAPTER_REGISTRY;
+  const defaultOperations = hooks.operations ?? DEFAULT_OPERATION_REGISTRY;
   const { catalogManager, modelResolver } = createRegistryModelServices(defaultRegistry);
   const defaultParser = hooks.parseCli ?? createCliParser({
     registry: defaultRegistry,
-    operations: hooks.operations ?? DEFAULT_OPERATION_REGISTRY,
+    operations: defaultOperations,
     usageText: hooks.usageText,
     availableVendorCatalog: catalogManager.availableVendorCatalog,
     rankedCatalogMatches: modelResolver.rankedCatalogMatches,
@@ -218,15 +195,14 @@ export function createOrchestrator(hooks = {}) {
     expandImageOutputPaths = defaultExpandImageOutputPaths,
     originalImageBackupPath = defaultOriginalImageBackupPath,
     isPolicyError = (error) => error instanceof PolicyError || error?.name === "PolicyError",
-    isAnalyzeOperation = (op, opRegistry) => opRegistry.isAnalyze(op),
+    isAnalyzeOperation = (opName, opRegistry) => opRegistry.isAnalyze(opName),
     usageText = () => "",
     parseCli = defaultParser,
     refreshModelCatalogsInBackground = catalogManager.refreshModelCatalogsInBackground,
     resolveModelForRun = (_vendor, model, env, adapter) => (
-      adapter?.catalogMode === "local-per-call" ? modelResolver.resolveLocalModelAlias(model, env) : model
+      adapter?.catalogMode === "local-per-call" ? modelResolver.resolveLocalModelAlias(model, env, adapter.name) : model
     ),
     initialMediaInspection = (options, adapter) => adapter?.invocation?.initialMediaInspection?.(options) ?? null,
-    validateImageGenerateOptions = defaultValidateImageGenerateOptions,
     validateAnalyzeInputs = (options, deps, adapter) => {
       adapter?.validation?.validateAnalyzeInputs?.(options, deps, {
         availableVendorCatalog: catalogManager.availableVendorCatalog,
@@ -237,7 +213,8 @@ export function createOrchestrator(hooks = {}) {
     validateVendorRunRequirements = (options, adapter) => adapter?.validation?.validateRunRequirements?.(options) ?? null,
     prepareVendorRun = (options, deps, adapter) => adapter?.invocation?.prepareRun?.(options, deps) ?? options,
     cleanupVendorRun = (options, adapter) => adapter?.invocation?.cleanupRun?.(options),
-    composeVendorInput = defaultComposeVendorInput,
+    promptEnhancer = defaultPromptEnhancer,
+    composeVendorInput = (options, brief, adapter, enhanceContext) => defaultComposeVendorInput(options, brief, adapter, promptEnhancer, enhanceContext),
     collectVendorUsage = (options, invoked, env, observation, registry) => {
       if (!invoked) return { usage: null, status: "not-invoked" };
       const target = (registry ?? defaultRegistry).get(options.vendor);
@@ -265,15 +242,35 @@ export function createOrchestrator(hooks = {}) {
     applyHostIsolationEnv = (env, _options, adapter) => adapter?.isolation?.applyHarnessEnv?.(env) ?? { ...env },
     applyVendorHostIsolationEnv = (env, options, adapter) => adapter?.isolation?.applyEnv?.(env, options) ?? env,
     imageTargetCount = (options, adapter) => adapter?.invocation?.imageTargetCount?.(options) ?? 1,
-    snapshotImageTargetState = defaultSnapshotImageTargetState,
-    finalizeImageGenerateOutputs = defaultFinalizeImageGenerateOutputs,
-    defaultImageGenerateReceipt = defaultImageGenReceipt,
+    defaultImageGenerateReceipt = (options) => defaultOperations.get(options.operation)?.defaultReceipt?.(options) ?? null,
     resolveExecutableForRun = (_vendor, adapter) => resolveExecutableFromSpec(adapter?.executable),
     buildInvocationFallback = null,
     executeGenerationCli = null,
+    listModels = null,
   } = hooks;
 
   const conflictHelpers = createOutputConflicts({ expandImageOutputPaths, originalImageBackupPath });
+  const executorHooks = {
+    cleanupVendorRun,
+    usesJsonStdout,
+    usesJsonEnvelope,
+    usesAppServerMode,
+    usesEventStream,
+    createEventStreamReader,
+    permissionModeNotice,
+    createAppServerSession,
+    detectMediaOmission,
+    inspectJsonOutput,
+    jsonVendorLabel,
+    detectHeadlessDenial,
+    capturesStderrTail,
+    closesStdinEmpty,
+    stripVendorEnv,
+    needsHostIsolationEnv,
+    applyHostIsolationEnv,
+    applyVendorHostIsolationEnv,
+    imageTargetCount,
+  };
 
   function writeDispatchReceipts(stderr, options, exit, startedAt, invoked, outputCheckStatus, env, vendorObservation, writers, internalReceipt, sinks, registry) {
     if (hooks.writeDispatchReceipts) {
@@ -303,11 +300,14 @@ export function createOrchestrator(hooks = {}) {
 
   async function run(options, deps = { spawn }) {
     const registry = deps.registry ?? defaultRegistry;
-    const operationRegistry = deps.operations ?? hooks.operations ?? DEFAULT_OPERATION_REGISTRY;
+    const operationRegistry = deps.operations ?? defaultOperations;
     const env = deps.env ?? process.env;
-    const resolvedReceiptSinks = deps.receiptSinks ?? resolveReceiptSinks(env, deps.receiptConfigPath);
+    const configPath = deps.configPath ?? deps.receiptConfigPath;
+    const resolvedReceiptSinks = deps.receiptSinks ?? resolveReceiptSinks(env, configPath);
+    const userConfig = readUserConfig(configPath);
     const normalizedVendor = registry.normalize(options.vendor);
     const adapter = registry.get(normalizedVendor);
+    const op = operationRegistry.get(options.operation);
     const modelRequested = options.modelRequested ?? options.model;
     const modeOmitted = options.mode === undefined || (options.mode === "default" && options.modeOmitted === true);
     const normalizedMode = options.mode === undefined ? "default" : options.mode;
@@ -330,9 +330,7 @@ export function createOrchestrator(hooks = {}) {
     const parentStderr = deps.stderr ?? process.stderr;
     const receiptWriters = deps.receiptWriters;
     const internalReceipt = deps.internalReceiptPath ? absoluteFrom(process.cwd(), deps.internalReceiptPath) : undefined;
-    const onStdoutChunk = deps.onStdoutChunk;
     const startedAt = Date.now();
-    let vendorObservation = null;
 
     if ((options.expectOutputs !== undefined && !Array.isArray(options.expectOutputs))
       || (options.expectOutput !== undefined && (!Array.isArray(options.expectOutputs) || options.expectOutput !== options.expectOutputs[0]))) {
@@ -364,7 +362,7 @@ export function createOrchestrator(hooks = {}) {
         ? expectedOutputTokens.map((token) => ({ token, status: "missing" }))
         : null,
     };
-    let outputCheckStatus = expectedOutputTokens.length ? "not-evaluated" : "not-requested";
+    const outputCheckStatus = expectedOutputTokens.length ? "not-evaluated" : "not-requested";
 
     const conflicts = conflictHelpers.outputConflicts(options);
     if (conflicts.brief) {
@@ -397,29 +395,159 @@ export function createOrchestrator(hooks = {}) {
       return 2;
     }
 
+    const withFailure = (opts, failureClass, failureActor, remedy, portableRemedy = remedy) => ({
+      ...opts,
+      failureClass,
+      failureActor,
+      remedy,
+      portableRemedy,
+    });
+    const classifyCatchFailure = (error, code, detail) => {
+      if (isPolicyError(error) && ["channel_mixing", "not_executable", "executable_not_found"].includes(error?.classification)) {
+        return {
+          failureClass: "executable-not-found",
+          failureActor: "user",
+          remedy: detail,
+          portableRemedy: "Canonical vendor executable not found or not executable; verify installation and PATH.",
+        };
+      }
+      if (code === 2) {
+        return {
+          failureClass: "bad-invocation",
+          failureActor: "caller",
+          remedy: detail,
+          portableRemedy: "Validation failed for CLI arguments or inputs; inspect stderr.",
+        };
+      }
+      return {
+        failureClass: "unclassified",
+        failureActor: "dispatcher",
+        remedy: detail,
+        portableRemedy: "Internal preparation failed; inspect stderr.",
+      };
+    };
+
+    if (options.imageEnhance !== undefined && typeof options.imageEnhance !== "boolean") {
+      parentStderr.write("dispatch validation error: run() imageEnhance must be a boolean\n");
+      writeDispatchReceipts(parentStderr, withFailure(options, "bad-invocation", "caller", "Pass a boolean value for imageEnhance."), 2, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+      return 2;
+    }
+    if (options.imageEnhance === false && options.operation !== "image-generate") {
+      parentStderr.write(`dispatch validation error: --no-image-enhance requires --operation image-generate (current: ${options.operation})\n`);
+      writeDispatchReceipts(parentStderr, withFailure(options, "bad-invocation", "caller", "Use --no-image-enhance only with --operation image-generate."), 2, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+      return 2;
+    }
+    if (options.operation === "image-generate" && typeof promptEnhancer?.resolveSetting === "function") {
+      const enhanceSetting = promptEnhancer.resolveSetting(options, userConfig);
+      options = {
+        ...options,
+        imageEnhanceMeta: {
+          enabled: enhanceSetting.enabled,
+          applied: false,
+          reason: enhanceSetting.reason,
+          template: null,
+          templateSha256: null,
+        },
+      };
+    }
+
     if (!DISPATCH_MODES.includes(options.mode)) {
       parentStderr.write(`dispatch validation error: invalid_mode: unsupported dispatch mode ${JSON.stringify(options.mode)}\n`);
-      writeDispatchReceipts(parentStderr, options, 2, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+      writeDispatchReceipts(parentStderr, withFailure(options, "bad-invocation", "caller", "Omit --mode or pass --mode plan or --mode review."), 2, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
       return 2;
     }
 
     const reqError = validateVendorRunRequirements(options, adapter);
     if (reqError) {
       parentStderr.write(`dispatch validation error: ${reqError}\n`);
-      writeDispatchReceipts(parentStderr, options, 2, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+      writeDispatchReceipts(parentStderr, withFailure(options, "bad-invocation", "caller", reqError), 2, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
       return 2;
     }
 
     const isGitRepo = options.isGitRepo ?? isGitRepository(options.cwd);
+    const willRunSequentialOuter = needsSequentialImageCount(options, adapter)
+      && !options._sequentialIteration
+      && typeof op?.runSequence === "function";
+    let brief = null;
     let invocation;
     try {
-      validateImageGenerateOptions(options);
+      resolveValidatedEffectiveMode(adapter, options);
+      validateKeepSession({ keepSession: options.keepSession, adapter, registry });
+      validateFileEditTools({ fileEditTools: options.fileEditTools, mode: options.mode, adapter, registry });
+      if (typeof hooks.validateImageGenerateOptions === "function") {
+        hooks.validateImageGenerateOptions(options, { adapter, registry, deps });
+      } else if (op && !op.isAnalyze && typeof op.validateOptions === "function") {
+        op.validateOptions(options, { adapter, registry, deps });
+      }
       if (isAnalyzeOperation(options.operation, operationRegistry)) {
+        if (op?.allowsImageFlags === false && (
+          options.aspectRatio !== undefined
+          || options.background !== undefined
+          || options.imageOut !== undefined
+          || options.count !== undefined
+        )) {
+          throw new CliError("image generation options require --operation image-generate");
+        }
         validateAnalyzeInputs(options, deps, adapter);
       }
-      if (options.operation === "image-generate" && options.imageOut && !options.dryRun) {
-        mkdirSync(dirname(options.imageOut), { recursive: true });
+      op?.prepareOutputDirs?.(options);
+    } catch (error) {
+      const code = (isPolicyError(error) || error instanceof CliError) ? 2 : 3;
+      const detail = error.message ?? "vendor mode resolution failed";
+      const failure = classifyCatchFailure(error, code, detail);
+      parentStderr.write(`dispatch validation error: ${detail}\n`);
+      writeDispatchReceipts(parentStderr, withFailure(options, failure.failureClass, failure.failureActor, failure.remedy, failure.portableRemedy), code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+      cleanupVendorRun(options, adapter);
+      return code;
+    }
+
+    if (!options.dryRun && !willRunSequentialOuter) {
+      let rawBrief;
+      try {
+        rawBrief = readFileSync(options.brief);
+      } catch (error) {
+        parentStderr.write(`dispatch internal error: unable to read brief (${error.code ?? "read_failed"})\n`);
+        writeDispatchReceipts(parentStderr, withFailure(options, "bad-invocation", "caller", "Unable to read the --brief file; verify the path and file permissions."), 3, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+        cleanupVendorRun(options, adapter);
+        return 3;
       }
+      if (options.operation === "image-generate" && !options.imageArtifactName) {
+        options = {
+          ...options,
+          imageArtifactName: `generated_output_${options.imageSequenceIndex ?? 1}_${randomBytes(4).toString("hex")}`,
+        };
+      }
+      let nextEnhanceMeta;
+      try {
+        const composed = composeVendorInput(options, rawBrief, adapter, {
+          config: userConfig,
+          templatePath: deps.imageEnhanceTemplatePath,
+          dryRun: false,
+        });
+        const isComposedObj = Boolean(composed && typeof composed === "object" && !Buffer.isBuffer(composed) && Buffer.isBuffer(composed.brief));
+        brief = isComposedObj ? composed.brief : (Buffer.isBuffer(composed) ? composed : Buffer.from(composed));
+        if (isComposedObj && composed.imageEnhance) nextEnhanceMeta = composed.imageEnhance;
+      } catch (error) {
+        const code = (isPolicyError(error) || error instanceof CliError) ? 2 : 3;
+        const prefix = code === 2 ? "dispatch validation error" : "dispatch internal error";
+        const detail = error.message ?? "vendor input composition failed";
+        const failure = classifyCatchFailure(error, code, detail);
+        parentStderr.write(`${prefix}: ${detail}\n`);
+        writeDispatchReceipts(parentStderr, withFailure(options, failure.failureClass, failure.failureActor, failure.remedy, failure.portableRemedy), code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+        cleanupVendorRun(options, adapter);
+        return code;
+      }
+      const composedBriefModified = Buffer.compare(rawBrief, brief) !== 0;
+      options = {
+        ...options,
+        composedBrief: brief,
+        promptBytes: brief.byteLength,
+        ...(composedBriefModified ? { composedBriefModified: true } : {}),
+        ...(nextEnhanceMeta ? { imageEnhanceMeta: nextEnhanceMeta } : {}),
+      };
+    }
+
+    try {
       options = prepareVendorRun(options, deps, adapter);
       if (buildInvocationFallback && !deps.registry) {
         invocation = buildInvocationFallback({ ...options, isGitRepo });
@@ -429,8 +557,9 @@ export function createOrchestrator(hooks = {}) {
     } catch (error) {
       const code = (isPolicyError(error) || error instanceof CliError) ? 2 : 3;
       const detail = error.message ?? "vendor mode resolution failed";
+      const failure = classifyCatchFailure(error, code, detail);
       parentStderr.write(`dispatch validation error: ${detail}\n`);
-      writeDispatchReceipts(parentStderr, options, code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+      writeDispatchReceipts(parentStderr, withFailure(options, failure.failureClass, failure.failureActor, failure.remedy, failure.portableRemedy), code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
       cleanupVendorRun(options, adapter);
       return code;
     }
@@ -443,7 +572,7 @@ export function createOrchestrator(hooks = {}) {
     options = {
       ...options,
       hostIsolation,
-      // --mode가 생략되고 호스트/호출자 격리 축이 하나도 활성화되지 않았을 때만 공시한다.
+      // Notice emitted only when --mode is omitted and no host/caller isolation axis is active.
       isolationNotice: (modeOmitted && !hasActiveIsolation) ? NO_ISOLATION_NOTICE : undefined,
       receiptArgv: redactArgv(argv, env),
       receiptExecutable: binaryName,
@@ -453,6 +582,38 @@ export function createOrchestrator(hooks = {}) {
     };
 
     if (options.dryRun) {
+      if (options.operation === "image-generate" && typeof promptEnhancer?.resolveSetting === "function") {
+        let rawBrief;
+        try {
+          rawBrief = readFileSync(options.brief);
+        } catch (error) {
+          parentStderr.write(`dispatch internal error: unable to read brief (${error.code ?? "read_failed"})\n`);
+          writeDispatchReceipts(parentStderr, withFailure(options, "bad-invocation", "caller", "Unable to read the --brief file; verify the path and file permissions."), 3, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+          cleanupVendorRun(options, adapter);
+          return 3;
+        }
+        try {
+          const planned = promptEnhancer(rawBrief, {
+            options,
+            adapter,
+            config: userConfig,
+            templatePath: deps.imageEnhanceTemplatePath,
+            dryRun: true,
+          });
+          if (planned && typeof planned === "object" && !Buffer.isBuffer(planned) && planned.imageEnhance) {
+            options = { ...options, imageEnhanceMeta: planned.imageEnhance };
+          }
+        } catch (error) {
+          const code = (isPolicyError(error) || error instanceof CliError) ? 2 : 3;
+          const prefix = code === 2 ? "dispatch validation error" : "dispatch internal error";
+          const detail = error.message ?? "vendor input composition failed";
+          const failure = classifyCatchFailure(error, code, detail);
+          parentStderr.write(`${prefix}: ${detail}\n`);
+          writeDispatchReceipts(parentStderr, withFailure(options, failure.failureClass, failure.failureActor, failure.remedy, failure.portableRemedy), code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+          cleanupVendorRun(options, adapter);
+          return code;
+        }
+      }
       const effectiveMode = resolveValidatedEffectiveMode(adapter, options);
       const inputProfile = resolveValidatedInputProfile(adapter, options);
       parentStdout.write(`${JSON.stringify({
@@ -467,570 +628,90 @@ export function createOrchestrator(hooks = {}) {
         argv: options.receiptArgv,
         stdinMode: adapter?.invocation?.stdinMode?.(options) ?? "brief-file",
         cwd: options.cwd,
+        ...(options.imageEnhanceMeta ? { imageEnhance: options.imageEnhanceMeta } : {}),
       })}\n`);
       writeDispatchReceipts(parentStderr, options, 0, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
       cleanupVendorRun(options, adapter);
       return 0;
     }
 
-    if (needsSequentialImageCount(options, adapter) && !options._sequentialIteration) {
+    if (willRunSequentialOuter) {
       cleanupVendorRun(options, adapter);
-      const total = options.count;
-      const targets = options.imageOut ? expandImageOutputPaths(options.imageOut, total) : Array(total).fill(undefined);
-      const seqTempRoot = mkdtempSync(join(resolve(deps.baseTmpDir ?? tmpdir()), "second-opinion-img-seq-"));
-      const sharedDeadlineMs = options.timeoutDeadlineMs ?? (startedAt + (options.timeout * 1000));
-      const collectedOutputs = [];
-      const stdoutParts = [];
-      let executedAttempts = 0;
-      let totalPromptBytes = 0;
-      let finalExit = 0;
-      try {
-        if (options.out) { mkdirSync(dirname(options.out), { recursive: true }); writeFileSync(options.out, ""); }
-        if (options.err) { mkdirSync(dirname(options.err), { recursive: true }); writeFileSync(options.err, ""); }
-        for (let idx = 0; idx < total; idx += 1) {
-          const iterOut = join(seqTempRoot, `iter-${idx + 1}.out`);
-          const iterErr = join(seqTempRoot, `iter-${idx + 1}.err`);
-          let iterRecord = null;
-          const iterCode = await run({
-            ...options,
-            _sequentialIteration: true,
-            count: 1,
-            imageOut: targets[idx],
-            excludeRecoveredPaths: collectedOutputs.map((output) => output.path),
-            imageSequenceIndex: idx + 1,
-            imageSequenceTotal: total,
-            out: iterOut,
-            err: iterErr,
-            expectOutput: undefined,
-            expectOutputs: undefined,
-            expectedTotal: null,
-            timeoutDeadlineMs: sharedDeadlineMs,
-          }, {
-            ...deps,
-            stdout: memoryWriterForSeq(),
-            stderr: parentStderr,
-            internalReceiptPath: undefined,
-            receiptSinks: { receipt: undefined, portableReceipt: undefined },
-            receiptWriters: {
-              raw: (_s, resolvedOpts, _e, _st, iterInvoked) => { iterRecord = { resolvedOpts, iterInvoked }; },
-              portable: () => {},
-            },
-          });
-          if (iterRecord?.iterInvoked) executedAttempts += 1;
-          if (Number.isFinite(iterRecord?.resolvedOpts?.promptBytes)) totalPromptBytes += iterRecord.resolvedOpts.promptBytes;
-          if (existsSync(iterOut)) {
-            const outBuf = readFileSync(iterOut);
-            if (outBuf.length > 0) {
-              stdoutParts.push(outBuf);
-              if (options.out) appendFileSync(options.out, outBuf);
-              else parentStdout.write(outBuf);
-            }
-          }
-          if (existsSync(iterErr)) {
-            const errBuf = readFileSync(iterErr);
-            if (errBuf.length > 0 && options.err) appendFileSync(options.err, errBuf);
-          }
-          if (Array.isArray(iterRecord?.resolvedOpts?.imageGenerate?.outputs)) {
-            collectedOutputs.push(...iterRecord.resolvedOpts.imageGenerate.outputs);
-          }
-          if (iterCode !== 0) {
-            finalExit = iterCode;
-            break;
-          }
-        }
-      } finally {
-        try { rmSync(seqTempRoot, { recursive: true, force: true }); } catch { /* best effort */ }
-      }
-      if (expectedOutputTokens.length > 0) {
-        // 순차 반복마다 줄 끝을 닫아 앞 반복의 마지막 줄과 다음 반복의 첫 줄이 합쳐지지 않게 한다.
-        const seqMarkerCheck = createOutputMarkerCheck(expectedOutputTokens);
-        for (const part of stdoutParts) {
-          seqMarkerCheck.push(part.toString("utf8"));
-          seqMarkerCheck.end();
-        }
-        options.outputChecks = expectedOutputTokens.map((token, index) => ({
-          token,
-          status: seqMarkerCheck.matched[index] ? "matched" : "missing",
-        }));
-        if (finalExit === 0) {
-          const missing = expectedOutputTokens.filter((_, index) => !seqMarkerCheck.matched[index]);
-          outputCheckStatus = missing.length ? "missing" : "matched";
-          if (missing.length) {
-            parentStderr.write(`dispatch output check failed: missing token${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}\n`);
-            const mentionedOnly = expectedOutputTokens.filter((_, index) => !seqMarkerCheck.matched[index] && seqMarkerCheck.mentioned[index]);
-            if (mentionedOnly.length) parentStderr.write(`dispatch output check failed: mentioned without marker line: ${mentionedOnly.join(", ")}\n`);
-            finalExit = 4;
-          }
-        }
-      }
-      const anyInvoked = executedAttempts > 0;
-      const seqOptions = {
-        ...options,
-        promptBytes: anyInvoked ? totalPromptBytes : 0,
-        cliAttempts: anyInvoked ? executedAttempts : 0,
-        cliAttemptWaitsMs: Array(anyInvoked ? executedAttempts : 0).fill(0),
-        cliSuccessfulAttempt: anyInvoked && finalExit === 0 ? executedAttempts : null,
-        imageGenerate: {
-          aspectRatio: options.aspectRatio ?? null,
-          background: options.background ?? null,
-          count: total,
-          inputCount: (options.inputs ?? []).length,
-          imageOut: options.imageOut ?? null,
-          outputs: collectedOutputs,
-        },
-      };
-      writeDispatchReceipts(parentStderr, seqOptions, finalExit === 124 ? "timeout" : finalExit, startedAt, anyInvoked, outputCheckStatus, env, null, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
-      return finalExit;
+      return await op.runSequence(options, deps, run, {
+        startedAt,
+        parentStdout,
+        parentStderr,
+        expectedOutputTokens,
+        outputCheckStatus,
+        env,
+        receiptWriters,
+        internalReceipt,
+        resolvedReceiptSinks,
+        registry,
+        writeDispatchReceipts,
+        createOutputMarkerCheck,
+      });
     }
-
-    let brief;
-    try { brief = composeVendorInput(options, readFileSync(options.brief), adapter); }
-    catch (error) {
-      parentStderr.write(`dispatch internal error: unable to read brief (${error.code ?? "read_failed"})\n`);
-      writeDispatchReceipts(parentStderr, options, 3, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
-      cleanupVendorRun(options, adapter);
-      return 3;
-    }
-    options = { ...options, promptBytes: brief.byteLength };
 
     let executable;
     try { executable = spawnImpl === spawn ? resolveExecutableForRun(options.vendor, adapter) : binaryName; }
     catch (error) {
       const code = isPolicyError(error) ? 2 : 3;
-      parentStderr.write(`${error.message ?? "dispatch executable resolution failed"}\n`);
-      writeDispatchReceipts(parentStderr, options, code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
+      const detail = error.message ?? "dispatch executable resolution failed";
+      const failure = isPolicyError(error)
+        ? {
+          failureClass: "executable-not-found",
+          failureActor: "user",
+          remedy: detail,
+          portableRemedy: "Canonical vendor executable not found or not executable; verify installation and PATH.",
+        }
+        : {
+          failureClass: "unclassified",
+          failureActor: "dispatcher",
+          remedy: detail,
+          portableRemedy: "Executable resolution failed; inspect stderr.",
+        };
+      parentStderr.write(`${detail}\n`);
+      writeDispatchReceipts(parentStderr, withFailure(options, failure.failureClass, failure.failureActor, failure.remedy, failure.portableRemedy), code, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
       cleanupVendorRun(options, adapter);
       return code;
     }
     options = { ...options, receiptExecutable: redactEvidenceValue(executable, env) };
 
-    let stdoutStream;
-    let stderrStream;
-    const preExistingImageTargets = options.operation === "image-generate" && options.imageOut
-      ? snapshotImageTargetState(expandImageOutputPaths(options.imageOut, imageTargetCount(options, adapter)))
-      : null;
-    const worktreeObservation = beginWorktreeObservation(options, resolvedReceiptSinks);
-    try {
-      stdoutStream = options.out ? openOutput(options.out) : null;
-      stderrStream = options.err ? openOutput(options.err) : null;
-    } catch (error) {
-      stdoutStream?.destroy();
-      stderrStream?.destroy();
-      if (worktreeObservation) options.worktreeObservation = appendWorktreePreservationLog(
-        options, worktreeObservation.result ?? retainObservationFailure(error, worktreeObservation.snapshots),
-      );
-      parentStderr.write(`dispatch internal error: unable to open output file (${error.code ?? "open_failed"})\n`);
-      writeDispatchReceipts(parentStderr, options, 3, startedAt, false, outputCheckStatus, env, undefined, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
-      cleanupVendorRun(options, adapter);
-      return 3;
-    }
-
-    return await new Promise((resolveRun) => {
-      let settled = false;
-      let timedOut = false;
-      let invoked = false;
-      let child;
-      let timer, silenceTimer, escalateTimer, reapTimer, appServerCloseTimer;
-      let timeoutDeadlineMs = null;
-      let silenceDeadlineMs = null;
-      const validateExplicitOutput = options.mode !== "default";
-      const jsonStdoutVendor = usesJsonStdout(options, adapter);
-      const appServerMode = usesAppServerMode(options, adapter);
-      const captureImageGenStdout = options.operation === "image-generate";
-      const captureStdout = Boolean(stdoutStream || expectedOutputTokens.length || jsonStdoutVendor || validateExplicitOutput || appServerMode || captureImageGenStdout);
-      const imageGenStdoutChunks = [];
-      let imageGenStdoutBytes = 0;
-      const eventStream = usesEventStream(options, argv, adapter) ? createEventStreamReader(adapter) : null;
-      let streamSettled = false;
-      let appServerStreamSettled = false;
-      let appServerForcedClose = false;
-      let sessionIdLogged = false;
-      let outputBytes = 0;
-      let stderrTail = Buffer.alloc(0);
-      let appServerStderrTail = Buffer.alloc(0);
-      const jsonOutputChunks = [];
-      let jsonOutputBytes = 0;
-      let jsonOutputTooLarge = false;
-
-      const appServerSession = appServerMode
-        ? createAppServerSession({
-          options,
-          briefText: brief.toString("utf8"),
-          sendLine: (line) => {
-            try { if (child?.stdin && !child.stdin.destroyed && child.stdin.writable) child.stdin.write(line); }
-            catch (error) { streamError(error); }
-          },
-          closeStdin: () => {
-            try { child?.stdin?.end(); } catch { /* already closed */ }
-          },
-          onSessionId: (sessionId) => {
-            vendorObservation = { sessionId };
-            if (stderrStream && !sessionIdLogged) {
-              sessionIdLogged = true;
-              stderrStream.write(`session id: ${sessionId}\n`);
-            }
-          },
-          onTurnDone: () => {
-            if (appServerCloseTimer) clearTimeout(appServerCloseTimer);
-            appServerCloseTimer = setTimeout(() => {
-              if (settled) return;
-              appServerForcedClose = true;
-              try { child?.kill(); } catch { /* already gone */ }
-            }, 1500);
-          },
-        }, adapter)
-        : null;
-
-      const settleStream = () => {
-        if (appServerSession && !appServerStreamSettled) {
-          appServerStreamSettled = true;
-          appServerSession.end();
-          const finalText = appServerSession.finalText();
-          if (finalText.trim().length > 0) {
-            const textWithNewline = finalText.endsWith("\n") ? finalText : `${finalText}\n`;
-            const resultBuf = Buffer.from(textWithNewline, "utf8");
-            outputBytes += resultBuf.length;
-            if (stdoutStream) stdoutStream.write(resultBuf);
-            else parentStdout.write(resultBuf);
-            if (expectedOutputTokens.length) markerCheck.push(textWithNewline);
-            if (meaningfulCliPayload(resultBuf)) armSilenceTimer();
-            try { onStdoutChunk?.(resultBuf); } catch { /* observation must not break dispatch */ }
-          }
-        }
-        if (!eventStream || streamSettled) return;
-        streamSettled = true;
-        eventStream.end();
-        jsonOutputTooLarge = eventStream.resultTooLarge;
-        if (!eventStream.resultLine) return;
-        const result = Buffer.concat([eventStream.resultLine, Buffer.from("\n")]);
-        jsonOutputChunks.push(result);
-        stdoutStream?.write(result);
-        if (meaningfulCliPayload(result)) armSilenceTimer();
-        try { onStdoutChunk?.(result); } catch { /* observation must not break dispatch */ }
-      };
-
-      const markerCheck = createOutputMarkerCheck(expectedOutputTokens);
-      const outputMatched = markerCheck.matched;
-      const answerDecoder = new TextDecoder("utf-8");
-      let markersSettled = false;
-      const settleMarkers = () => {
-        if (markersSettled || !expectedOutputTokens.length) return;
-        markersSettled = true;
-        if (jsonStdoutVendor) {
-          vendorObservation ??= inspectJsonOutput(options, {
-            data: Buffer.concat(jsonOutputChunks),
-            tooLarge: jsonOutputTooLarge,
-          }, adapter);
-          if (vendorObservation.valid && typeof vendorObservation.authorText === "string") {
-            markerCheck.push(vendorObservation.authorText);
-          }
-        } else if (!appServerSession) {
-          markerCheck.push(answerDecoder.decode());
-        }
-        markerCheck.end();
-      };
-      const clearTimers = () => {
-        for (const t of [timer, silenceTimer, escalateTimer, reapTimer, appServerCloseTimer]) if (t) clearTimeout(t);
-      };
-
-      const finish = async (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimers();
-        settleStream();
-        settleMarkers();
-        try {
-          await Promise.all([stdoutStream, stderrStream].filter(Boolean).map((stream) => {
-            child?.stdout?.unpipe(stream);
-            child?.stderr?.unpipe(stream);
-            const completion = finished(stream, { cleanup: true });
-            stream.end();
-            return completion;
-          }));
-        } catch (error) {
-          parentStderr.write(`dispatch internal error: output flush failed (${error.code ?? "flush_failed"})\n`);
-          if (code === 0) code = 3;
-        }
-        if (expectedOutputTokens.length) {
-          options.outputChecks = expectedOutputTokens.map((token, index) => ({ token, status: outputMatched[index] ? "matched" : "missing" }));
-        }
-        if (jsonStdoutVendor && !vendorObservation) {
-          vendorObservation = inspectJsonOutput(options, {
-            data: Buffer.concat(jsonOutputChunks),
-            tooLarge: jsonOutputTooLarge,
-          }, adapter);
-        }
-        if (options.operation === "image-generate") {
-          if (code === 0) {
-            try {
-              options.imageGenerate = finalizeImageGenerateOutputs(options, {
-                stdoutText: Buffer.concat(imageGenStdoutChunks).toString("utf8"),
-                jsonEnvelopeBuf: usesJsonEnvelope(options, adapter) ? Buffer.concat(jsonOutputChunks) : null,
-                startedAt,
-                spawnSyncImpl: deps.spawnSync ?? spawnSync,
-                preExistingTargets: preExistingImageTargets,
-              });
-            } catch (error) {
-              options.imageGenerate = {
-                ...defaultImageGenerateReceipt(options),
-                outputs: Array.isArray(error?.partialOutputs) ? error.partialOutputs : [],
-              };
-              parentStderr.write(`dispatch image validation failed: ${error.message ?? "image output verification failed"}\n`);
-              code = 4;
-            }
-          } else {
-            options.imageGenerate ??= defaultImageGenerateReceipt(options);
-          }
-        }
-        const modeNotice = eventStream ? permissionModeNotice(eventStream, code, adapter) : null;
-        if (modeNotice) {
-          options.permissionMode = modeNotice;
-          parentStderr.write(modeNotice.status === "different"
-            ? `dispatch permission mode differs: requested ${modeNotice.requested}, the child reported ${modeNotice.actual}; a host setting such as permissions.disableBypassPermissionsMode can make the child ignore the request\n`
-            : `dispatch permission mode unconfirmed: requested ${modeNotice.requested}, the child's start event did not report a permission mode\n`);
-        }
-        const denial = capturesStderrTail(options, adapter) && captureStdout && outputBytes === 0 && !timedOut
-          ? detectHeadlessDenial(stderrTail.toString("utf8"), options, adapter)
-          : null;
-        if (denial) {
-          options.vendorDenial = denial;
-          parentStderr.write(`dispatch ${options.vendor} permission denied: ${options.vendor} auto-denied ${denial.tool ? `the ${denial.tool} tool` : "a tool"} in headless mode and ended without output; plan/review read only inside --cwd, so put the needed files there or in the brief\n`);
-        }
-        options.worktreeObservation = appendWorktreePreservationLog(options, finishWorktreeObservation(worktreeObservation));
-        if (options.worktreeObservation?.status === "changed") {
-          parentStderr.write(`dispatch worktree changed: ${options.worktreeObservation.paths.length} path(s)${options.worktreeObservation.head ? ", HEAD changed" : ""}${options.worktreeObservation.branch ? ", branch changed" : ""}\n`);
-        }
-        if (options.worktreeObservation?.preservationLogError) {
-          parentStderr.write(`dispatch worktree preservation log failed: ${options.worktreeObservation.preservationLogError}\n`);
-        }
-        if (options.worktreeObservation?.status === "failed") {
-          parentStderr.write(`dispatch worktree observation failed: ${options.worktreeObservation.reason}\n`);
-        }
-        const finalCode = code === 0 && modeNotice ? PERMISSION_MODE_EXIT
-          : code === 0 && options.worktreeObservation?.status === "changed" ? WORKTREE_CHANGED_EXIT
-          : code === 0 && options.worktreeObservation?.status === "failed" ? WORKTREE_FAILED_EXIT : code;
-        writeDispatchReceipts(parentStderr, options, finalCode === 124 ? "timeout" : finalCode, startedAt, invoked, outputCheckStatus, env, vendorObservation, receiptWriters, internalReceipt, resolvedReceiptSinks, registry);
-        cleanupVendorRun(options, adapter);
-        resolveRun(finalCode);
-      };
-
-      try {
-        const spawnOptions = {
-          cwd: options.cwd,
-          shell: false,
-          stdio: ["pipe", captureStdout ? "pipe" : "inherit", (stderrStream || appServerMode) ? "pipe" : "inherit"],
-          windowsHide: true,
-        };
-        const rawReceiptConfigured = Boolean(receiptPath(env, resolvedReceiptSinks));
-        const hasRawReceiptEnv = Object.keys(env ?? {}).some((k) => k.toUpperCase() === "SECOND_OPINION_RECEIPT" && String(env[k] ?? "").trim() !== "");
-        const hasPortableReceiptEnv = hasEnvKey(env, "SECOND_OPINION_PORTABLE_RECEIPT");
-        const stripRawReceipt = rawReceiptConfigured || hasRawReceiptEnv;
-        const isolateVendor = needsHostIsolationEnv(options, adapter);
-        const stripEnvRaw = stripVendorEnv(options, adapter);
-        const stripEnvKeys = Array.isArray(stripEnvRaw)
-          ? stripEnvRaw.map((k) => String(k).toUpperCase())
-          : (typeof stripEnvRaw === "string" && stripEnvRaw ? [stripEnvRaw.toUpperCase()] : []);
-        const hasStripEnv = stripEnvKeys.length > 0;
-        if (stripRawReceipt || hasPortableReceiptEnv || hasStripEnv || isolateVendor) {
-          spawnOptions.env = isolateVendor ? applyHostIsolationEnv(env, options, adapter) : { ...env };
-          spawnOptions.env = applyVendorHostIsolationEnv(spawnOptions.env, options, adapter);
-          for (const key of Object.keys(spawnOptions.env)) {
-            const upper = key.toUpperCase();
-            if (upper === "SECOND_OPINION_PORTABLE_RECEIPT"
-              || (stripRawReceipt && upper === "SECOND_OPINION_RECEIPT")
-              || stripEnvKeys.includes(upper)) {
-              delete spawnOptions.env[key];
-            }
-          }
-        }
-        child = spawnImpl(executable, argv, spawnOptions);
-      } catch (error) {
-        stdoutStream?.destroy();
-        stderrStream?.destroy();
-        parentStderr.write(`dispatch internal error: spawn failed (${error.code ?? "spawn_failed"})\n`);
-        finish(3);
-        return;
-      }
-
-      const graceMs = options.killGraceMs ?? 5000;
-      const reapMs = options.reapMs ?? 3000;
-      const forceKill = options.forceKill ?? defaultForceKill;
-
-      const finishOutputCheck = () => {
-        settleMarkers();
-        const missing = expectedOutputTokens.filter((_token, index) => !outputMatched[index]);
-        outputCheckStatus = missing.length ? "missing" : "matched";
-        if (missing.length) parentStderr.write(`dispatch output check failed: missing token${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}\n`);
-        const mentionedOnly = expectedOutputTokens.filter((_token, index) => !outputMatched[index] && markerCheck.mentioned[index]);
-        if (mentionedOnly.length) parentStderr.write(`dispatch output check failed: mentioned without marker line: ${mentionedOnly.join(", ")}\n`);
-        return missing.length ? 4 : 0;
-      };
-
-      const triggerTimeout = () => {
-        if (settled || timedOut) return;
-        const kind = silenceDeadlineMs !== null
-          && (timeoutDeadlineMs === null || silenceDeadlineMs <= timeoutDeadlineMs)
-          ? "silence"
-          : "backstop";
-        timedOut = true;
-        try { deps.onTimeout?.(kind); } catch { /* timeout attribution must not change termination */ }
-        if (timer) clearTimeout(timer);
-        if (silenceTimer) clearTimeout(silenceTimer);
-        try { child.kill(); } catch { /* already gone */ }
-        escalateTimer = setTimeout(() => {
-          try { forceKill(child); } catch { /* best effort */ }
-          reapTimer = setTimeout(() => finish(124), reapMs);
-        }, graceMs);
-      };
-
-      const armSilenceTimer = (originMs = Date.now(), recordPayload = true) => {
-        if (settled || timedOut) return;
-        if (!Number.isFinite(options.silenceTimeout) || options.silenceTimeout <= 0) return;
-        if (silenceTimer) clearTimeout(silenceTimer);
-        silenceDeadlineMs = originMs + (options.silenceTimeout * 1000);
-        if (recordPayload) {
-          try { deps.onSilenceDeadline?.(originMs, silenceDeadlineMs); } catch { /* observation must not change termination */ }
-        }
-        silenceTimer = setTimeout(triggerTimeout, Math.max(1, silenceDeadlineMs - Date.now()));
-      };
-
-      child.once("spawn", () => { invoked = true; });
-      const timerStartedAt = Date.now();
-      timeoutDeadlineMs = options.timeoutDeadlineMs ?? timerStartedAt + (options.timeout * 1000);
-      timer = setTimeout(triggerTimeout, Math.max(1, timeoutDeadlineMs - timerStartedAt));
-      armSilenceTimer(options.silenceOriginMs ?? timerStartedAt, false);
-
-      const streamError = (error) => {
-        if (settled) return;
-        parentStderr.write(`dispatch internal error: stdio failed (${error.code ?? "stdio_failed"})\n`);
-        child.kill();
-        finish(3);
-      };
-
-      child.once("error", (error) => {
-        parentStderr.write(`dispatch internal error: spawn failed (${error.code ?? "spawn_failed"})\n`);
-        finish(3);
-      });
-
-      child.once("close", (code, signal) => {
-        settleStream();
-        if (timedOut) finish(124);
-        else if (appServerSession) {
-          const omission = appServerSession.omissionWarning ?? detectMediaOmission(appServerStderrTail.toString("utf8"), adapter);
-          const label = jsonVendorLabel(options.vendor, adapter);
-          if (omission) {
-            parentStderr.write(`dispatch ${label} media validation failed: ${omission}\n`);
-            finish(4);
-          } else if (appServerSession.protocolError) {
-            parentStderr.write(`dispatch ${label} app-server error: ${appServerSession.protocolError}\n`);
-            finish(code && code !== 0 ? code : 1);
-          } else if (!appServerSession.turnCompleted) {
-            if (code !== null && code !== 0 && !appServerForcedClose) finish(code);
-            else {
-              parentStderr.write(`dispatch ${label} app-server protocol failed: connection closed before turn/completed\n`);
-              finish(3);
-            }
-          } else if (appServerSession.turnStatus !== "completed") {
-            parentStderr.write(`dispatch ${label} turn ${appServerSession.turnStatus}: ${appServerSession.turnErrorMessage ?? "turn failed"}\n`);
-            finish(code && code !== 0 ? code : 1);
-          } else if ((signal || code === null) && !appServerForcedClose) {
-            finish(3);
-          } else if (code !== 0 && code !== null && !appServerForcedClose) {
-            finish(code);
-          } else if (outputBytes === 0) {
-            parentStderr.write(`dispatch ${label} output validation failed: empty-result\n`);
-            finish(4);
-          } else if (expectedOutputTokens.length) finish(finishOutputCheck());
-          else finish(0);
-        } else if (signal || code === null) finish(3);
-        else if (code === 0 && jsonStdoutVendor) {
-          vendorObservation = inspectJsonOutput(options, {
-            data: Buffer.concat(jsonOutputChunks),
-            tooLarge: jsonOutputTooLarge,
-          }, adapter);
-          if (!vendorObservation.valid) {
-            parentStderr.write(`dispatch ${jsonVendorLabel(options.vendor, adapter)} output validation failed: ${vendorObservation.status}\n`);
-            finish(4);
-          } else if (expectedOutputTokens.length) finish(finishOutputCheck());
-          else finish(0);
-        } else if (code === 0 && expectedOutputTokens.length) finish(finishOutputCheck());
-        else if (code === 0 && validateExplicitOutput && outputBytes === 0) {
-          parentStderr.write("dispatch output validation failed: explicit mode returned empty output\n");
-          finish(4);
-        } else finish(code);
-      });
-
-      child.stdin.once("error", streamError);
-      stdoutStream?.once("error", streamError);
-      stderrStream?.once("error", streamError);
-
-      // JSON 출력 벤더는 검증된 저자 본문만 검사해 래퍼·도구 결과·중간 이벤트를 배제한다.
-      // 일반 CLI 벤더는 stdout 본문을 스트리밍 디코딩해 줄 단위로 검사한다.
-      if (expectedOutputTokens.length && !jsonStdoutVendor && !appServerSession) {
-        child.stdout.on("data", (chunk) => {
-          markerCheck.push(answerDecoder.decode(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk), { stream: true }));
-        });
-      }
-      if (captureStdout) {
-        child.stdout.on("data", (chunk) => {
-          if (appServerSession) {
-            if (meaningfulCliPayload(chunk)) armSilenceTimer();
-            appServerSession.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-            return;
-          }
-          outputBytes += chunk.length;
-          if (captureImageGenStdout && imageGenStdoutBytes < 1024 * 1024) {
-            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            imageGenStdoutChunks.push(buf);
-            imageGenStdoutBytes += buf.length;
-          }
-          if (eventStream) return;
-          if (meaningfulCliPayload(chunk)) armSilenceTimer();
-          try { onStdoutChunk?.(chunk); } catch { /* observation must not break dispatch */ }
-        });
-      }
-      if (eventStream) child.stdout.on("data", (chunk) => eventStream.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
-      else if (jsonStdoutVendor) {
-        child.stdout.on("data", (chunk) => {
-          if (jsonOutputTooLarge) return;
-          const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          jsonOutputBytes += data.length;
-          if (jsonOutputBytes > MAX_VENDOR_USAGE_BYTES) {
-            jsonOutputTooLarge = true;
-            jsonOutputChunks.length = 0;
-          } else jsonOutputChunks.push(data);
-        });
-      }
-      if (!appServerSession) {
-        if (stdoutStream) { if (!eventStream) child.stdout.pipe(stdoutStream); }
-        else if (captureStdout) child.stdout.pipe(parentStdout, { end: false });
-      }
-      if (stderrStream) {
-        child.stderr.on("data", (chunk) => {
-          if (meaningfulCliPayload(chunk)) armSilenceTimer();
-          if (capturesStderrTail(options, adapter)) stderrTail = appendStderrTail(stderrTail, chunk);
-          if (appServerSession) appServerStderrTail = appendStderrTail(appServerStderrTail, chunk);
-        });
-        child.stderr.pipe(stderrStream);
-      } else if (appServerSession) {
-        child.stderr.on("data", (chunk) => {
-          if (meaningfulCliPayload(chunk)) armSilenceTimer();
-          appServerStderrTail = appendStderrTail(appServerStderrTail, chunk);
-        });
-        child.stderr.pipe(parentStderr, { end: false });
-      }
-      try {
-        if (appServerSession) appServerSession.start();
-        else if (closesStdinEmpty(options, adapter)) child.stdin.end();
-        else child.stdin.end(brief);
-      } catch (error) { streamError(error); }
+    return await executeChildInvocation({
+      options,
+      executable,
+      argv,
+      brief,
+      adapter,
+      op,
+      deps,
+      spawnImpl,
+      parentStdout,
+      parentStderr,
+      onStdoutChunk: deps.onStdoutChunk,
+      env,
+      resolvedReceiptSinks,
+      receiptWriters,
+      internalReceipt,
+      registry,
+      startedAt,
+      expectedOutputTokens,
+      outputCheckStatus,
+      hooks: executorHooks,
+      writeDispatchReceipts,
     });
   }
 
   async function executeCli(argv, deps = {}) {
     if (argv[0] === "--list-models") {
       if (argv.length !== 1) { (deps.stderr ?? process.stderr).write("--list-models takes no arguments\n"); return 2; }
-      const report = listModels({ env: deps.env ?? process.env, home: deps.home, releasePath: deps.releasePath, cachePath: deps.cachePath });
+      const listModelsFn = deps.listModels ?? listModels;
+      if (typeof listModelsFn !== "function") {
+        (deps.stderr ?? process.stderr).write("dispatch validation error: listModels delegate is not configured\n");
+        return 2;
+      }
+      const report = listModelsFn({ env: deps.env ?? process.env, home: deps.home, releasePath: deps.releasePath, cachePath: deps.cachePath });
       (deps.stdout ?? process.stdout).write(`${JSON.stringify(report, null, 2)}\n`);
       return report.release.status === "ok" && Object.values(report.execution).every((x) => x.status === "ok" || x.status === "direct-only") ? 0 : 1;
     }
@@ -1046,6 +727,7 @@ export function createOrchestrator(hooks = {}) {
           spawn: deps.spawn ?? spawn,
           ...(deps.spawnSync ? { spawnSync: deps.spawnSync } : {}),
           ...(deps.modelCatalogs ? { modelCatalogs: deps.modelCatalogs } : {}),
+          ...(deps.providerRegistry?.adapterRegistry ? { registry: deps.providerRegistry.adapterRegistry } : {}),
           ...runDeps,
         })),
       });
@@ -1087,6 +769,9 @@ export function createOrchestrator(hooks = {}) {
       onStdoutChunk: deps.onStdoutChunk,
       registry: deps.registry,
       operations: deps.operations,
+      ...(deps.configPath !== undefined ? { configPath: deps.configPath } : {}),
+      ...(deps.receiptConfigPath !== undefined ? { receiptConfigPath: deps.receiptConfigPath } : {}),
+      ...(deps.imageEnhanceTemplatePath !== undefined ? { imageEnhanceTemplatePath: deps.imageEnhanceTemplatePath } : {}),
     });
   }
 

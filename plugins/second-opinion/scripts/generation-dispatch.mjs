@@ -1,10 +1,8 @@
 // Unified text-generation dispatcher used by consumer projects.
 //
-// This layer owns HTTP and subscription adapters plus bounded, same-provider
-// retry. Callers name exactly one provider; cross-provider routing and budgets
-// remain caller concerns. The --request-json response, error and receipt
-// formats are described by `dispatch.mjs --help` and the canonical section of
-// SKILL.md.
+// Owns HTTP and subscription adapters plus bounded, same-provider retry. Callers
+// name one provider; cross-provider routing and budgets remain caller concerns.
+// Run `node dispatch.mjs --help` for --request-json response, error, and receipt contracts.
 import {
   mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
@@ -24,6 +22,7 @@ import {
   closedValue,
   emptyResponseFailure,
   invalidResponseFailure,
+  redactSecrets,
   sanitizedFailure,
   timeoutFailure,
 } from "./generation/errors.mjs";
@@ -34,12 +33,14 @@ import {
 } from "./generation/stream.mjs";
 import {
   HTTP_PROVIDERS,
-  geminiAdapter,
   loadProviderEnvironment,
   normalizeUsage,
-  openAiAdapter,
   providerConfig,
+  resolveApiModel,
 } from "./generation/providers.mjs";
+import {
+  DEFAULT_PROVIDER_REGISTRY,
+} from "./generation/provider-registry.mjs";
 import {
   createSubscriptionAdapter,
 } from "./generation/subscription-bridge.mjs";
@@ -104,7 +105,7 @@ function requiredString(value, label) {
 }
 
 
-function validateRequest(raw) {
+function validateRequest(raw, providerRegistry = DEFAULT_PROVIDER_REGISTRY) {
   const invalidRequest = (message) => new GenerationDispatchError(message, {
     code: "invalid_request",
     failureClass: "bad-invocation",
@@ -114,14 +115,13 @@ function validateRequest(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalidRequest("request must be an object");
   if (raw.schema_version !== SCHEMA_VERSION) throw invalidRequest(`schema_version must be ${SCHEMA_VERSION}`);
   if (raw.operation !== "generate") throw invalidRequest("operation must be generate");
-  // Neither ever worked on this path, which needs the vendor's token usage: agy reports none, and claude gets
-  // no effort, no usage and no answer extraction. Refuse before spawn.
-  if (raw.provider === "claude" || raw.provider === "agy") {
+  const entry = typeof raw.provider === "string" ? providerRegistry.get(raw.provider) : null;
+  if (entry?.transport === "subscription" && entry.spec.supported === false) {
     throw new GenerationDispatchError(`provider ${raw.provider} is not supported yet on --request-json`, {
       code: "unsupported_capability",
       failureClass: "unsupported-capability",
       failureActor: "caller",
-      remedy: `Call dispatch.mjs --vendor ${raw.provider} --model <model> --effort <effort> --brief <file> --out <file> --err <file> instead.`,
+      remedy: entry.spec.remedy ?? `Call dispatch.mjs --vendor ${raw.provider} instead.`,
     });
   }
   if (Object.hasOwn(raw, "budget")) throw invalidRequest("budget is not supported; callers own cross-provider budgets and may set max_retries for this provider");
@@ -216,7 +216,7 @@ async function withinWallClockDeadline(promise, boundary, enabled) {
 function classifiedError(error) {
   if (error instanceof GenerationDispatchError) return error;
   const status = Number(error?.statusCode);
-  if (status === 401 || status === 403) return classifyHttpFailure({ status }, Date.now());
+  if (status === 401 || status === 402 || status === 403) return classifyHttpFailure({ status }, Date.now());
   if (status === 429 || (status >= 500 && status <= 599)) return classifyHttpFailure({ status }, Date.now());
   // No truncation here: this site has no secret list, so dispatchGeneration's final
   // sanitizedFailure(..., secretValues) (via safeError) redacts and truncates the raw message.
@@ -229,6 +229,8 @@ function classifiedError(error) {
 }
 
 function retryableFailure(error) {
+  if (error?.code === "billing_required") return false;
+  if (error?.statusCode === 429 && error?.retryable === false) return false;
   return error?.statusCode === 429
     || (error?.statusCode >= 500 && error?.statusCode <= 599)
     || new Set(["network_error", "connect_timeout", "read_timeout", "vendor_error"]).has(error?.code);
@@ -260,7 +262,7 @@ function paidDurationMs(timing, observedAtMs, error = null) {
   return Math.max(0, paidUntilMs - timing.paidStartedAtMs);
 }
 
-function resolveSubscriptionAdapter(deps) {
+function resolveSubscriptionAdapter(deps, providerRegistry = DEFAULT_PROVIDER_REGISTRY) {
   if (typeof deps.subscriptionAdapter === "function") return deps.subscriptionAdapter;
   const runner = typeof deps.runSubscription === "function"
     ? deps.runSubscription
@@ -268,21 +270,24 @@ function resolveSubscriptionAdapter(deps) {
       ...(deps.spawn ? { spawn: deps.spawn } : {}),
       ...(deps.spawnSync ? { spawnSync: deps.spawnSync } : {}),
       ...(deps.modelCatalogs ? { modelCatalogs: deps.modelCatalogs } : {}),
+      ...(deps.providerRegistry?.adapterRegistry ? { registry: deps.providerRegistry.adapterRegistry } : {}),
       ...runDeps,
     });
-  return createSubscriptionAdapter(runner);
+  return createSubscriptionAdapter(runner, { adapterRegistry: providerRegistry.adapterRegistry });
 }
 
 export async function dispatchGeneration(rawRequest, deps = {}) {
-  const request = validateRequest(rawRequest);
+  const providerRegistry = deps.providerRegistry ?? DEFAULT_PROVIDER_REGISTRY;
+  const request = validateRequest(rawRequest, providerRegistry);
   const env = deps.providerEnvironment ?? loadProviderEnvironment(request.envFile, deps.env ?? process.env);
-  const config = providerConfig(request.provider, request.model, env);
+  const config = providerConfig(request.provider, request.model, env, providerRegistry);
   if (!config.active) {
-    throw new GenerationDispatchError(`credential environment variable is unavailable: ${HTTP_PROVIDERS[request.provider]?.key ?? "provider credential"}`, {
+    const credentialName = config.credentialEnvName ?? "provider credential";
+    throw new GenerationDispatchError(`credential environment variable is unavailable: ${credentialName}`, {
       code: "auth_failed",
       failureClass: "auth-failed",
       failureActor: "user",
-      remedy: `Set ${HTTP_PROVIDERS[request.provider]?.key ?? "the documented provider credential"} in the selected environment file or process environment.`,
+      remedy: `Set ${config.credentialEnvName ?? "the documented provider credential"} in the selected environment file or process environment.`,
     });
   }
   const stderr = deps.stderr ?? process.stderr;
@@ -296,12 +301,25 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
   const startedAt = now();
   request.startedAtMs = startedAt;
   request.callerDeadlineMs = request.timeoutSeconds === null ? null : startedAt + (request.timeoutSeconds * 1000);
+  const secretValues = providerRegistry.collectSecretValues(env);
+  let effectiveConfig = config;
+  if (config.kind !== "subscription") {
+    const lookupTiming = attemptTiming(request, startedAt, 0);
+    const resolved = await resolveApiModel(config, request.model, {
+      ...deps,
+      stderr,
+      secretValues,
+      request: { ...request, timing: lookupTiming },
+    });
+    effectiveConfig = resolved.resolvedModel === config.model
+      ? config
+      : { ...config, model: resolved.resolvedModel };
+  }
   const attemptLog = [];
   let waitBeforeMs = 0;
   let lastError = null;
   let paidElapsedMs = 0;
   const maximumAttempts = 1 + request.maxRetries;
-  const secretValues = Object.values(HTTP_PROVIDERS).map((definition) => String(env[definition.key] ?? "").trim()).filter(Boolean);
 
   for (let attempt = 1; attempt <= maximumAttempts; attempt += 1) {
     let waitedMs = 0;
@@ -348,11 +366,15 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
           attemptChunks.push(value);
         },
       };
-      const pendingResult = config.kind === "openai"
-        ? (deps.openAiAdapter ?? openAiAdapter)(config, attemptRequest, adapterDeps)
-        : config.kind === "gemini"
-          ? (deps.geminiAdapter ?? geminiAdapter)(config, attemptRequest, adapterDeps)
-          : resolveSubscriptionAdapter(deps)(config, attemptRequest, adapterDeps);
+      const protocolAdapter = effectiveConfig.kind === "subscription"
+        ? resolveSubscriptionAdapter(deps, providerRegistry)
+        : (
+          deps.protocolAdapters?.[effectiveConfig.kind]
+          ?? (effectiveConfig.legacyDepKey ? deps[effectiveConfig.legacyDepKey] : undefined)
+          ?? deps[`${effectiveConfig.kind}Adapter`]
+          ?? effectiveConfig.invoke
+        );
+      const pendingResult = protocolAdapter(effectiveConfig, attemptRequest, adapterDeps);
       // Adapters already enforce silence together with caller/cost deadlines.
       // A second wall-clock timer is only needed when a hard deadline is
       // strictly earlier.  Registering it for an exact silence tie lets the
@@ -382,11 +404,18 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
         });
       }
       const reportedModel = typeof result.model === "string" && result.model.trim() ? result.model.trim() : null;
-      if (config.kind !== "subscription" && reportedModel !== request.model) {
-        throw new GenerationDispatchError("provider-reported model does not match the requested model", {
+      const acceptedAliases = effectiveConfig.acceptedReportedModels && Object.hasOwn(effectiveConfig.acceptedReportedModels, effectiveConfig.model)
+        ? effectiveConfig.acceptedReportedModels[effectiveConfig.model]
+        : null;
+      const matchesRequestedModel = reportedModel === effectiveConfig.model
+        || (reportedModel !== null && Array.isArray(acceptedAliases) && acceptedAliases.includes(reportedModel));
+      if (effectiveConfig.kind !== "subscription" && !matchesRequestedModel) {
+        const mismatchError = new GenerationDispatchError("provider-reported model does not match the requested model", {
           code: "model_mismatch", failureClass: "vendor-error", failureActor: "vendor",
           remedy: "Use an endpoint that binds and reports the exact requested model; silent substitution is rejected.",
         });
+        mismatchError.reportedModel = reportedModel;
+        throw mismatchError;
       }
       row.outcome = "success";
       for (const chunk of attemptChunks) deps.onChunk?.(chunk);
@@ -394,10 +423,11 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
         schema_version: SCHEMA_VERSION,
         text: result.text,
         provider: request.provider,
-        model: request.model,
+        model: effectiveConfig.model,
         model_reported: reportedModel ? "observed" : "none",
         requested_provider: request.provider,
         requested_model: request.model,
+        reported_model: reportedModel,
         finish_reason: result.finishReason ?? null,
         finishReason: result.providerStopSignals?.finishReason ?? null,
         incomplete_details: result.providerStopSignals?.incomplete_details ?? null,
@@ -413,6 +443,9 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
           lensId: request.lensId,
           maxCompletionTokens: request.maxCompletionTokens,
           modelReported: reportedModel ? "observed" : "none",
+          model: effectiveConfig.model,
+          requestedModel: request.model,
+          reportedModel,
           truncatedSuspected: result.truncatedSuspected === true,
           providerStopSignals: result.providerStopSignals ?? { finish_reason: null, finishReason: null, incomplete_details: null },
           promptSource: request.promptSource,
@@ -448,6 +481,7 @@ export async function dispatchGeneration(rawRequest, deps = {}) {
     attemptLog,
     lensId: request.lensId,
     maxCompletionTokens: request.maxCompletionTokens,
+    resolvedModel: effectiveConfig.model,
   });
 }
 
@@ -497,20 +531,26 @@ export async function executeGenerationCli(argv, deps = {}) {
     return validationFailure(pathError);
   }
   let loaded = env;
+  const providerRegistry = deps.providerRegistry ?? DEFAULT_PROVIDER_REGISTRY;
+  const isApiProvider = () => providerRegistry.get(request?.provider)?.transport === "api";
   try {
     loaded = loadProviderEnvironment(request?.env_file ? String(request.env_file) : null, env);
     const result = await dispatchGeneration(request, {
       ...deps,
+      providerRegistry,
       providerEnvironment: loaded,
       receiptSinks,
-      subscriptionAdapter: resolveSubscriptionAdapter(deps),
+      subscriptionAdapter: resolveSubscriptionAdapter(deps, providerRegistry),
       onChunk: request?.stream === true ? (chunk) => (deps.stdout ?? process.stdout).write(`${JSON.stringify({ type: "chunk", text: chunk })}\n`) : undefined,
     });
     writeResponseAtomically(responsePath, `${JSON.stringify(result)}\n`);
-    if (HTTP_PROVIDERS[request?.provider]) {
+    if (isApiProvider()) {
+      const resolvedModel = result.receiptMeta?.model ?? result.model ?? request.model;
       writeApiDispatchReceipts(stderr, {
         provider: request.provider,
-        model: request.model,
+        model: resolvedModel,
+        requestedModel: result.receiptMeta?.requestedModel ?? request.model,
+        reportedModel: result.receiptMeta?.reportedModel ?? result.reported_model ?? null,
         lensId: result.receiptMeta?.lensId ?? null,
         attempts: result.attempts,
         attemptLog: result.receiptMeta?.attemptLog ?? [],
@@ -528,11 +568,13 @@ export async function executeGenerationCli(argv, deps = {}) {
     }
     return 0;
   } catch (caught) {
-    const secrets = Object.values(HTTP_PROVIDERS).map((definition) => String(loaded[definition.key] ?? "").trim()).filter(Boolean);
+    const secrets = providerRegistry.collectSecretValues(loaded);
     // Errors raised outside dispatchGeneration reach here too, so the response file,
     // the stderr line and both receipts are built only from this sanitized copy.
     const error = sanitizedFailure(caught, secrets);
     const retryAfter = error.retryAfter;
+    const requestedModel = typeof request?.model === "string" ? redactSecrets(request.model, secrets) : null;
+    const resolvedModel = error.resolvedModel ?? requestedModel;
     const payload = {
       error: error.code,
       message: error.message,
@@ -543,14 +585,19 @@ export async function executeGenerationCli(argv, deps = {}) {
       attempts: error.attempts,
       statusCode: error.statusCode,
       retryAfter,
+      requested_model: requestedModel,
+      model: resolvedModel,
+      reported_model: error.reportedModel ?? null,
     };
     try { writeResponseAtomically(responsePath, `${JSON.stringify(payload)}\n`); } catch { /* primary error wins */ }
     stderr.write(`dispatch generation failed: ${payload.error}: ${payload.message} class=${payload.failureClass} actor=${payload.failureActor} remedy=${payload.remedy}\n`);
     const exit = error?.code === "invalid_request" ? 2 : 4;
-    if (HTTP_PROVIDERS[request?.provider]) {
+    if (isApiProvider()) {
       writeApiDispatchReceipts(stderr, {
         provider: request.provider,
-        model: request.model,
+        model: resolvedModel,
+        requestedModel,
+        reportedModel: error.reportedModel ?? null,
         lensId: error?.lensId ?? request?.lens_id ?? null,
         attempts: payload.attempts,
         attemptLog: error?.attemptLog ?? [],

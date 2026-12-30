@@ -1,39 +1,32 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_ADAPTER_REGISTRY } from "../adapters/registry.mjs";
 import {
   GenerationDispatchError,
   emptyResponseFailure,
-  invalidResponseFailure,
 } from "./errors.mjs";
-import { normalizeUsage } from "./providers.mjs";
+import { normalizeUsage } from "./usage.mjs";
 
 function standardUsageFromRawReceipt(row) {
   return normalizeUsage(row?.vendorUsage);
 }
 
-function subscriptionOutputText(provider, raw) {
-  if (provider !== "grok") return raw;
-  let payload;
-  try { payload = JSON.parse(String(raw).trim()); }
-  catch {
-    throw invalidResponseFailure(
-      "grok adapter returned non-JSON output",
-      "Grok subscription output must be JSON with a string text field.",
-    );
-  }
-  if (typeof payload?.text !== "string") {
-    throw invalidResponseFailure(
-      "grok adapter returned JSON without a text string",
-      "Grok subscription output must include a string text field.",
-    );
-  }
-  return payload.text;
+function resolveSubscriptionSpec(provider, subscriptionSpec, adapterRegistry = DEFAULT_ADAPTER_REGISTRY) {
+  return subscriptionSpec ?? adapterRegistry?.get?.(provider)?.subscriptionGeneration ?? null;
 }
 
-export function createSubscriptionAdapter(runSubscription) {
+function subscriptionOutputText(provider, raw, subscriptionSpec = null, adapterRegistry = DEFAULT_ADAPTER_REGISTRY) {
+  const spec = resolveSubscriptionSpec(provider, subscriptionSpec, adapterRegistry);
+  if (typeof spec?.parseOutput === "function") return spec.parseOutput(raw);
+  return raw;
+}
+
+export function createSubscriptionAdapter(runSubscription, { adapterRegistry = DEFAULT_ADAPTER_REGISTRY } = {}) {
   if (typeof runSubscription !== "function") throw new TypeError("runSubscription must be a function");
   return async (config, request, deps = {}) => {
+    const activeRegistry = deps.providerRegistry?.adapterRegistry ?? adapterRegistry;
+    const spec = resolveSubscriptionSpec(config.provider, config.subscriptionSpec, activeRegistry);
     const root = mkdtempSync(join(tmpdir(), "second-opinion-generation-"));
     const brief = join(root, "brief.md");
     const out = join(root, "out.txt");
@@ -47,6 +40,10 @@ export function createSubscriptionAdapter(runSubscription) {
       const pendingChunks = [];
       let timeoutKind = null;
       const onStdoutChunk = (chunk) => pendingChunks.push(Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk));
+      const effortEnvVar = spec?.effortEnvVar;
+      const resolvedEffort = effortEnvVar
+        ? (deps.env?.[effortEnvVar] || process.env[effortEnvVar] || undefined)
+        : undefined;
       const exit = await runSubscription({
         vendor: config.provider,
         operation: "text",
@@ -57,7 +54,7 @@ export function createSubscriptionAdapter(runSubscription) {
         model: config.model,
         lensId: request.lensId,
         completionTokenLimit: { requested: request.maxCompletionTokens, status: "not-applicable-cli" },
-        effort: config.provider === "codex" ? (deps.env?.CODEX_EFFORT || process.env.CODEX_EFFORT || undefined) : undefined,
+        effort: resolvedEffort,
         inputs: [],
         timeout: request.timeoutSeconds,
         timeoutDeadlineMs: request.timing
@@ -105,7 +102,7 @@ export function createSubscriptionAdapter(runSubscription) {
           remedy: "Inspect the configured stderr sink; no diagnosis was inferred.",
         });
       }
-      const text = subscriptionOutputText(config.provider, readFileSync(out, "utf8"));
+      const text = subscriptionOutputText(config.provider, readFileSync(out, "utf8"), spec, activeRegistry);
       if (!text.trim()) throw emptyResponseFailure(
         `${config.provider} adapter returned no text`,
         "The provider returned no usable text; inspect the saved stderr and retry the same provider after backoff.",
@@ -119,7 +116,7 @@ export function createSubscriptionAdapter(runSubscription) {
           remedy: "Use a subscription execution that reports enough model evidence to attribute the response.",
         });
       }
-      if (config.provider === "grok") deps.onChunk?.(text);
+      if (spec?.streamMode === "post-parse") deps.onChunk?.(text);
       else for (const chunk of pendingChunks) deps.onChunk?.(chunk);
       return {
         text,
@@ -134,6 +131,5 @@ export function createSubscriptionAdapter(runSubscription) {
     }
   };
 }
-
 
 export { standardUsageFromRawReceipt, subscriptionOutputText };

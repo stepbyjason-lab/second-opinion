@@ -14,7 +14,7 @@ description: >
 
 # second-opinion — 외부 AI 어댑터
 
-**버전 0.9.31** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달(이미지·오디오·영상) 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
+**버전 0.9.32** — 소비자 호환 기준. 능력: 의견·오프로드·이미지 생성·멀티모달(이미지·오디오·영상) 입력·실행 영수증·기계적 라우팅(디스패처). SuperGrok 구독 CLI `grok`과 Devin CLI `devin`. (정본 버전은 `plugin.json`.)
 
 이 스킬은 **호출자를 막지 않는다** — 중개(relay)만 한다. 디스패처는 지원하지 않는 인자·조합을 실행 전에 거절하지만, 호출자의 다른 경로를 차단하지는 않는다. "Claude가 디스패처를 반드시 거치게" 강제하는 것은 **부르는 쪽(caller)의 책임**이다 → [references/enforcement.md](references/enforcement.md).
 
@@ -28,7 +28,7 @@ Claude Code 안에서 **다른 벤더의 AI**를 일상어로 부려 쓴다. Cod
 비-Claude 호스트에서도 동작한다 — 호스트별 상세·정확한 호출법은 아래 fast-path의
 벤더별 어댑터 참고를 볼 것. 쓰임은 세 축:
 
-1. **의견** — 산출물을 다른 벤더의 눈으로 점검. 같은 벤더의 렌즈를 늘리는 것과 벤더를
+1. **의견** — 산출물을 다른 벤더의 눈으로 점검. 같은 벤더로 관점을 늘리는 것과 벤더를
    바꾸는 것은 다른 축이다.
 2. **용량** — 사용자가 원할 때 작업을 외부 벤더 quota로 오프로드. **언제 돌릴지는
    사용자/호출자가 정한다** — 이 스킬은 채널만 제공하고 작업을 어느 벤더로 돌릴지 스스로 정하지 않는다. (`--vendor`를 생략하면 디스패처가 모델 이름으로 벤더를 고르는 기계적 라우팅은 있다. 아래 「벤더 선택」은 호출자가 벤더를 안 정했을 때의 제안이다.)
@@ -43,7 +43,7 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 
 | 호출 | 의미 | provider translation |
 |---|---|---|
-| mode 생략 | 기존 범용 호출 | plan/review 제한을 붙이지 않는다 — AGY는 `--dangerously-skip-permissions`, Codex는 `exec -c approval_policy="never"`(호스트 격리 플래그를 줬으면 그 인자, 이미지 생성이면 `-s workspace-write`가 더해진다); Claude는 모든 기본 도구(기본 `--safe-mode` 격리); Devin은 bundled config와 `dangerous`로 승인 대기 없는 실행. 실제 호스트·호출자 격리 축이 하나도 걸리지 않은 mode 생략 호출은 stderr `[dispatch] 격리 없음`과 영수증 `isolationNotice: "격리 없음"`을 기록한다 |
+| mode 생략 | 기존 범용 호출 | plan/review 제한을 붙이지 않는다 — AGY는 `--dangerously-skip-permissions`, Codex는 `exec -c approval_policy="never"`(호스트 격리 플래그를 줬으면 그 인자, 이미지 생성이면 `-s workspace-write`가 더해진다); Claude는 모든 기본 도구(`--file-edit-tools` 지정 시 파일 편집 도구 7종만; 기본 `--safe-mode` 격리); Devin은 bundled config와 `dangerous`로 승인 대기 없는 실행. 실제 호스트·호출자 격리 축이 하나도 걸리지 않은 mode 생략 호출은 stderr `[dispatch] 격리 없음`과 영수증 `isolationNotice: "격리 없음"`을 기록한다 |
 | `--mode plan` | 같은 실제 project cwd를 전체 탐색하는 제한된 계획 | AGY native plan; Claude는 `Read,Glob,Grep` + git·시험 셸; Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex는 호출 전 실패 |
 | `--mode review` | 같은 실제 project cwd를 전체 탐색하는 리뷰 | AGY native plan; Claude review(plan과 같은 `Read,Glob,Grep` + git·시험 셸); Grok plan; Devin은 PreToolUse로 쓰기 차단(명령 실행은 허용); Codex native `exec review -c approval_policy="never"` — **권한 제한 없음(아래 주의)** |
 
@@ -76,8 +76,9 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
   (Claude의 직접 명령 deny와는 별개다). 호출은 `dangerous`로 비대화형을 유지하므로 거절 뒤에도
   세션이 계속된다. `apply_patch`는 예방적 matcher에만 포함되며 Devin CLI 3000.10.31에서는
   미노출 도구라 실제 차단 성공으로 세지 않는다. mode 생략은 차단 hook 없는 config와 `dangerous`라 승인을 기다리지 않는다.
-- **제한된 도구 구성은 명시적 plan/review뿐이다.** mode 생략은 좁은 호출이 아니라 범용
-  full-access 호출이며, Write·Edit를 빼려면 mode를 명시해야 한다. Claude에는 git 셸이 기본으로
+- **Write·Edit를 빼는 읽기 전용 도구 제한은 명시적 `--mode plan|review`뿐이다.** mode 생략은 범용
+  full-access 호출이며, 쓰기 모드(`--mode` 생략)에서 Claude 내장 도구를 파일 편집 7종(`Read,Edit,Write,Glob,Grep,Bash,PowerShell`)으로만
+  좁히려면 `--file-edit-tools`를 쓴다. Claude plan/review에는 git 셸이 기본으로
   남으므로 filesystem 읽기 전용이나 sandbox로 계산하지 않는다(Devin plan/review도 `exec`가 남아 같다).
 - ⚠ **`--mode review`의 강도는 벤더마다 다르다 — Codex에서는 권한을 제한하지 않는다.**
   Claude는 `--tools` allowlist에서 **내장 Write·Edit를 빼되 셸은 기본으로 남기고**, AGY는
@@ -91,59 +92,48 @@ plan/review 권한을 자동 적용하지 않는다. **`--mode`가 받는 값은
 - 실행용 sandbox·별도 worktree·실행용 snapshot·packet·분리 cwd를 만들지 않는다. 디스패처가 붙이는 인자는 mode뿐 아니라
   `--host-*`·`--no-host-*` 옵션에 따라서도 달라지고(벤더 자신의 설정, 예: Codex `sandbox_mode`나 호스트 Claude 설정은 그 위에 더해진다),
   어느 mode든 caller가 준 실제 cwd에서 실행된다.
-- Madi 같은 caller가 review panel을 소집할 때만 `--mode review`를 붙인다(Codex 게이트 호출은 예외 —
-  아래 「codex에 `--mode review`를 붙이지 않는 이유」).
+- 검토·리뷰 목적의 호출에 `--mode review`를 붙인다(Codex에서 brief가 보고 형식을 정하는 호출은 예외 — 아래 「Codex에 `--mode review`를 붙이지 않는 이유」).
 - reviewer는 파일 수정·stage·commit·설치·공개를 하지 않는다.
 - receipt의 `requestedMode`·`effectiveMode`·`inputProfile`로 요청 mode와 provider translation을 확인한다.
 - 지원하지 않는 조합은 default로 조용히 폴백하지 않는다. 직접 `run()` 호출에 `null`·빈 문자열·오타 등 비유효 `mode`를 넘겨도 스폰 없이 `exit 2`(`invalid_mode`)로 거절한다.
 - 명시적 plan/review가 0바이트를 반환하면 provider exit 0이어도 dispatcher exit 4다.
 
-## Madi 게이트 바로 보내기 — 저자게이트·리뷰게이트
+## 긴 리뷰·멀티벤더 대조
 
-**둘은 같은 형태의 호출이다.** 아래 예시(codex)에서 두 게이트는
-모델·mode·격리 플래그까지 같고 **brief와 완주 토큰, `--expect-total`만 다르다.** 그래서 이 한 형태가 둘을 덮는다.
-다만 리뷰게이트는 저자와 **다른 벤더**를 고르므로, 다른 벤더를 쓰면
+긴 리뷰나 여러 벤더 교차 대조는 같은 호출 형태로 보낸다. 다른 벤더를 쓸 때는
 그 벤더가 받는 `--model`·`--effort`·mode·격리 플래그로 바꾼다(Devin은 `--effort`를 받지 않는다. 아래 「독립 2차 패스」).
-
-**brief는 게이트의 조립기가 만든다 — 손으로 짜지 않는다.** 저자게이트와 리뷰게이트는 각자 조립기를
-갖고 있고, 완주 토큰·동결 범위·렌즈 전문도 거기서 나온다. 아래 「공통: brief 파일 먼저」의 5필드(역할/대상/제약/출력 형식/Do NOT)는
-**게이트가 아닌 일반 호출을 손으로 조립할 때**의 지침이다.
 
 ```bash
 node <dispatch> --vendor codex --model terra --effort high \
-  --brief gate-brief.txt --cwd <target> --out gate.out --err gate.err \
+  --brief review-brief.txt --cwd <target> --out review.out --err review.err \
   --no-host-hooks --no-host-docs \
-  --expect-output-file tokens.txt --expect-total 7
+  --expect-output-file tokens.txt --expect-total 3
 ```
 
 예시의 `--model terra`는 가족 이름이다. 실제로 어느 ID로 풀렸는지는 `--dry-run`의 `modelRequested`→`model`로 호출 전에 확인한다(아래 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절).
 
-**완주 토큰은 brief와 함께 두 게이트가 갈리는 자리다.** 저자게이트는 단계마다 하나 — build, 산출물 종별 자체검증, 상류
-대조 두 간선, 수리, 재실행, 그리고 2회차부터 판본 대조 — **여섯이나 일곱**이다. 리뷰게이트는 렌즈마다
-하나로 **보통 하나에서 셋**이라, 파일보다 `--expect-output`을 반복하는 게 간단하다. 어느 쪽이든 등록한 토큰이
-모두 출력에 나왔는지가 **끝까지 간 호출과 중간에 멈춘 호출을 가르는 근거**다 — 산출물만 봐서는 안 갈린다.
-단 디스패처는 저자 본문에서 앞뒤 공백을 뺀 단독 줄이 토큰(또는 백틱 한 쌍으로 감싼 토큰)과 정확히 일치하는지만 보므로 토큰이 없는 단계는 검사하지 못하고, 토큰끼리 서로 다른지·
-순서대로 나왔는지·그 단계가 실제로 수행됐는지도 검사하지 않는다.
+**완료 표시(`--expect-output` / `--expect-output-file` + `--expect-total`)로 끝까지 수행했는지 확인한다.** 긴 리뷰는 단계나 항목마다 고유한 완료 표시를 등록한다. 표시가 몇 개 없으면 `--expect-output`을 반복하고, 목록이 파일로 있으면 `--expect-output-file`로 넘긴다. 등록한 표시가 모두 출력에 나왔는지가 **끝까지 간 호출과 중간에 멈춘 호출을 가르는 근거**다 — 산출물만 봐서는 안 갈린다.
+단 디스패처는 저자 본문에서 앞뒤 공백을 뺀 단독 줄이 토큰(또는 백틱 한 쌍으로 감싼 토큰)과 정확히 일치하는지만 보므로 토큰이 없는 단계는 검사하지 못하고, 토큰끼리 서로 다른지·순서대로 나왔는지·그 단계가 실제로 수행됐는지도 검사하지 않는다.
 `--expect-total`은 자동 계산되지 않고 호출자가 「구획이 몇이었나」를 직접 신고하는 값이다.
 
-**codex에 `--mode review`를 붙이지 않는 이유** — brief가 findings 형식을 정하는 게이트에서는 호출자가
-codex에 `--mode`를 주지 않는다. mode를 주면 codex 자체 리뷰 보고 형식이 brief의 형식보다 앞서기 때문이다
-(디스패처가 mode를 대신 빼 주지는 않고, 형식도 검증하지 않는다. 확인하는 것은 `--expect-output` 토큰이 저자 본문에 단독 줄로 나왔는지뿐이다). 게다가 codex의
-review는 권한을 좁히지도 않으므로(아래 ⚠, codex-cli 0.169.0 기준 `exec review`에 `-s` 없음) mode로 얻을 게 없다. 그래서 **mode를 빼고 격리를 직접
+**Codex에 `--mode review`를 붙이지 않는 이유** — brief가 보고 형식을 정하는 호출에서는
+Codex에 `--mode`를 주지 않는다. mode를 주면 Codex 자체 리뷰 보고 형식이 brief의 형식보다 앞서기 때문이다
+(디스패처가 mode를 대신 빼 주지는 않고, 형식도 검증하지 않는다. 확인하는 것은 `--expect-output` 토큰이 저자 본문에 단독 줄로 나왔는지뿐이다). 게다가 Codex의
+review는 권한을 좁히지도 않으므로(위 ⚠, codex-cli 0.169.0 기준 `exec review`에 `-s` 없음) mode로 얻을 게 없다. 그래서 **mode를 빼고 격리를 직접
 준다** — `--no-host-hooks --no-host-docs`. Claude 리뷰어는 반대로
 `--mode review`를 쓴다 — 그쪽은 mode가 실제로 권한을 좁히고 호스트 설정도 기본 차단한다.
 
-**모델·effort는 항상 박는다.** 모델은 가족 이름(codex `terra`·`sol`, Claude `opus`)으로 지정하고 디스패처가 벤더에 넘긴 ID는 `--dry-run`의 `modelRequested`→`model`과 영수증 `model`에서 확인한다(벤더가 실제로 돌린 모델의 증명은 아니다 — `actualModels`는 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절). 재현이 필요하면 전체 모델 ID를 쓴다. codex는 `--model`이 필수가 아니지만 게이트 발주는 재현성 때문에 박는다.
+**모델·effort는 항상 박는다.** 모델은 가족 이름(codex `terra`·`sol`, Claude `opus`)으로 지정하고 디스패처가 벤더에 넘긴 ID는 `--dry-run`의 `modelRequested`→`model`과 영수증 `model`에서 확인한다(벤더가 실제로 돌린 모델의 증명은 아니다 — `actualModels`는 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절). 재현이 필요하면 전체 모델 ID를 쓴다. Codex는 `--model`이 필수가 아니지만 재현성 때문에 명시하는 편이 안전하다.
 
-독립 2차 패스는 같은 brief·`--cwd`를 보존하고 `--vendor`, 그 벤더의 `--model`/`--effort`,
+**독립 2차 패스**는 같은 brief·`--cwd`를 보존하고 `--vendor`, 그 벤더의 `--model`/`--effort`,
 위 mode 규칙, 그 벤더가 받는 host 격리 플래그(`--no-host-hooks`/`--no-host-docs`는 codex·claude 전용), `--out`/`--err`만 바꿔 보낸다. Grok 2차 패스의 **표준 effort는 가성비 기준
 `medium`**이다(`--model grok --effort medium`). 결과의 영수증에서 실제 `vendor`·`model`·
-`requestedMode`/`effectiveMode`를 확인한 뒤에만 Madi 패널 증거로 사용한다. Codex의 review는
+`requestedMode`/`effectiveMode`를 확인한 뒤 결과를 대조한다. Codex의 review는
 워크플로 선택일 뿐 권한 격리가 아니므로, 이 명령만으로 쓰기가 막힌다고 간주하지 않는다.
 
 **Linked Git worktree에서 현재 diff를 리뷰할 때:** Grok의 명시적 plan/review에는 terminal이나
 `git diff` 도구가 없고, AGY는 셸·git을 쓰지 말라는 지시를 받는다(위 mode 절). worktree 루트의 `.git`은 디렉터리가 아니라 부모 저장소를 가리키는 파일일 수
-있으므로, vendor에게 `.git`·부모 Git 관리 경로를 찾아 현재 diff를 재구성하라고 시키지 않는다.
+있으므로, vendor에게 `.git`·부모 Git 관리 경로·임의 `.scratch`를 찾아 현재 diff를 재구성하라고 시키지 않는다.
 `대상 내용`에 **변경 파일 목록과 exact unified diff를 전문으로** 넣고, 그 파일·diff만 근거로
 검토하라고 명시한다. 실제 `--cwd`는 그대로 유지한다. diff는 cwd를 대체하는 snapshot이 아니라
 리뷰 대상을 확정하는 증거다. 이 packet이 없으면 linked-worktree Grok/AGY 결과는 유효한 current-diff
@@ -193,11 +183,13 @@ review는 권한을 좁히지도 않으므로(아래 ⚠, codex-cli 0.169.0 기�
 
 ## 호출 fast-path
 
+플래그·기본값·조합 제한·종료 코드 표는 `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --help`가 정본이고, 재시도 산식·영수증 내부·격리 배경은 [references/receipts-and-internals.md](references/receipts-and-internals.md)에 있다.
+
 소비 애플리케이션의 텍스트 생성은 `dispatch.mjs --request-json <파일>
 --response-json <파일>` 통합 경로(또는 단독 진입점 `scripts/generation-dispatch.mjs --request-json <파일> --response-json <파일>`)를 쓸 수 있다. request schema v1은 `operation=generate`,
 요청 provider/model, 분리된 `system`/`user`, stream, env-file 포인터,
 `max_retries`(기본 5, 0~16), `lens_id`(최대 64자)를 받는다. `budget`은 거부한다.
-`model`에는 전체 모델 ID를 쓴다(계열 이름은 여기서 풀지 않는다). `claude`·`agy` provider는 `--request-json`에서 지원하지 않으며 시작 전에 거절한다. `--vendor claude`·`--vendor agy` 일반 호출을 쓴다.
+정확한 전체 모델 ID(`gemini-helium`·`gemini-4-helium`·`gemini-3.8-flash` 등)는 목록 조회 없이(0회) 원문 그대로 보낸다. 순수 영문자 계열 이름(`helium`·`hydrogen`·`flash` 등)을 주면 CLI와 같은 최신판 변환 엔진(`core/resolve.mjs`의 `latestBareModel`)으로 해당 provider의 `/models` 목록을 동적 조회해 최신 ID로 바꾼다(`gemini`는 `GET /models?pageSize=200` 최대 10페이지·`x-goog-api-key`·`generateContent` 필터·`models/` 제거, OpenAI 호환 `openrouter`·`nvidia_nim`·`mistral`·`zhipu`는 `GET /models`·`Authorization: Bearer`, 페이지당 10초·4 MiB·`redirect: "error"`). 라이브 조회가 성공하면 `~/.second-opinion/api-model-catalog-v1.json`(`schemaVersion: 1`, `${provider}@${baseUrl}` 키, 비밀값 미저장)을 갱신하고, 실패하거나 비면 마지막 정상 캐시로 폴백(stderr 1줄 경고)하며, 후보 계열이 둘 이상이라 모호할 때는 provider가 선언한 접두사(`gemini`는 `gemini-`)로 먼저 좁히며, 캐시도 없거나 미일치·여전히 모호하면 입력 이름을 원문 그대로 통과시킨다(stderr 1줄 경고, 타 provider·유료 경로 자동 전환 없음). `claude`·`agy` provider는 `--request-json`에서 지원하지 않으며 시작 전에 거절한다. `--vendor claude`·`--vendor agy` 일반 호출을 쓴다.
 한 요청은 지정 provider 하나만 접촉하며 같은 provider의 일시 실패만 2초·2배·최대 60초로
 재시도하고 full jitter를 적용한다. `Retry-After`가 없으면 `[0, 계획 백오프]`, 있으면
 스케줄링 값을 최대 3600초로 제한한 뒤 `[Retry-After, max(계획 백오프, Retry-After)]`에서
@@ -209,17 +201,17 @@ heartbeat·SSE 주석·빈 `data:`·공백 payload는 재장전하지 않는다.
 값을 쓴다. 새 필드가 있으면 그 값이 우선한다. `timeout_seconds`는 호출자가 보낼 때만 총 경과
 마감이며 생략하면 호출자 총 경과 상한이 없다. 공통 3600초 비용 상한은 재시도 sleep을 세지 않는다.
 JSON/SSE 파싱에 성공하고 텍스트가 문자열로 존재하지만 공백뿐인 응답이
-`vendor-error`/`vendor` 일시 실패로 재시도된다. Gemini는 `parts` 안에서 텍스트가 없거나 문자열이 아닌 조각을
+`vendor-error`/`vendor` 일시 실패로 재시도된다. HTTP `402`와 Gemini 이외 provider의 잔액·크레딧 부족 `429`(Zhipu 코드 `1113` 및 `"exceeded your current quota"` 등 에러 본문 앞 16 KiB 안의 잔액 부족 문구)는 `code: "billing_required"`·`failureClass: "auth-failed"`·`failureActor: "user"`·`retryable: false`로 분류되어 재시도 없이 즉시 중단한다. Gemini provider의 HTTP `429`는 quota 종류에 따라 모두 `rate_limited`(`failureClass: "rate-limited"`, `failureActor: "vendor"`)로 분류하며, 하루 한도(RPD)는 `retryable: false`로 같은 모델 재시도를 멈추고 분당 한도(RPM)와 미상 `429`는 `retryable: true`로 기존 백오프·`Retry-After`를 유지한다. 에러 본문 원문은 `message`·`remedy`·stderr·영수증 어디에도 싣지 않는다. Gemini는 `parts` 안에서 텍스트가 없거나 문자열이 아닌 조각을
 빈 문자열로 합치므로 그 결과가 비면 같은 일시 실패다. subscription adapter의 공백뿐인 CLI 출력도 같다. 그 밖의
 텍스트 필드 부재·비문자열(`content: null` 포함. 스트림에서는 문자열 조각을 한 번도 못 본 경우)과 malformed JSON/SSE는 영구 `invalid-response`로 둔다.
 Gemini provider는 응답 조각 중 `thought: true`가 붙은 조각(모델의 추론)을 답에서 뺀다. 비스트림 `text`와
 스트림 `text`·`onChunk` 모두 해당하고, 생각 조각만 온 응답은 빈 응답으로 보아 재시도한다.
 벤더 간 라우팅과 예산은 호출자 소유다. 모든 API 시도는 요청의 `max_completion_tokens`를
 그대로 받고 CLI는 적용 불가 사실을 영수증에 남긴다. response schema v1은 요청한
-provider/model과 `model_reported`, `requested_*`, 표준 `usage`, `attempts`를 반환하며
+provider/model과 `reported_model`, `model_reported`, `requested_*`, 표준 `usage`, `attempts`를 반환하며
 `fallback_chain`은 없다. HTTP는 응답 model이 귀속을 증명하면 `usage: null`이어도 성공할 수
 있고 영수증에 `not-reported`로 남긴다. usage가 유일한 귀속 채널인 subscription adapter는
-usage가 없으면 fail-closed다. HTTP 응답 model이 요청 model과 다르면 fail-closed다. stream은 채택된 시도의 chunk만 공개하며
+usage가 없으면 fail-closed다. HTTP 응답 model이 해석된 요청 model과 다르면 fail-closed(`model_mismatch`, exit 4)다(유일한 예외: `gemini` provider의 `gemini-4-helium` → `gemini-helium` exact-pair; 접두/부분문자열·역방향·타 provider·`null` 불일치 불허). 응답 JSON(성공·실패)은 `requested_model`(입력)·`model`(해석)·`reported_model`(보고 또는 `null`)을 남기고, 모든 raw·portable 영수증(CLI·API)은 `modelRequested`(입력)·`model`(해석)·`reportedModel`(보고 문자열 또는 `null`) 세 이름을 모두 기록한다(API는 호환 `requestedModel`도 유지, `modelReported: "observed"|"none"` enum 불변). stream은 채택된 시도의 chunk만 공개하며
 채택 전 16 MiB·미완성 frame 8 MiB·전체 64 MiB 상한을 적용한다. provider base override는
 신뢰된 provider HTTPS origin만 허용하고 redirect는 거부한다.
 response target은 request·env file·raw/portable receipt와 겹칠 수 없고 원자적으로 교체된다.
@@ -238,8 +230,8 @@ HTTP 실패 response와 raw 영수증은 마지막 시도의 `retryAfter`를 함
 재시도는 실제 CLI를 다시 띄워 최대 `1 + max_retries`회(기본값이면 6회) spawn하므로, 반복 실행
 비용이 진단 가치보다 크면 CLI transport의 `max_retries`를 낮춘다.
 
-영수증은 요청과 실행을 나란히 비교할 수 있도록 `modelReported`·`effortRequested`·
-`truncatedSuspected`·원본 stop 신호·`promptSource`·실측 `promptBytes`를 기록한다. raw CLI의
+영수증은 요청과 실행을 나란히 비교할 수 있도록 `modelRequested`(입력)·`model`(해석)·`reportedModel`(보고 또는 `null`)·`modelReported`·`effortRequested`·
+`truncatedSuspected`·원본 stop 신호·`promptSource`·실측 `promptBytes`를 기록한다(API 행은 호환 `requestedModel`도 포함, CLI의 `reportedModel`은 `vendorUsage.actualModels`가 정확히 1개일 때만 그 문자열이고 그 외는 `null`). raw CLI의
 `argv`·`executable`은 디스패처가 조립해 자격증명을 가린 값이다(spawn 전에 정해지므로 spawn에 이르지 못한 행에도 남을 수
 있고, 실제 프로세스가 받은 인자를 관측한 값은 아니다). 프로세스가 없는 API 행은 `null`이다.
 
@@ -254,17 +246,16 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/provider-probe.mjs" --targets-json providers.j
 소요시간·`failureClass` 표를 출력한다. 프로브 결과는 저장·캐시하지 않고 대체 모델을 선택하지
 않는다. 일반 raw/portable 영수증이 유일한 영구 증거다.
 
-모델을 지정하고 벤더를 모르면 `--vendor`를 생략할 수 있다. 디스패처가 Codex
-`models_cache.json`, `agy models`, Claude initialize control metadata, `grok models`의 카탈로그에 모델 이름을
-대조해 벤더를 고른다(`gemini`와 허용되는 Gemini 4 이름은 카탈로그 이름 조회 없이 AGY로 가고, 그 밖의 Gemini 4 꼴은
-exit 2로 거부한다 — 아래 AGY 절). 모델 메타데이터는 `~/.second-opinion/model-catalog-v1.json`에 캐시되고
-디스패처가 정해진 주기로 갱신한다(Codex는 매 호출 자기 로컬 캐시를 읽는다). `--vendor devin`은 카탈로그를 읽지 않고,
-`--request-json` 경로는 통합 카탈로그·갱신·최신 모델 규칙을 쓰지 않으며, codex 이름만 Codex 로컬 카탈로그와 대조한다. 자동 라우팅에서 카탈로그가 이름 하나로 모델을
+모델을 지정하고 벤더를 모르면 `--vendor`를 생략할 수 있다. 디스패처가 구독 CLI 카탈로그(Codex
+`models_cache.json`, `agy models`, Claude initialize control metadata, `grok models`)에만 모델 이름을
+대조해 벤더를 고른다(유료 HTTP API는 절대 탐색하지 않으며, `gemini`와 허용되는 Gemini 4 이름은 카탈로그 이름 조회 없이 AGY로 가고 그 밖의 Gemini 4 꼴은 exit 2로 거부한다 — 아래 AGY 절). `--vendor`를 생략한 `helium`·`gemini-helium`은 `agy:gemini-helium`으로 해석되고(일반 티어 단어 `pro`·`flash`는 `--vendor` 생략 자동 라우팅에서 제외되어 exit 2), 모델 메타데이터는 `~/.second-opinion/model-catalog-v1.json`에 캐시되고
+디스패처가 정해진 주기로 갱신한다(손상된 캐시 — JSON 파싱 실패·`schemaVersion` 불일치·비정상 `checkedAt` — 는 덮어쓰기 전에 `<cache>.bak-<timestamp>` 사본 1개를 fail-open으로 보존하고, 정상·TTL 만료 갱신은 백업하지 않는다. Codex는 매 호출 자기 로컬 캐시를 읽는다). `--vendor devin`은 카탈로그를 읽지 않고,
+`--request-json` HTTP API는 순수 계열 이름일 때만 자체 동적 목록 캐시(`~/.second-opinion/api-model-catalog-v1.json`)와 같은 최신판 변환 엔진을 쓴다. 자동 라우팅에서 카탈로그가 이름 하나로 모델을
 정하지 못하면(맞는 모델이 없거나 여럿이면) 실행 전에 exit 2로 거절한다.
 
 `--vendor`를 명시했을 때의 모델 이름과 버전 없는 이름 규칙은 아래 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정본이다. 박힌 `--vendor`는 절대 바뀌지 않는다.
 
-**AGY의 Gemini 4 이름.** 모델을 생략하거나 `gemini`로 지정하면 Gemini 4 Hydrogen으로 고정되고, effort를 생략하면 High ID로 나간다. Argon·Carbon·Neon은 이름을 적어야 한다. AGY가 정식 ID만 받아서 Gemini 4 이름에는 버전이 들어간다. 허용·거부 규칙은 `dispatch.mjs --help`의 Gemini 4 절 한 곳이 정본이다.
+**AGY의 Gemini 4 이름.** 모델을 생략하거나 `gemini`로 지정하면 Gemini 4 Hydrogen으로 고정되고, effort를 생략하면 High ID로 나간다. Argon·Carbon·Neon은 이름을 적어야 한다(단, `gemini-4-argon`·`gemini-pro-orchestrator-argon`은 현재 `agy models` 목록에 나오지 않으므로 호출 전에 `agy models`로 가용 여부를 확인한다). AGY가 정식 ID만 받아서 Gemini 4 이름에는 버전이 들어간다. 허용·거부 규칙은 `dispatch.mjs --help`의 Gemini 4 절 한 곳이 정본이다.
 
 **디스패처가 받는 effort** — `--vendor`를 박은 호출은 벤더별 고정 목록으로 검사한다.
 
@@ -361,7 +352,7 @@ stderr 마지막 16KB에 agy의 거부 문장(또는 auto-denied·denied permiss
 - 파일 읽기 성공을 hidden token으로 확인해야 하는 호출은 `--out <path>`와
   `--expect-output <ASCII-token, 최대 1024자>`을 함께 쓴다. token은 공백 없는 출력 가능 ASCII(0x21–0x7e)다. 이 flag는 최대 12회 반복할 수 있으며 준
   순서대로 저자 본문에서 앞뒤 공백을 뺀 한 줄이 token과 정확히 같거나 백틱 한 쌍으로 감싼 token일 때만 센다.
-  문장 속 언급·부정문·목록·같은 줄의 다른 글자는 세지 않는다. 두 token 출처에 같은 기본 판정을 쓰며 opt-in 인자는 없다.
+  문장 속 언급·부정문·목록·같은 줄의 다른 글자는 세지 않는다. 마크다운 인용(`>`) 줄과 펜스 코드블록(```` ``` ````·`~~~`) 안의 줄도 세지 않는다(인용 줄은 바깥 펜스를 열거나 닫지 않음). 두 token 출처에 같은 기본 판정을 쓰며 opt-in 인자는 없다.
   Claude는 검증된 JSON의 `result`, Grok은 `text`만 검사해 도구 결과·다시 흘러나온 입력은 제외한다.
   Codex·AGY·Devin은 plain 답변 stdout을 쓴다. 본문에 언급만 된 이름은 stderr의 `mentioned without marker line`으로
   따로 알린다. 숨은 토큰 검사 brief에는 파일을 읽고 토큰을 한 줄로 내라고 지시한다. token은 brief나 vendor argv로 보내지 않고,
@@ -380,16 +371,16 @@ stderr 마지막 16KB에 agy의 거부 문장(또는 auto-denied·denied permiss
   `expectedTotal`이 `null`이면 **미신고**라 부분 등록 여부를 알 수 없고, `outputChecks.length`와 **같으면 신고한 수만큼 token을 등록**(서로 다른 token인지는 디스패처가 검사하지 않는다),
   **크면 신고한 수보다 적게 등록**이다(등록 수보다 작은 신고값은 거절한다). 등록한 token이 어느 구획의 것인지는 검사하지 않는다. 신고가 없으면 `outputCheckStatus: matched`만으로는 전 구획이 돌았는지 알 수 없다.
 - `--model`은 디스플레이 라벨이나 `agy models`의 정규 slug도 받지만 실행 예시는 가족 이름 `gemini`와 별도 `--effort`를 쓴다. Gemini 4 이름이 아니면서 카탈로그가 못 찾는 이름은 디스패처가 막지 않고 그대로 벤더에 넘기므로, 모르는 이름은 벤더가 거부하는지를 그 exit code로 확인한다.
-- AGY의 effort는 두 가지 표기가 함께 쓰인다 — 꼬리 없는 기본 ID는 `--effort`로, 꼬리가 붙은 ID는 이름에 effort가 들어 있어 `--effort` 없이 쓴다. 이 표기와 Gemini 4 이름(허용·거부 꼴, Orchestrator 정식 ID 포함)의 규칙은 `dispatch.mjs --help`의 AGY·Gemini 4 절이 정본이다.
+- AGY의 effort는 두 가지 표기가 함께 쓰인다 — 꼬리 없는 기본 ID는 `--effort`로, 꼬리가 붙은 ID는 이름에 effort가 들어 있어 `--effort` 없이 쓴다. 이 표기와 Gemini 4 이름(허용·거부 꼴, Orchestrator 정식 ID 포함), **Helium**(`gemini-helium-*`; `--effort xhigh`는 카탈로그에 `gemini-helium-xhigh`가 있을 때만 허용, 상세는 `dispatch.mjs --help`)의 규칙은 `dispatch.mjs --help`의 AGY 절이 정본이다.
 - **agy 영수증 한계**: `vendorUsage`가 비는 것을 포함해 agy 영수증이 담는 것과 담지 못하는 것은 아래 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절의 agy 항목.
 → 호출 전 필수: `references/adapter-antigravity.md` 를 반드시 읽을 것 (Windows 호스트 주의·모델 라벨·이미지 생성·복구·기타 함정)
 
 ### Claude 채널
 
-**중립 broker 실행** — 디스패처는 중립 broker로서 실행 규율(safe-mode, timeout, raw output, 모델 결속, 영수증)을 보장한다. 동일 호스트/벤더 호출도 실행하며, 리뷰 독립성 인정 여부는 호출자 방법론(Madi 등)이 영수증을 대조해 판정한다.
+**중립 broker 실행** — 디스패처는 중립 broker로서 실행 규율(safe-mode, timeout, raw output, 모델 결속, 영수증)을 보장한다. 동일 호스트/벤더 호출도 실행하며, 리뷰 독립성 인정 여부는 호출자가 영수증을 대조해 판정한다.
 
 raw `claude -p`를 직접 실행하지 않고 같은 디스패처를 쓴다. Claude default 채널은
-**full-access**다 — 모든 기본 도구와 비대화형 실행을 갖고 caller가 준 실제 cwd에서 돈다.
+**full-access**다 — 모든 기본 도구(`--file-edit-tools` 지정 시 파일 편집 도구 7종만)와 비대화형 실행을 갖고 caller가 준 실제 cwd에서 돈다.
 model·effort·out·err는 모두 명시해야 한다. `--mode plan|review`를
 명시하면 requested/effective identity를 plan 또는 review로 보존하고, native plan workflow를 켜지 않은 채
 `Read,Glob,Grep,Bash,PowerShell`과 `--permission-mode bypassPermissions`로 같은 project cwd를 읽고
@@ -432,6 +423,8 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor claude --operation text
   들어온 MCP 도구도 승인 없이 실행된다. MCP를 닫으려면 `--no-host-mcp`를 쓴다.
 - Claude Code 부모의 session marker인 `CLAUDECODE`는 child에 전달하지 않는다. 이는
   same-host 실행을 가능하게 하는 프로세스 격리이며 리뷰 독립성 판정이나 우회가 아니다.
+- `--keep-session`(claude 전용, 값 없는 불리언 플래그)은 기본으로 붙는 `--no-session-persistence`를 생략해 Claude CLI가 세션 기록(jsonl)을 남기게 한다. 격리 축이 아니므로 `hostIsolation`·`isolationNotice`는 바뀌지 않으며, 다른 벤더에 주면 spawn 전에 exit 2로 거절된다.
+- `--file-edit-tools`(claude 전용, `--mode` 생략 전용, 값 없는 불리언 플래그)는 기본 `--tools=default` 대신 `--tools=Read,Edit,Write,Glob,Grep,Bash,PowerShell`만 열어 웹 검색·서브에이전트·Notebook 도구를 뺀다. `--host-skills`와 함께 써도 `Skill`을 암묵 추가하지 않고 정확히 이 7개 도구만 허용하며, `--keep-session`과 함께 쓸 수 있다. `hostIsolation.argv`(raw·portable 영수증)와 raw 영수증 `argv`에는 바뀐 `--tools=...` 항목만 반영되고 `hostIsolation.env`·`isolationNotice`는 바뀌지 않는다. 다른 벤더나 `--mode plan`·`--mode review`에 주면 spawn 전에 exit 2로 거절된다.
 - exit 0이어도 result JSON이 비었거나, 출력 토큰이 가장 많은 실제 모델(출력 토큰이 있는 모델이 없으면 보고된 모든 모델)의
   이름이 요청 별칭/정식명과 맞지 않으면 exit 4다. 출력이 적은 다른 모델이 함께 있어도 통과할 수 있다.
 - 호스트 설정이 막아 자식이 돈 권한 모드가 요청한 `bypassPermissions`와 다르거나 확인되지 않으면, 나머지 검사까지 통과해
@@ -466,7 +459,7 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor grok --operation text \
   `.git`이 파일이면 `list_dir .git`은 실패하고 Grok이 부모 Git 관리 경로로 샐 수 있다. caller는
   brief의 `대상 내용`에 변경 파일 목록과 **exact unified diff 전문**을 넣고, `.git`·부모 repo·
   임의 `.scratch` 탐색 금지를 적는다. 이 증거가 없으면 호출하지 말고 brief를 다시 조립한다.
-- plan/review spawn은 하네스 호환 env 13개를 `false`로 강제한다: `GROK_CLAUDE_*` 6, `GROK_CURSOR_*` 6, `GROK_CODEX_SESSIONS_ENABLED` 1. Codex의 나머지 칸은 grok에서 inert. 프로젝트 루트 `CLAUDE.md`는 그래도 남을 수 있다(grok 1.0.5 기준) — 상세는 adapter-grok.md. 호환을 켜서 검증하지 않는다. 검증은 꺼진 상태(`grok inspect` off, spawn env false)만.
+- plan/review spawn은 하네스 호환 env 13개를 `false`로 강제한다: `GROK_CLAUDE_*` 6, `GROK_CURSOR_*` 6, `GROK_CODEX_SESSIONS_ENABLED` 1. Codex의 나머지 칸은 grok에서 inert. 프로젝트 루트 `CLAUDE.md`는 그래도 남을 수 있다(grok 1.0.5 기준) — 상세는 adapter-grok.md.
 → 호출 전 필수: `references/adapter-grok.md`
 
 ### Devin CLI
@@ -501,7 +494,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 사용량만 쓴다. 이 한도는 디스패처의 `--timeout`과 별개다.
 **리뷰에는 300초 같은 짧은 `--timeout`을 절대 주지 않는다.** 30분을 넘는 리뷰도 있다. 기본
 3600초는 완료 목표가 아니라 runaway 비용 백스톱이다. 백그라운드 job의 실행 상태와 `--err` 진행을 관찰하고, 종료 뒤 `--out`·exit·영수증을
-대조한다. `exit 124`·빈 출력·영수증 부재는 **리뷰 없음이 아니라 실패**이며 findings나 패널 증거로
+대조한다. `exit 124`·빈 출력·영수증 부재는 **리뷰 없음이 아니라 실패**이며 findings나 리뷰 증거로
 바꾸지 않는다.
 
 ## 파일 입력 과업 — 대용량·멀티모달
@@ -522,7 +515,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 
 ### 3b. 이미지 생성 (`--operation image-generate`) 공통 옵션과 비율 정합
 
-`--operation image-generate`는 **Codex·AGY·Grok** 세 구독 CLI 벤더를 지원하며(`--mode` 생략 필수; Claude·Devin 및 다른 `--operation`에 이미지 생성 전용 플래그를 주면 spawn 전 `exit 2` 거절), 다섯 옵션을 통합 이름으로 제공한다.
+`--operation image-generate`는 **Codex·AGY·Grok** 세 구독 CLI 벤더를 지원하며(`--mode` 생략 필수; Claude·Devin 및 다른 `--operation`에 이미지 생성 전용 플래그를 주면 spawn 전 `exit 2` 거절), 여섯 옵션을 통합 이름으로 제공한다.
 
 | 옵션 | 지원 벤더 및 허용 값 | 비고 |
 |---|---|---|
@@ -531,15 +524,22 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 | `--input <파일>` | 반복 가능(`.png`·`.jpg`·`.jpeg`·`.webp`·`.gif`, 파일당 50MB 이하): **Codex 최대 5장**, **Grok·AGY 최대 3장** | AGY는 입력·출력 부모 폴더를 `--add-dir`에 자동 추가(Grok 세션은 `--add-dir`를 받지 않고 `--cwd`로만 열림). Grok에서 `--input` 1장과 입력 픽셀 비율과 다른 `--aspect-ratio`(`auto` 제외)를 함께 주면 단일 편집이 입력 비율로 고정되므로 spawn 전 `exit 2` 거절(입력 그림 2장 이상 또는 Codex/AGY 사용 안내) |
 | `--image-out <파일>` | `.png`·`.jpg`·`.jpeg`·`.webp` 목표 경로 (`--brief`·`--input`·`--out`·`--err`·영수증 경로와 충돌 시 `exit 2`) | `--count 1`(또는 생략)은 `<dir>/<stem><ext>`, `--count 2..4`는 `<dir>/<stem>-1<ext>`..`<dir>/<stem>-N<ext>`로 저장. Codex는 `--cwd` 안의 경로를 준다. |
 | `--count <1..4>` | 정수 `1..4` (범위 밖·비정수는 spawn 전 `exit 2` 거절) | **Grok**은 1회 실행 안에서 내장 병렬 도구 호출로 처리하고, **Codex·AGY**는 디스패처가 내부 순차 반복 호출(`1..N`)로 생성 |
+| `--no-image-enhance` | 값 없는 불리언 플래그 (`image-generate` 전용) | 기본 켜짐인 `references/image-craft.md` 비파괴 프롬프트 개선 래퍼를 이번 호출에서만 끈다. 다른 `--operation`에 주면 spawn 전 `exit 2` 거절 |
+
+- **기본 프롬프트 개선 래퍼(`imageEnhance`)**: `--operation image-generate` 호출은 기본값으로 켜져 있으며, 원 요청 바이트를 `<user-brief>` 안에 무손상으로 보존한 채 `references/image-craft.md` 전문과 규칙(빈 `8K`/`UHD` 버즈워드 강제 삽입 금지·원문 어휘 보존, 사진형에만 카메라·렌즈·필름스톡 어휘 적용하고 비사진형은 시점·프레이밍·매체 질감만 서술, 시대·화법 등록부가 모호할 때 원문에 없는 고전 재료·기법 과잉 구체화 금지, CLI 제어 옵션 우선)을 `<second-opinion-image-enhance>` 래퍼로 결합해 세 벤더에 전달한다(CLI 제어 옵션과 병용해도 `<user-brief>`는 한 번만 감싼다). `text`·`image-analyze`·`media-analyze` 입력은 바이트 단위로 바뀌지 않고 `imageEnhance` 필드가 붙지 않는다.
+  - **끄기와 우선순위**: 호출별 `--no-image-enhance`(직접 `run()`은 `imageEnhance: false`, 비-불리언은 `exit 2`) 또는 상시 `~/.second-opinion/config.json`의 `"imageEnhance": false`로 끌 수 있다. 우선순위는 **CLI > `config.json` > 기본 ON**이며, 설정 파일 부재·파손·비-불리언 값은 fail-open으로 기본 ON을 유지한다.
+  - **이중 래핑 차단과 실패 처리**: 본문에 이미 `<second-opinion-image-enhance` 또는 `<second-opinion-image-control` 마커가 있으면 원본 바이트를 그대로 통과시킨다(`enabled: true, applied: false, reason: "already-wrapped"`). 활성 상태에서 템플릿 읽기 실패가 나면 조용히 건너뛰지 않고 `exit 3`으로 실패한다.
+  - **영수증·`--dry-run` 기록**: `image-generate`의 raw·portable(`schemaVersion: 2`) 영수증과 `--dry-run` JSON은 `imageEnhance { enabled, applied, reason, template, templateSha256 }`를 기록한다(`reason`은 `"default"`·`"cli-flag"`·`"config"`·`"already-wrapped"`, `template`은 적용 시 `"image-craft@<LF정규화 SHA-256 앞 12자>"`·미적용 시 `null`).
 
 - **정확한 비율 맞춤(가운데 자르기와 원본 보존)**: 명시한 `--aspect-ratio`(`auto` 제외)와 실제 생성 이미지의 픽셀 비율이 `0.5%` 넘게 어긋나면(참고 이미지 비율 끌림이나 벤더 프리셋 비율 스냅 포함), 세 벤더 공통으로 원본을 `<dir>/<stem>.original<ext>`(다중 장수는 `<dir>/<stem>-i.original<ext>`)에 먼저 보존한 뒤 로컬 `ffmpeg` 가운데 자르기(`center crop`, PNG는 RGBA 알파 보존)로 정확한 비율 파일을 목표 경로에 기록하고 순수 Node 바이너리 헤더 파서로 픽셀 크기를 재검증한다(검증 실패 시 fail-closed `exit 4`). raw 영수증(`SECOND_OPINION_RECEIPT`)은 `imageGenerate`에 요청 옵션과 파일별 `width`·`height`·`format`·`cropped`·`originalPath`를 기록한다.
+- **그림이 없을 때 까닭**: 거절·한도 소진으로 그림을 만들지 못하고 `exit 0`으로 끝난 호출(목표 파일 부재·미갱신, Grok 장수 부족(1장 `--image-out` 생략 포함))은 답이 비어 있지 않으면 `exit 4` 검증 실패 줄 직후 stderr에 `dispatch image answer (<vendor>, no image; full text in --out or stdout): ...` 한 줄을 낸다. `*API_KEY`·`*TOKEN`·`*SECRET`·`*PASSWORD` 환경변수 값을 먼저 가린 뒤 공백·제어문자(C1 `\x80-\x9f` 포함)를 한 칸으로 정리하고 최대 1,024자(초과 시 앞뒤 보존 ` [...] `)로 자르며, 영수증에는 본문을 싣지 않는다. 단일 실행(Grok, Codex·AGY `--count 1`)은 `--expect-output` 검사가 먼저라 토큰이 빠지면 이 줄 없이 `exit 4`이고, Codex·AGY `--count 2..4`는 회차별 그림 검사가 먼저라 그림이 빠지면 이 줄이 나오고 누락 토큰 줄은 없다. Codex·AGY stdout이 1 MiB 캡처를 넘어 일부가 버려지면 본문 대신 `answer exceeds the 1 MiB capture limit; not shown here` 고정 문구만 낸다(Grok은 UTF-16LE/BE BOM 포함 검증된 JSON 봉투의 `text`에서 읽는다). 그림이 이미 있는 실패(헤더 손상·비율·알파 실패)와 성공 호출에는 붙지 않는다.
 - **성공 판정은 벤더의 주장이 아니라 파일 존재로** — 실제 아티팩트 위치를 직접 확인하고,
   사용자에게 검증된 실경로(또는 복사해 둔 최종 경로)를 보고한다
 - 산출물을 사용자가 원한 위치까지 옮기는 것이 어댑터의 일 — "벤더 폴더에 있어요"로 끝내지 않는다
 - 검증은 **실제 사용 방식 그대로** 한다 — 편한 대체 환경은 거짓 통과를 낸다(예: http 서버에서 통과해도 `file://` 더블클릭에서는 실패할 수 있다).
 - 이미지 등 시각 산출물은 최종 경로 확인 후 **Read 도구로 사용자에게 표시**한다.
 - Codex 이미지 생성 레시피는 `references/adapter-codex.md`를, Antigravity 이미지 생성 레시피는 `references/adapter-antigravity.md`를, Grok은 `references/adapter-grok.md`를 호출 전 읽을 것.
-- **이미지 생성 전 프롬프트는 `references/image-craft.md`(벤더무관 크래프트)로 채운다** — codex·agy·grok 모두 조명·카메라·스타일·구도를 구체화해 품질을 올린다. 단 **네거티브 프롬프트는 벤더별 지원이 달라**(Codex 내장 `image_gen`은 별도 매개변수 없음) 일괄 권장하지 않는다 — image-craft.md §6·§12와 어댑터별 주의를 따를 것.
+- **이미지 생성 프롬프트 크래프트**: 디스패처는 `image-generate` 호출에 `references/image-craft.md`(벤더무관 크래프트)를 기본으로 비파괴 래핑한다. 이미 다듬은 프롬프트에 래퍼를 빼려면 `--no-image-enhance` 또는 `~/.second-opinion/config.json`의 `"imageEnhance": false`를 사용한다. **네거티브 프롬프트는 벤더별 지원이 달라**(Codex 내장 `image_gen`은 별도 매개변수 없음) 일괄 권장하지 않는다 — image-craft.md §5(빼기)와 어댑터별 주의를 따를 것.
 
 ## 벤더 불능 시 — 원칙만
 
@@ -548,7 +548,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 기본 흐름으로 삼는다.** 조용히 다른 리뷰어로 대체하지 않는다.
 
 1. **실패를 정확히 보고** — 미설치인지 / 인증 만료인지 / 에러 원문 핵심 한 줄
-2. 복구 커맨드는 지명 벤더의 어댑터를 따른다: Codex는 `references/adapter-codex.md`, Antigravity는 `references/adapter-antigravity.md`.
+2. 복구 커맨드는 지명 벤더의 어댑터를 따른다: Codex는 `references/adapter-codex.md`, Antigravity는 `references/adapter-antigravity.md`, Claude는 `references/adapter-claude.md`, Grok은 `references/adapter-grok.md`, Devin은 `references/adapter-devin.md`.
 3. **"로그인 끝나면 말해줘 — 바로 재시도할게"** 로 마무리. 여기서 턴을 끝내는 것이
    정답이다(사용자 손이 필요한 단계).
 4. **대체 리뷰는 사용자가 동의할 때만** — 다른 벤더 제안은 가능하나, Claude 자체
@@ -563,7 +563,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 3. "이상 없음"은 약한 신호다(특히 Gemini는 false-negative 편향) — "문제를 못 찾았다"이지 "문제가 없다"가 아님을 한 줄로 명시한다.
 4. 실패(timeout·auth·빈 응답)는 그대로 보고 — 성공한 척 금지.
 5. 벤더 stderr/에러를 사용자에게 relay할 때만 32자 이상 연속 토큰을 `[REDACTED]`로 마스킹한다 — 정상 산출물·벤더 입력·로컬 파일 접근에는 적용하지 않는다(해시·ID 오탐 주의).
-6. **실행 영수증** — 벤더를 부른 뒤 한 줄로 관측을 남긴다: **요청 벤더·모델 → (알면) 실제 응답 backend → exit/timeout 상태 → 모델 대체가 거부됐으면 그 사실**. "요청 = 실행"을 가정하지 말고 실제 벌어진 것을 적는다 — 라벨 오형식 silent-ignore(모델이 조용히 계정 기본값으로 강등)를 영수증으로 드러내려는 것이다. 순서는 위대로 고정하되 사람이 읽는 한 줄이면 된다(엄격 `Key: Value` 스키마는 불필요). 부르는 쪽(madi 등)이 지정 모델이 실제로 불렸는지 확인하는 근거는 이 영수증이지만, 벤더가 보고한 모델 이상을 입증하지는 않는다. 파일 영수증은 opt-in이며 `SECOND_OPINION_RECEIPT`에 JSONL 경로를 설정한다. `vendorUsage`·`vendorUsageStatus`·`actualModels`는 벤더마다 남기는 것이 달라 아래 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정본이고, `actualModels`는 참고값이라 모델이 바뀌었는지 판단하는 근거로 영수증 하나에 기대지 않는다. **동시 dispatch 호출마다 서로 다른 `--err` 경로를 사용한다** — 경로를 재사용하면 뒤 호출의 truncate와 앞 호출의 append가 `session id:`를 섞어 사용량을 잘못 귀속시킬 수 있다.
+6. **실행 영수증** — 벤더를 부른 뒤 한 줄로 관측을 남긴다: **요청 벤더·모델 → (알면) 실제 응답 backend → exit/timeout 상태 → 모델 대체가 거부됐으면 그 사실**. "요청 = 실행"을 가정하지 말고 실제 벌어진 것을 적는다 — 라벨 오형식 silent-ignore(모델이 조용히 계정 기본값으로 강등)를 영수증으로 드러내려는 것이다. 순서는 위대로 고정하되 사람이 읽는 한 줄이면 된다(엄격 `Key: Value` 스키마는 불필요). 호출자가 지정 모델이 실제로 불렸는지 확인하는 근거는 이 영수증이지만, 벤더가 보고한 모델 이상을 입증하지는 않는다. 파일 영수증은 opt-in이며 `SECOND_OPINION_RECEIPT`에 JSONL 경로를 설정한다. `vendorUsage`·`vendorUsageStatus`·`actualModels`는 벤더마다 남기는 것이 달라 아래 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절이 정본이고, `actualModels`는 참고값이라 모델이 바뀌었는지 판단하는 근거로 영수증 하나에 기대지 않는다. **동시 dispatch 호출마다 서로 다른 `--err` 경로를 사용한다** — 경로를 재사용하면 뒤 호출의 truncate와 앞 호출의 append가 `session id:`를 섞어 사용량을 잘못 귀속시킬 수 있다.
    선택적 기대 token 호출(`--expect-output` 또는
    `--expect-output-file`)은 영수증의 `outputCheckStatus`에 `matched`·`missing`·
    `not-requested`·`not-evaluated` 중 하나를 남기고, raw·portable 양쪽의 항상 존재하는
@@ -592,11 +592,9 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
 
 `node <dispatch.mjs> --list-models`는 네트워크 호출이나 갱신 없이 JSON을 출력한다. `release`는 릴리스 스냅샷이며 `execution`은 현재 로컬 원천이다. Codex는 활성 `CODEX_HOME`의 `models_cache.json`, 그 밖의 카탈로그 벤더는 통합 캐시를 읽는다. `network: not-used`와 `connectivity: unknown`은 접속 상태를 측정하지 않았다는 뜻이다. 상태는 `ok`, `empty`, `missing`, `corrupt`, `unavailable`, Devin의 `direct-only`로 표시한다. 모든 원천이 `ok` 또는 `direct-only`면 exit 0, 그 외는 exit 1, 추가 인자는 exit 2다. 등재는 실호출 성공을 뜻하지 않는다.
 
-릴리스 생성기의 선택 입력 confirmations JSON은 `vendor`, `model`, 공개 HTTPS `evidence` 링크와 `receipt`를 가진 객체 배열이다. `receipt`의 벤더·전달 모델이 일치하고 호출 실행·성공·시각과 `vendorUsage.actualModels`의 단일 실제 모델이 있어야 한다. 관리자가 원본 영수증과 공개할 링크·필드를 확인한다. 생성기는 링크나 영수증의 진위를 인증하지 않는다.
-
 ## 영수증 필드와 버전 없는 모델 이름 규칙 (정본)
 
-이 절이 영수증 필드(`vendorUsage`·`vendorUsageStatus`·`actualModels`·`cachedInputTokens`·`retryAfter`·`isolationNotice`)와 모델 이름 계약의 정본이다. `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --help`가 같은 계약을 영어로 짧게 말한다. README 두 편과 `references/*.md`는 이 절을 가리킨다. 이 절과 `--help`가 어긋나면 코드(`scripts/core/receipt.mjs`·`scripts/core/orchestrator.mjs`·`scripts/core/resolve.mjs`·`scripts/adapters/*.mjs`·`scripts/generation-dispatch.mjs`·`scripts/generation/errors.mjs`·`scripts/portable-receipt.mjs`)가 맞는 쪽이다.
+이 절이 영수증 필드(`vendorUsage`·`vendorUsageStatus`·`actualModels`·`cachedInputTokens`·`retryAfter`·`isolationNotice`·`imageEnhance`)와 모델 이름 계약의 정본이다. `node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --help`가 같은 계약을 영어로 짧게 말한다. README 두 편과 `references/*.md`는 이 절을 가리킨다. 이 절과 `--help`가 어긋나면 코드(`scripts/core/receipt.mjs`·`scripts/core/orchestrator.mjs`·`scripts/core/cli-executor.mjs`·`scripts/core/resolve.mjs`·`scripts/adapters/*.mjs`·`scripts/adapters/api/registry.mjs`·`scripts/generation-dispatch.mjs`·`scripts/generation/provider-registry.mjs`·`scripts/generation/errors.mjs`·`scripts/portable-receipt.mjs`)가 맞는 쪽이다.
 
 ### 영수증 필드
 
@@ -606,7 +604,7 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
   - **Devin** — 내부 `--export` transcript의 `final_metrics`에서 스텝별 합계 prompt/completion/cache token과 session ID를 읽는다(Devin CLI 3000.10.31 기준). 한 프롬프트의 크기가 아니라 모든 step의 합계다. `total_prompt_tokens`→`inputTokens`, `total_completion_tokens`→`outputTokens`, `total_cached_tokens`→`cachedInputTokens`, prompt+completion→`totalTokens`, `session_id`→`vendorUsage.sessionId`로 대응한다. transcript를 읽지 못하면 `vendorUsage`가 `null`이고 이유가 `vendorUsageStatus`에 남으며, 이 실패가 이미 성공한 자식 결과를 실패로 바꾸지는 않는다.
   - **agy** — 토큰을 수집하지 않아 `vendorUsage`는 `unsupported-vendor`로 빈다.
   - **API provider** — provider가 usage를 주면 입력·출력·합계만 표준화해 남기고, 주지 않으면 `null`이다(성공이면 `vendorUsageStatus`는 `not-reported`).
-- **`actualModels`** — 두 가지만 계약이다. ⓐ 벤더가 보고한 모델 이름이 있을 때만 남는 참고값이고, 없거나 읽지 못하면 `null`이다. 디스패처가 백엔드를 검증한 값이 아니다. ⓑ 모델이 바뀌었는지 판단하는 근거로 영수증 하나에 기대지 않는다. 영수증 `model`도 호출자가 준 이름에서 디스패처가 전달한 ID일 뿐 실제로 돈 모델의 증명이 아니다.
+- **`actualModels`·`reportedModel`** — 세 가지가 계약이다. ⓐ `actualModels`는 벤더가 보고한 모델 이름이 있을 때만 남는 참고값이고, 없거나 읽지 못하면 `null`이다. 디스패처가 백엔드를 검증한 값이 아니다. ⓑ 모델이 바뀌었는지 판단하는 근거로 영수증 하나에 기대지 않는다. 영수증 `model`도 호출자가 준 이름에서 디스패처가 해석·전달한 ID일 뿐 실제로 돈 모델의 증명이 아니다. ⓒ 모든 raw·portable 영수증(CLI·API)은 `modelRequested`(입력)·`model`(해석)·`reportedModel`(벤더 보고 문자열 또는 `null`) 세 이름을 모두 기록한다. CLI의 `reportedModel`은 `vendorUsage.actualModels`가 정확히 1개일 때 그 문자열이고 그 외(0개·복수·AGY 미보고)는 `null`이며 `vendorUsage.actualModels` 배열 원문은 보존된다. API는 `modelRequested`·`requestedModel`(둘 다 입력)·`model`(해석)·`reportedModel`(보고 또는 `null`)을 남기고 `modelReported` enum(`"observed"|"none"`)은 불변이다.
 - **`cachedInputTokens`와 토큰 비교** — 영수증끼리 사용량을 비교할 때 `totalTokens`를 그대로 쓰지 않는다. 캐시 입력이 포함되고 캐시분은 할인되기 때문이다. `cachedInputTokens`를 기록하는 CLI 영수증(Codex·Devin)에서만 다음 기준으로 비교한다.
 
   ```
@@ -616,30 +614,19 @@ Bash `run_in_background`로 띄우고 완료 알림 후 결과 수합. 사용자
   `reasoningOutputTokens`는 `outputTokens`의 내역이므로 따로 더하지 않는다(OpenAI usage 규약, codex-cli 0.169.0에서 필드 존재 확인). 이 식은 토큰 수를 세는 것이지 가격이 아니므로 모델별 요율로 따로 가중한다. Claude·Grok·agy 행에는 이 식을 쓰지 않는다(Claude·Grok은 `cacheCreationInputTokens`·`cacheReadInputTokens`로 따로 남기고, agy는 사용량이 없다). API provider 영수증은 usage가 있으면 raw·portable 모두 `cachedInputTokens`가 `null`이고(provider가 usage를 주지 않으면 `vendorUsage` 자체가 `null`) 디스패처는 provider가 알린 캐시량을 보존하지 않으므로, 이 식을 API에 옮기지 않는다. 캐시 할인이 반영되지 않은 값이라 CLI와 같은 기준이 아니고, 옮기면 캐시 입력을 이중으로 차감할 수 있다.
 - **`isolationNotice`** — `--mode`를 생략(`default`)하고 실제 호스트·호출자 격리 축이 하나도 활성화되지 않았을 때만(`--no-host-hooks`·`--no-host-docs` 미지정, Claude `--safe-mode`·차단 축 없음, Devin bundled config 없음) raw·portable 양쪽 영수증에 `"격리 없음"`으로 기록되고 stderr에 `[dispatch] 격리 없음` 한 줄이 출력된다. 명시적 `--mode plan|review`나 호스트 격리가 켜진 호출, 비유효 `mode` 거절 행, 벤더 인자를 조립하기 전에 끝난 행(필수 인자 누락·지원하지 않는 조합 같은 검증 거절, 준비 단계의 파일 입출력 실패), `--request-json` 생성 경로 행, 직접 `run()`에 `mode: "default"`를 넘긴 행에는 이 필드가 없다.
 - **`retryAfter`** — HTTP 생성 경로의 실패 response와 raw 영수증은 **마지막 시도의** `retryAfter: { observed, value }`를 남긴다. `value`는 수신한 `Retry-After` 원문 문자열이고 그 안의 비밀값만 가린다. `observed: true`이면서 `value: null`이면 `Retry-After` 헤더가 없었다는 뜻이다. `observed: false`는 응답 헤더를 관측하지 못했다는 뜻이다. 재시도 끝에 성공한 호출의 영수증은 값을 기록하지 않고 `false`로 두므로 관측 실패의 증거가 아니다.
+- **`imageEnhance`** — `--operation image-generate` 호출에서만 raw·portable(`schemaVersion: 2`) 영수증과 `--dry-run` JSON에 일관되게 기록되는 5필드 객체 `{ enabled, applied, reason, template, templateSha256 }`다(`text`·`image-analyze`·`media-analyze`·`--request-json`에는 없다). `reason`은 `"default"`·`"cli-flag"`·`"config"`·`"already-wrapped"` 4종 닫힌 열거형이다. `applied: true`이면 `enabled: true`·`reason: "default"`이고 `template`은 `"image-craft@<LF정규화 SHA-256 앞 12자>"`, `templateSha256`은 같은 LF 정규화 SHA-256 해시다. 미적용(`applied: false`)이면 `template`·`templateSha256`은 모두 `null`이며, `enabled: false`는 `"cli-flag"` 또는 `"config"`, `enabled: true`는 `"default"`(실행 전 실패 포함) 또는 `"already-wrapped"`다. 상세 동작과 끄기 우선순위는 위 「3b. 이미지 생성」 절과 `scripts/operations/image-generate.mjs`·`scripts/portable-receipt.mjs`를 따른다.
+- **`failureClass`·`failureActor`·`remedy` (CLI 실패 표면화)** — `exit !== 0`인 CLI 호출은 stderr `[dispatch]` 요약줄에 `class=... actor=... remedy=...`를 붙이고 raw·portable 영수증에 세 필드를 모두 채운다(`exit=0`과 `--dry-run`은 세 필드 모두 `null`). 모든 진단 `remedy`·발췌는 비밀값 가림(`core/redact.mjs`)을 먼저 수행한 뒤 제어문자를 공백으로 바꾸고 1,024자로 자른다. 벤더별 진단 훅은 Codex `input_too_large`(`bad-invocation`/`caller`)·`models_cache.json` 스키마 손상(`vendor-state-corrupt`/`dispatcher`, 수동 백업·삭제 명령만 안내하고 자동 수정·재실행 없음), AGY `RESOURCE_EXHAUSTED`/429(`rate-limited`/`vendor`, 자동 전환 없음)·헤드리스 거부(`auth-failed`/`caller`), Claude `exit=7` 권한 모드 불일치/미확인(`auth-failed`/`user`)·`vendor-reported-error`(`vendor-error`/`vendor`), Grok HTTP 403 `personal-team-blocked:spending-limit`(`auth-failed`/`user`, 1 MiB 초과 JSON 본문 미검사), Devin `Upgrade to Pro`(`auth-failed`/`user`)를 판별하며, 전용 종료(`exit=124` `no-output-timeout`/`caller`, `exit=5` `unclassified`/`vendor`, `exit=6` `unclassified`/`dispatcher`, `--expect-output` 누락 `invalid-response`/`vendor`, spawn 전 `exit=2/3` `bad-invocation`/`caller` 또는 `executable-not-found`/`user`)도 정렬한다. 미분류 CLI 실패는 `unclassified`/`caller`로 남기며 stderr와 raw 영수증에는 `--err` 경로 포인터(미지정 시 미지정 안내)를, portable `remedy`에는 로컬 경로가 없는 고정 문구만 기록한다. Grok JSON 응답은 UTF-16LE/BE BOM을 모두 디코딩하며 홀수 바이트·잘린 버퍼는 예외 없이 `invalid-json`으로 처리한다.
 
 ### 모델 이름 계약 넷
 
 `--vendor`를 박으면 벤더는 바뀌지 않는다. 그 위에서 호출자가 기댈 수 있는 것은 아래 넷뿐이다. 이름이 풀리는 세부 분기는 코드(`scripts/core/resolve.mjs`의 `resolveVendorModelAlias`·`latestBareModel`)가 정본이며 문서에 옮기지 않는다.
 
-1. **가족 이름은 최신으로 풀리도록 되어 있다.** 버전 없는 가족 이름(`sol`·`luna`·`terra`·`astra`, `opus`·`sonnet`·`fable`·`haiku`, `grok` 등)은 그 계열의 최신 카탈로그 모델로 풀리도록 되어 있다. 다만 카탈로그 상태에 따라 다른 ID로 풀리거나 쓴 그대로 갈 수 있다.
-2. **실제 ID는 직접 확인한다.** 어느 ID로 풀렸는지는 호출 전에 `--dry-run` 출력의 `modelRequested`→`model`로, 호출 뒤에 영수증의 `model`로 확인한다.
-3. **재현이 필요하면 전체 ID를 쓴다.**
+1. **가족 이름은 최신으로 풀리도록 되어 있다.** 버전 없는 순수 영문자 가족 이름(`sol`·`luna`·`terra`·`astra`, `opus`·`sonnet`·`fable`·`haiku`, `grok`, `helium`, `hydrogen`, `flash` 등)은 CLI와 `--request-json` HTTP API가 공통 `latestBareModel` 엔진으로 그 계열의 최신 카탈로그 모델로 풀리도록 되어 있다. 다만 카탈로그 상태에 따라 다른 ID로 풀리거나 쓴 그대로 갈 수 있다(`--vendor` 생략 자동 라우팅은 구독 CLI 카탈로그만 탐색하며 `pro`·`flash`는 제외된다). 최단 본 모델(effort 미분리 경로는 변형 꼬리 없는 본 모델)을 우선해 `image`·`tts`·`lite`·`mini`·`fast`·`luna`의 `pro` 같은 다른 종류가 본 모델을 덮지 못하게 한다. 출시 단계 꼬리(`preview`·`exp`·`experimental`·`beta`·`alpha`·`rc`)는 본 모델과 같은 종류로 버전을 비교하고 버전이 같으면 정식판(단계 꼬리 없음)을 고르며, 후보 계열이 둘 이상이면 provider 선언 접두사(`gemini`는 `gemini-`)로 먼저 좁히고, 그래도 서로 다른 종류만 남거나 단계 꼬리끼리 동률이면 모호로 보아 원문을 그대로 보낸다.
+2. **실제 ID는 직접 확인한다.** 어느 ID로 풀렸는지는 호출 전에 `--dry-run` 출력의 `modelRequested`→`model`로, 호출 뒤에 영수증의 `model`로 확인한다(raw·portable 영수증은 `modelRequested`·`model`·`reportedModel`, API 응답은 `requested_model`·`model`·`reported_model` 기록).
+3. **재현이 필요하면 전체 ID를 쓴다.** 정확한 전체 ID(`gemini-helium`·`gemini-4-helium`·`gemini-3.8-flash` 등)는 HTTP API에서 목록 조회 0회로 원문 그대로 나간다.
 4. **자동 라우팅은 모르는 이름을 거절한다.** `--vendor`를 생략했는데 카탈로그에 맞는 모델이 없으면 디스패처가 실행 전에 exit 2로 거절한다(`unknown model for automatic vendor routing`, `scripts/core/resolve.mjs`의 `resolveModelRouteDetailed`).
 
-예외는 둘이다. AGY의 Gemini 4 이름은 AGY가 정식 ID만 받아서 따로 정해진 허용·거부 규칙을 쓰며(규칙은 `--help`의 Gemini 4 절 한 곳이 정본이다), Devin 슬러그는 해석 없이 그대로 전달된다. `--request-json` 경로는 최신 모델 규칙도 카탈로그 갱신도 쓰지 않는다.
-
-## 사용량 (선택)
-
-**이 스킬은 quota를 재지 않는다.** 사용량 계측은 호출자 소관이다 — madi 호출자는 어느 프로젝트 폴더에서든
-`node "<madi-repo>/tools/usage-guard/checkpoint.mjs" --provider <codex|claude|grok|antigravity>`로 재고,
-전체 스냅샷은 `node "<madi-repo>/tools/usage-guard/snapshot-all.mjs"`로 읽는다. `<madi-repo>`는
-호출자가 설치한 Madi 저장소의 절대 경로로 바꾼다.
-벤더 OAuth source를 그 자리에서 읽는 advisory scheduler이고 gate가 아니라, 조회 실패가 작업을 막지 않는다.
-
-⛔ **캐시된 수치로 잔량을 판단하지 마라.** 스냅샷에 시각이 붙어 있으면 그것부터 읽는다 —
-그 시각 뒤에 돈 호출은 반영돼 있지 않다. 낡은 값을 근거로 「여유 있다」고 적으면 그것이 거짓 기록이다.
-
-영수증끼리 사용량을 비교하는 식과 그 적용 범위(`cachedInputTokens`)는 위 「영수증 필드와 버전 없는 모델 이름 규칙 (정본)」 절의 `cachedInputTokens` 항목이 정본이다.
+예외는 둘이다. AGY의 Gemini 4 이름은 AGY가 정식 ID만 받아서 따로 정해진 허용·거부 규칙을 쓰며(규칙은 `--help`의 Gemini 4 절 한 곳이 정본이다), Devin 슬러그는 해석 없이 그대로 전달된다. `--request-json` HTTP API의 계열 이름은 동적 `/models` 목록(실패·빈 목록 시 `~/.second-opinion/api-model-catalog-v1.json` 캐시 폴백, 캐시도 없거나 미일치·여전히 모호 시 원문 통과)을 쓰며 통합 CLI 카탈로그(`model-catalog-v1.json`)를 건드리지 않는다.
 
 ## 리뷰 셸 안전과 사후 관측
 

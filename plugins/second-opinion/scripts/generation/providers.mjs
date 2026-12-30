@@ -1,29 +1,21 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import {
-  GenerationDispatchError,
-  classifyHttpFailure,
-  emptyResponseFailure,
-  invalidResponseFailure,
-} from "./errors.mjs";
-import {
-  consumeSse,
-  readJsonResponse,
-  timeoutBoundary,
-  timeoutSignal,
-} from "./stream.mjs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { openAiAdapter } from "../adapters/api/protocols/openai.mjs";
+import { uniqueStrings } from "../core/model-catalog.mjs";
+import { sanitizeDiagnosticText } from "../core/redact.mjs";
+import { isBareModelQuery, resolveLatestBareModel } from "../core/resolve.mjs";
+import { GenerationDispatchError } from "./errors.mjs";
+import { DEFAULT_PROVIDER_REGISTRY } from "./provider-registry.mjs";
+import { normalizeUsage } from "./usage.mjs";
 
-export const HTTP_PROVIDERS = Object.freeze({
-  openrouter: { kind: "openai", key: "OPENROUTER_API_KEY", model: "OPENROUTER_MODEL", base: "OPENROUTER_BASE_URL", defaultBase: "https://openrouter.ai/api/v1" },
-  nvidia_nim: { kind: "openai", key: "NVIDIA_NIM_API_KEY", model: "NVIDIA_NIM_MODEL", base: "NVIDIA_NIM_BASE_URL", defaultBase: "https://integrate.api.nvidia.com/v1" },
-  gemini: { kind: "gemini", key: "GEMINI_API_KEY", model: "GEMINI_MODEL", base: "GEMINI_BASE_URL", defaultBase: "https://generativelanguage.googleapis.com/v1beta" },
-  mistral: { kind: "openai", key: "MISTRAL_API_KEY", model: "MISTRAL_MODEL", base: "MISTRAL_BASE_URL", defaultBase: "https://api.mistral.ai/v1" },
-  github_models: { kind: "openai", key: "GITHUB_MODELS_API_KEY", model: "GITHUB_MODELS_MODEL", base: "GITHUB_MODELS_BASE_URL", defaultBase: "https://models.github.ai/inference" },
-  zhipu: { kind: "openai", key: "ZHIPU_API_KEY", model: "ZHIPU_MODEL", base: "ZHIPU_BASE_URL", defaultBase: "https://api.z.ai/api/paas/v4" },
-});
+const API_CATALOG_CACHE_FILENAME = "api-model-catalog-v1.json";
+const API_CATALOG_CACHE_SCHEMA = 1;
+const MAX_WARNING_LENGTH = 1024;
 
-const SUBSCRIPTION_PROVIDERS = new Set(["codex", "agy", "claude", "grok"]);
-
+export const HTTP_PROVIDERS = DEFAULT_PROVIDER_REGISTRY.toLegacyHttpProvidersMap();
+const SUBSCRIPTION_PROVIDERS = new Set(DEFAULT_PROVIDER_REGISTRY.subscriptionProviderNames);
 
 function parseEnvText(text) {
   const parsed = {};
@@ -54,27 +46,31 @@ export function loadProviderEnvironment(envFile, inherited = process.env) {
   // Explicit process environment wins, matching ordinary dotenv semantics.
   return { ...fromFile, ...inherited };
 }
-function providerConfig(provider, model, env) {
-  if (SUBSCRIPTION_PROVIDERS.has(provider)) return { provider, model, kind: "subscription", active: true };
-  const definition = HTTP_PROVIDERS[provider];
+
+function providerConfig(provider, model, env, providerRegistry = DEFAULT_PROVIDER_REGISTRY) {
+  const resolved = providerRegistry.get(provider);
+  if (resolved?.transport === "subscription" && resolved.spec.supported === true) {
+    return { provider, model, kind: "subscription", active: true, subscriptionSpec: resolved.spec };
+  }
+  const definition = resolved?.transport === "api" ? resolved.entry : null;
   if (!definition) {
     throw new GenerationDispatchError(`unsupported provider: ${provider}`, {
       code: "unsupported_provider",
       failureClass: "unknown-vendor",
       failureActor: "caller",
-      remedy: `Choose one provider from: ${[...Object.keys(HTTP_PROVIDERS), ...SUBSCRIPTION_PROVIDERS].filter((name) => name !== "github_models" && name !== "claude" && name !== "agy").join(", ")}.`,
+      remedy: `Choose one provider from: ${providerRegistry.remedyNames().join(", ")}.`,
     });
   }
-  const apiKey = String(env[definition.key] ?? "").trim();
-  const configuredBase = String(env[definition.base] || definition.defaultBase);
+  const apiKey = String(env[definition.credentialEnvName] ?? "").trim();
+  const configuredBase = String(env[definition.baseUrlEnvName] || definition.defaultBaseUrl);
   let baseUrl;
   try {
     const candidate = new URL(configuredBase);
-    const trusted = new URL(definition.defaultBase);
+    const trusted = new URL(definition.defaultBaseUrl);
     if (candidate.protocol !== "https:" || candidate.origin !== trusted.origin || candidate.username || candidate.password || candidate.search || candidate.hash) throw new Error();
     baseUrl = candidate.href.replace(/\/$/, "");
   } catch {
-    throw new GenerationDispatchError(`${definition.base} base URL must use the provider's trusted HTTPS origin`, {
+    throw new GenerationDispatchError(`${definition.baseUrlEnvName} base URL must use the provider's trusted HTTPS origin`, {
       code: "invalid_request", failureClass: "bad-invocation", failureActor: "caller",
       remedy: `Use the trusted HTTPS origin declared for ${provider}; redirects and credentials in the URL are not accepted.`,
     });
@@ -87,172 +83,150 @@ function providerConfig(provider, model, env) {
     reason: apiKey ? null : "missing-api-key",
     apiKey,
     baseUrl,
+    credentialEnvName: definition.credentialEnvName,
+    legacyDepKey: definition.legacyDepKey ?? null,
+    preparePayload: definition.preparePayload ?? null,
+    classifyHttpError: definition.classifyHttpError ?? null,
+    listModels: definition.listModels ?? null,
+    preferredFamilyPrefixes: definition.preferredFamilyPrefixes ?? Object.freeze([]),
+    acceptedReportedModels: definition.acceptedReportedModels ?? null,
+    invoke: definition.invoke,
   };
 }
 
-function normalizeUsage(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const prompt = raw.prompt_tokens ?? raw.input_tokens ?? raw.inputTokens ?? raw.promptTokenCount;
-  const completion = raw.completion_tokens ?? raw.output_tokens ?? raw.outputTokens ?? raw.candidatesTokenCount;
-  const total = raw.total_tokens ?? raw.totalTokens ?? raw.totalTokenCount;
-  const normalized = {};
-  if (Number.isFinite(prompt)) normalized.prompt_tokens = prompt;
-  if (Number.isFinite(completion)) normalized.completion_tokens = completion;
-  if (Number.isFinite(total)) normalized.total_tokens = total;
-  else if (Number.isFinite(prompt) && Number.isFinite(completion)) normalized.total_tokens = prompt + completion;
-  return Object.keys(normalized).length ? normalized : null;
-}
-
-
-async function openAiAdapter(config, request, deps) {
-  const fetchImpl = deps.fetch ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") throw new GenerationDispatchError("fetch is unavailable", { code: "adapter_unsupported" });
-  const payload = {
-    model: config.model,
-    messages: [
-      ...(request.system ? [{ role: "system", content: request.system }] : []),
-      { role: "user", content: request.user },
-    ],
-    max_tokens: request.maxCompletionTokens,
-    stream: request.stream,
-  };
-  if (config.provider === "nvidia_nim" && new Set(["qwen/qwen3.5-397b-a17b", "qwen/qwen3.5-122b-a10b"]).has(config.model)) {
-    payload.chat_template_kwargs = { enable_thinking: false };
+function normalizeApiCatalogEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+  const seen = new Set();
+  const normalized = [];
+  for (const entry of entries) {
+    const rawId = typeof entry === "string" ? entry : entry?.canonical;
+    if (typeof rawId !== "string") continue;
+    const id = rawId.trim();
+    if (!id || /[\s\x00-\x1f\x7f]/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const aliases = Array.isArray(entry?.aliases)
+      ? uniqueStrings([id, ...entry.aliases.filter((item) => typeof item === "string" && !/[\s\x00-\x1f\x7f]/.test(item))])
+      : [id];
+    normalized.push({ canonical: id, aliases, efforts: [] });
   }
-  if (request.stream) payload.stream_options = { include_usage: true };
-  const boundary = timeoutBoundary(request, deps, "connect");
-  if (boundary.milliseconds <= 0) throw boundary.error;
-  const timer = timeoutSignal(boundary.milliseconds, deps);
-  let response;
+  return normalized;
+}
+
+function readApiCatalogCacheObject(cachePath) {
   try {
-    response = await fetchImpl(`${config.baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${config.apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: timer.signal,
-      redirect: "error",
-    });
-  } catch (error) {
-    const timedOut = error?.name === "AbortError" && timer.expired();
-    if (timedOut) throw boundary.error;
-    throw new GenerationDispatchError(`network error: ${error?.name ?? "unknown"}`, {
-      retryable: true,
-      code: "network_error",
-      failureClass: "vendor-error",
-      failureActor: "vendor",
-      remedy: "The provider connection failed; retry the same provider after backoff.",
-    });
-  } finally { timer.clear(); }
-  if (!response.ok) throw classifyHttpFailure(response, (deps.now ?? Date.now)());
-  if (request.stream) {
-    return await consumeSse(response, (event) => ({
-      text: event?.choices?.[0]?.delta?.content,
-      finishReason: event?.choices?.[0]?.finish_reason ?? null,
-      model: event?.model ?? null,
-      usage: normalizeUsage(event?.usage),
-      done: Boolean(event?.choices?.[0]?.finish_reason),
-      providerStopSignals: {
-        finish_reason: event?.choices?.[0]?.finish_reason ?? null,
-        finishReason: null,
-        incomplete_details: event?.incomplete_details?.reason == null ? null : { reason: event.incomplete_details.reason },
-      },
-    }), deps.onChunk, request, deps);
+    if (!statSync(cachePath, { throwIfNoEntry: false })?.isFile()) return null;
+    const parsed = JSON.parse(readFileSync(cachePath, "utf8"));
+    if (parsed?.schemaVersion !== API_CATALOG_CACHE_SCHEMA) return null;
+    if (!parsed.providers || typeof parsed.providers !== "object" || Array.isArray(parsed.providers)) return null;
+    return parsed;
+  } catch {
+    return null;
   }
-  const data = await readJsonResponse(response, request, deps);
-  const text = data?.choices?.[0]?.message?.content;
-  if (typeof text !== "string") throw invalidResponseFailure("response text is missing or is not a string");
-  if (!text.trim()) throw emptyResponseFailure("response returned no text");
-  const finishReason = data?.choices?.[0]?.finish_reason ?? null;
-  return {
-    text,
-    model: data.model ?? null,
-    usage: normalizeUsage(data.usage),
-    finishReason,
-    truncatedSuspected: finishReason === "length" || data?.incomplete_details?.reason != null,
-    providerStopSignals: {
-      finish_reason: finishReason,
-      finishReason: null,
-      incomplete_details: data?.incomplete_details?.reason == null ? null : { reason: data.incomplete_details.reason },
-    },
-  };
 }
 
-function geminiEvent(event) {
-  const candidate = event?.candidates?.[0];
-  const parts = candidate?.content?.parts;
-  return {
-    // Parts marked `thought: true` carry the model's reasoning, not the answer.
-    // `thoughtSignature` is not that mark.
-    text: Array.isArray(parts)
-      ? parts.map((part) => typeof part?.text === "string" && !part.thought ? part.text : "").join("")
-      : undefined,
-    finishReason: candidate?.finishReason ? String(candidate.finishReason).toLowerCase() : null,
-    model: event?.modelVersion ?? null,
-    usage: normalizeUsage(event?.usageMetadata),
-    done: Boolean(candidate?.finishReason),
-    providerStopSignals: {
-      finish_reason: null,
-      finishReason: candidate?.finishReason ?? null,
-      incomplete_details: null,
-    },
-  };
+function readApiCatalogCache(cachePath, cacheKey) {
+  const payload = readApiCatalogCacheObject(cachePath);
+  if (!payload || !Object.hasOwn(payload.providers, cacheKey)) return null;
+  const entry = payload.providers[cacheKey];
+  if (!entry || typeof entry !== "object" || !Number.isFinite(entry.checkedAt)) return null;
+  const models = normalizeApiCatalogEntries(entry.models);
+  return models.length > 0 ? { checkedAt: entry.checkedAt, models } : null;
 }
 
-async function geminiAdapter(config, request, deps) {
-  const fetchImpl = deps.fetch ?? globalThis.fetch;
-  if (typeof fetchImpl !== "function") throw new GenerationDispatchError("fetch is unavailable", { code: "adapter_unsupported" });
-  const payload = {
-    ...(request.system ? { system_instruction: { parts: [{ text: request.system }] } } : {}),
-    contents: [{ role: "user", parts: [{ text: request.user }] }],
-    generationConfig: { maxOutputTokens: request.maxCompletionTokens },
-  };
-  const method = request.stream ? "streamGenerateContent?alt=sse" : "generateContent";
-  const boundary = timeoutBoundary(request, deps, "connect");
-  if (boundary.milliseconds <= 0) throw boundary.error;
-  const timer = timeoutSignal(boundary.milliseconds, deps);
-  let response;
+function writeApiCatalogCache(cachePath, cacheKey, models, checkedAt) {
+  const existing = readApiCatalogCacheObject(cachePath);
+  const providers = existing ? { ...existing.providers } : {};
+  providers[cacheKey] = { checkedAt, models };
+  const temp = `${cachePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    response = await fetchImpl(`${config.baseUrl}/models/${encodeURIComponent(config.model)}:${method}`, {
-      method: "POST",
-      headers: { "x-goog-api-key": config.apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: timer.signal,
-      redirect: "error",
-    });
-  } catch (error) {
-    const timedOut = error?.name === "AbortError" && timer.expired();
-    if (timedOut) throw boundary.error;
-    throw new GenerationDispatchError(`network error: ${error?.name ?? "unknown"}`, {
-      retryable: true,
-      code: "network_error",
-      failureClass: "vendor-error",
-      failureActor: "vendor",
-      remedy: "The provider connection failed; retry the same provider after backoff.",
-    });
-  } finally { timer.clear(); }
-  if (!response.ok) throw classifyHttpFailure(response, (deps.now ?? Date.now)());
-  if (request.stream) return await consumeSse(response, geminiEvent, deps.onChunk, request, deps);
-  const data = await readJsonResponse(response, request, deps);
-  const event = geminiEvent(data);
-  if (typeof event.text !== "string") throw invalidResponseFailure("response text is missing or is not a string");
-  if (!event.text.trim()) throw emptyResponseFailure("response returned no text");
-  return {
-    text: event.text,
-    model: event.model,
-    usage: event.usage,
-    finishReason: event.finishReason,
-    truncatedSuspected: event.finishReason === "max_tokens" || event.finishReason === "length",
-    providerStopSignals: event.providerStopSignals,
-  };
+    mkdirSync(dirname(cachePath), { recursive: true });
+    writeFileSync(temp, `${JSON.stringify({ schemaVersion: API_CATALOG_CACHE_SCHEMA, providers }, null, 2)}\n`, "utf8");
+    renameSync(temp, cachePath);
+  } catch {
+    try { rmSync(temp, { force: true }); } catch { /* cache write is fail-open */ }
+  }
 }
 
+function warnApiModelResolution(stderr, message, secretValues = []) {
+  try {
+    const safeMessage = sanitizeDiagnosticText(message, secretValues, MAX_WARNING_LENGTH);
+    stderr?.write?.(`dispatch generation warning: ${safeMessage}\n`);
+  } catch { /* warnings never alter dispatch */ }
+}
+
+// Resolve bare family names via dynamic provider model lists (never for exact full model IDs).
+// Order: injected apiModelCatalogs -> live listModels (+ disk cache update) -> disk cache fallback -> passthrough.
+async function resolveApiModel(config, requestedModel, deps = {}) {
+  if (!isBareModelQuery(requestedModel) || typeof config?.listModels !== "function") {
+    return { resolvedModel: requestedModel, resolutionSource: "exact" };
+  }
+  const stderr = deps.stderr;
+  const secretValues = [
+    ...(Array.isArray(deps.secretValues) ? deps.secretValues : []),
+    ...(config?.apiKey ? [config.apiKey] : []),
+  ];
+  const now = deps.now ?? Date.now;
+  const cacheKey = `${config.provider}@${config.baseUrl}`;
+  const cachePath = deps.apiCatalogCachePath ?? join(homedir(), ".second-opinion", API_CATALOG_CACHE_FILENAME);
+  // Skip disk cache when a test injects fetch without an explicit cache path.
+  const useDiskCache = deps.apiCatalogCachePath !== undefined || deps.fetch === undefined;
+  const applyCatalog = (models, source) => {
+    const latest = resolveLatestBareModel(config.provider, requestedModel, models, {
+      preferredFamilyPrefixes: config.preferredFamilyPrefixes,
+    });
+    if (latest?.model) {
+      return { resolvedModel: latest.model, resolutionSource: source };
+    }
+    if (latest && latest.model === undefined) {
+      warnApiModelResolution(stderr, `ambiguous bare model "${requestedModel}" for provider ${config.provider}; forwarding unchanged`, secretValues);
+    } else {
+      warnApiModelResolution(stderr, `no catalog match for bare model "${requestedModel}" on provider ${config.provider}; forwarding unchanged`, secretValues);
+    }
+    return { resolvedModel: requestedModel, resolutionSource: "passthrough" };
+  };
+
+  if (deps.apiModelCatalogs && Object.hasOwn(deps.apiModelCatalogs, config.provider)) {
+    const injected = normalizeApiCatalogEntries(deps.apiModelCatalogs[config.provider]);
+    if (injected.length === 0) {
+      warnApiModelResolution(stderr, `injected model catalog is empty for provider ${config.provider}; forwarding unchanged`, secretValues);
+      return { resolvedModel: requestedModel, resolutionSource: "passthrough" };
+    }
+    return applyCatalog(injected, "injected");
+  }
+
+  let failureReason = null;
+  try {
+    const rawModels = await config.listModels(config, deps);
+    const models = normalizeApiCatalogEntries(rawModels);
+    if (models.length > 0) {
+      if (useDiskCache) {
+        writeApiCatalogCache(cachePath, cacheKey, models, now());
+      }
+      return applyCatalog(models, "live");
+    }
+    failureReason = "empty_list";
+  } catch (error) {
+    const rawCode = error?.code ?? error?.name ?? "lookup_failed";
+    failureReason = /^[a-z0-9_-]{1,64}$/i.test(String(rawCode)) ? String(rawCode) : "lookup_failed";
+  }
+
+  if (useDiskCache) {
+    const cached = readApiCatalogCache(cachePath, cacheKey);
+    if (cached) {
+      warnApiModelResolution(stderr, `model catalog lookup failed for provider ${config.provider} (${failureReason}); using cached catalog`, secretValues);
+      return applyCatalog(cached.models, "cache");
+    }
+  }
+  warnApiModelResolution(stderr, `model catalog unavailable for provider ${config.provider} (${failureReason}); forwarding "${requestedModel}" unchanged`, secretValues);
+  return { resolvedModel: requestedModel, resolutionSource: "passthrough" };
+}
 
 export {
+  API_CATALOG_CACHE_FILENAME,
   SUBSCRIPTION_PROVIDERS,
-  geminiAdapter,
-  geminiEvent,
   normalizeUsage,
   openAiAdapter,
   parseEnvText,
   providerConfig,
+  resolveApiModel,
 };

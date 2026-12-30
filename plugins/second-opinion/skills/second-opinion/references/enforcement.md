@@ -2,11 +2,11 @@
 
 second-opinion은 **중개(relay) 스킬**이다 — 요청을 외부 벤더로 넘기고 결과를 돌려줄 뿐, **caller가 벤더를 직접 부르는 것은 차단하지 않는다.** 디스패처(`scripts/dispatch.mjs`) 자신은 허용되지 않는 operation·mode·옵션 조합을 spawn 전에 거절하고(예: Codex `--mode plan`), 커맨드 정합성(예: Codex `image-generate`일 때만 `-s workspace-write`)을 보장하는 **도구**다.
 
-"Claude가 벤더를 직접 부르지 말고 반드시 디스패처를 거치게" 강제하고 싶다면, 그건 **부르는 쪽(caller) 프로젝트의 정책**이다. 중개자가 온 머신에 전역으로 강제하면 다른 프로젝트(madi 등)의 정당한 codex/agy 직접호출까지 막는다 — 그래서 강제는 caller 스코프에서만 한다.
+"Claude가 벤더를 직접 부르지 말고 반드시 디스패처를 거치게" 강제하고 싶다면, 그건 **부르는 쪽(caller) 프로젝트의 정책**이다. 중개자가 온 머신에 전역으로 강제하면 다른 프로젝트의 정당한 codex/agy 직접호출까지 막는다 — 그래서 강제는 caller 스코프에서만 한다.
 
 ## caller가 자기 프로젝트에서 강제하는 법
 
-강제를 원하는 프로젝트는 **자기 레포 스코프**에 PreToolUse 훅을 건다(Claude Code 2.1.323 기준).
+강제를 원하는 프로젝트는 **자기 레포 스코프**에 PreToolUse 훅을 건다.
 
 ### 1. 훅 입력 형태
 PreToolUse 훅은 stdin으로 JSON을 받는다:
@@ -35,7 +35,7 @@ if (detectDirectInference(cmd)) {                   // 벤더명(truthy) 반환 
 process.exit(0);
 ```
 
-등록 — 프로젝트 훅 설정에 PreToolUse로 건다(예: `your-project/.claude/settings.json`의 `hooks` 키, Claude Code 2.1.323 기준):
+등록 — 프로젝트 훅 설정에 PreToolUse로 건다(예: `your-project/.claude/settings.json`의 `hooks` 키):
 
 ```json
 {
@@ -60,7 +60,7 @@ process.exit(0);
 
 ### 4. 한계 (공시)
 
-이 탐지는 **부주의 방지용**이지 적대적 우회에 대한 보증이 아니다. 정적 파서라 다음은 못 잡는다: 셸 별칭(`Set-Alias cx codex`), PowerShell `-EncodedCommand`(base64로 인코딩된 명령), 스크립트 파일 안에 숨긴 간접 호출. 관리 서브커맨드 allowlist는 벤더 CLI가 새 서브커맨드를 추가하면 재검증이 필요하다.
+이 탐지는 **부주의 방지용**이지 적대적 우회를 막는 보증이 아니다. 정적 파서라 다음은 못 잡는다: 셸 별칭(`Set-Alias cx codex`), PowerShell `-EncodedCommand`(base64로 인코딩된 명령), 스크립트 파일 안에 숨긴 간접 호출. 관리 서브커맨드 allowlist는 벤더 CLI가 새 서브커맨드를 추가하면 재검증이 필요하다.
 
 ## 경계
 

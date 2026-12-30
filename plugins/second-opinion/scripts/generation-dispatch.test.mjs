@@ -23,10 +23,10 @@ const GEN_ENTRY = join(SCRIPTS_DIR, "generation-dispatch.mjs");
 const PROBE_ENTRY = join(SCRIPTS_DIR, "provider-probe.mjs");
 
 function makeTemp() {
-  return mkdtempSync(join(tmpdir(), "second-opinion-r034-gd-"));
+  return mkdtempSync(join(tmpdir(), "second-opinion-gd-"));
 }
 
-test("R034 T8: standalone generation-dispatch.mjs CLI supports --help, missing args, budget rejection, egress check, and secret redaction", () => {
+test("T8: standalone generation-dispatch.mjs CLI supports --help, missing args, budget rejection, egress check, and secret redaction", () => {
   const helpRes = spawnSync(process.execPath, [GEN_ENTRY, "--help"], { encoding: "utf8" });
   assert.equal(helpRes.status, 0);
   assert.match(helpRes.stdout, /--request-json <file> --response-json <file>/);
@@ -62,7 +62,7 @@ test("R034 T8: standalone generation-dispatch.mjs CLI supports --help, missing a
     const nullBody = JSON.parse(readFileSync(nullRes, "utf8"));
     assert.equal(nullBody.error, "invalid_request");
 
-    const secret = "test-secret-token-r034-987654321";
+    const secret = "test-secret-token-api-9876543210";
     const envPath = join(temp, ".env");
     writeFileSync(envPath, `OPENROUTER_API_KEY=${secret}\nOPENROUTER_BASE_URL=https://evil.example.com/v1?leak=${secret}\n`, "utf8");
     const badBaseReq = join(temp, "bad-base.json");
@@ -88,10 +88,10 @@ test("R034 T8: standalone generation-dispatch.mjs CLI supports --help, missing a
   }
 });
 
-test("R034 T8b: executeGenerationCli redacts leaked API secret from thrown provider error before writing response and stderr", async () => {
+test("T8b: executeGenerationCli redacts leaked API secret from thrown provider error before writing response and stderr", async () => {
   const temp = makeTemp();
   try {
-    const secret = "sk-r034-live-redaction-sentinel-998877";
+    const secret = "sk-test-live-redaction-sentinel-998877";
     const reqPath = join(temp, "redact-req.json");
     const resPath = join(temp, "redact-res.json");
     writeFileSync(reqPath, JSON.stringify({
@@ -144,7 +144,7 @@ function createFakeGrokSpawn(onPromptFile) {
   };
 }
 
-test("R034 T9: executeGenerationCli auto-binds default subscription runner with deps.spawn alone (no runSubscription)", async () => {
+test("T9: executeGenerationCli auto-binds default subscription runner with deps.spawn alone (no runSubscription)", async () => {
   const temp = makeTemp();
   try {
     const reqPath = join(temp, "sub-req.json");
@@ -178,7 +178,7 @@ test("R034 T9: executeGenerationCli auto-binds default subscription runner with 
   }
 });
 
-test("R034 T10: dispatch.mjs --request-json bridge and direct executeGenerationCli produce identical HTTP and subscription responses and receipts", async () => {
+test("T10: dispatch.mjs --request-json bridge and direct executeGenerationCli produce identical HTTP and subscription responses and receipts", async () => {
   const temp = makeTemp();
   try {
     const reqPath = join(temp, "http-req.json");
@@ -196,7 +196,7 @@ test("R034 T10: dispatch.mjs --request-json bridge and direct executeGenerationC
       model: "openai/gpt-4o-mini",
       user: "ping",
       max_completion_tokens: 128,
-      lens_id: "r034-parity",
+      lens_id: "gen-parity",
     }), "utf8");
 
     const mockFetch = async () => new Response(JSON.stringify({
@@ -253,7 +253,7 @@ test("R034 T10: dispatch.mjs --request-json bridge and direct executeGenerationC
       model: "grok-4",
       system: "System rule.",
       user: "ping",
-      lens_id: "r034-sub-parity",
+      lens_id: "gen-sub-parity",
     }), "utf8");
 
     const subBridgeExit = await executeCli(["--request-json", subReqPath, "--response-json", subResBridge], {
@@ -291,7 +291,7 @@ test("R034 T10: dispatch.mjs --request-json bridge and direct executeGenerationC
   }
 });
 
-test("R034 T11: generation modules share the closed 13 failureClass and 4 failureActor vocabulary", () => {
+test("T11: generation modules share the closed 13 failureClass and 4 failureActor vocabulary", () => {
   const expectedClasses = [
     "attribution-unavailable", "auth-failed", "bad-invocation", "invalid-response",
     "model-unavailable", "no-output-timeout", "oversized-response", "payload-incompatible",
@@ -324,7 +324,7 @@ test("R034 T11: generation modules share the closed 13 failureClass and 4 failur
   for (const act of actorSet) assert.ok(expectedActors.includes(act), `undeclared failureActor: ${act}`);
 });
 
-test("R034 T12: provider-probe.mjs runs cleanly on top of split generation-dispatch.mjs", async () => {
+test("T12: provider-probe.mjs runs cleanly on top of split generation-dispatch.mjs", async () => {
   const helpRes = spawnSync(process.execPath, [PROBE_ENTRY, "--help"], { encoding: "utf8" });
   assert.equal(helpRes.status, 0);
   const temp = makeTemp();

@@ -67,8 +67,7 @@ raw `hostIsolation.argv`는 실제로 넘긴 config 경로와 permission mode를
 portable 영수증은 그 경로를
 `bundled:devin-isolated-config.json` 또는 `bundled:devin-readonly-config.json`으로 기록한다.
 
-검증 범위: 로컬 단위 테스트는 설정의 matcher와 hook 명령이 반환하는 block 결정·이유를 확인한다.
-Devin의 실제 도구 호출이나 거절 뒤 실행 계속 여부를 대신 증명하지 않는다.
+검증 범위: 로컬 단위 테스트는 설정의 matcher와 hook 명령이 반환하는 block 결정·이유를 확인한다. Devin의 실제 도구 호출이나 거절 뒤 실행 계속 여부를 대신 증명하지 않는다.
 
 ## 영수증
 
@@ -81,4 +80,5 @@ dispatcher가 내부 임시 경로로 `--export`를 지정하고, 영수증 sink
 - 인증: Devin CLI의 OAuth 로그인 상태를 그대로 사용한다.
 - PATH에서 못 찾으면 Windows 기본 위치 `%LOCALAPPDATA%\devin\cli\bin\devin.exe`를 찾는다.
 - `executable_not_found`: 공식 설치를 복구하고 새 셸에서 PATH 또는 위 fallback 파일을 확인한다.
+- `Upgrade to Pro` (`--err` stderr tail): `auth-failed`/`user`로 분류하고 Pro 구독 및 모델 접근 권한 확인을 안내한다(자식 종료 코드 유지, 예: `exit=1`).
 - 이 adapter는 로컬 단발 CLI만 다룬다. cloud session, handoff, ACP, 모델 카탈로그는 범위 밖이다.

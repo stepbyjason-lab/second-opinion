@@ -54,6 +54,19 @@ export function inspectDevinTranscript(options) {
   };
 }
 
+const DEVIN_UPGRADE_PRO_RE = /\bUpgrade to Pro\b|requires?\s+(?:a\s+)?(?:Devin\s+)?Pro\s+(?:plan|subscription)/i;
+
+function classifyDevinFailure({ stderrText = "" } = {}) {
+  if (typeof stderrText === "string" && DEVIN_UPGRADE_PRO_RE.test(stderrText)) {
+    return {
+      failureClass: "auth-failed",
+      failureActor: "user",
+      remedy: "Devin reported that this model or feature requires a Pro subscription (Upgrade to Pro); check your Devin plan and model access.",
+    };
+  }
+  return null;
+}
+
 export const DEVIN_ADAPTER = Object.freeze({
   name: "devin",
   displayLabel: "devin",
@@ -62,6 +75,7 @@ export const DEVIN_ADAPTER = Object.freeze({
   catalogMode: "direct-only",
   requiredForAutoRoute: false,
   supportsSubscriptionGeneration: false,
+  subscriptionGeneration: null,
   routeHintPrefixes: Object.freeze([]),
   supportedOperations: Object.freeze(["text"]),
   executable: Object.freeze({
@@ -99,6 +113,7 @@ export const DEVIN_ADAPTER = Object.freeze({
   imageGenerate: null,
   invocation: Object.freeze({
     stdinMode: () => "none",
+    capturesStderrTail: () => true,
     prepareRun: prepareDevinRun,
     cleanupRun: cleanupDevinRun,
     buildInvocation(options, hostIsolation) {
@@ -125,6 +140,9 @@ export const DEVIN_ADAPTER = Object.freeze({
       if (!invoked) return { usage: null, status: "not-invoked" };
       return inspectDevinTranscript(options);
     },
+  }),
+  diagnostics: Object.freeze({
+    classifyFailure: classifyDevinFailure,
   }),
   enforcement: null,
 });

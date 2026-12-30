@@ -1,4 +1,3 @@
-// Vendor-ignorant model catalog cache, lock, and detached refresh helpers.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -128,6 +127,30 @@ export function createModelCatalogManager({
     } catch { return null; }
   }
 
+  // Preserve one fail-open backup (<cache>.bak-<timestamp>) when overwriting a corrupt cache
+  // (invalid JSON, schemaVersion mismatch, or non-finite checkedAt).
+  function backupCorruptCatalogCache(path, now) {
+    let raw;
+    try {
+      if (!statSync(path, { throwIfNoEntry: false })?.isFile()) return;
+      raw = readFileSync(path);
+    } catch { return; }
+    let corrupt = false;
+    try {
+      const payload = JSON.parse(raw.toString("utf8"));
+      if (payload?.schemaVersion !== MODEL_CATALOG_SCHEMA || !Number.isFinite(payload.checkedAt)) {
+        corrupt = true;
+      }
+    } catch {
+      corrupt = true;
+    }
+    if (!corrupt) return;
+    const stamp = Math.floor(Number.isFinite(now) ? now : Date.now());
+    try {
+      writeFileSync(`${path}.bak-${stamp}`, raw, { flag: "wx" });
+    } catch { /* Backup failure must not block cache recovery (fail-open). */ }
+  }
+
   function writeCatalogCache(catalogs, now, degraded, deps = {}) {
     const path = modelCatalogCachePath(deps);
     const temp = `${path}.${process.pid}.tmp`;
@@ -138,6 +161,7 @@ export function createModelCatalogManager({
     try {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(temp, `${JSON.stringify({ schemaVersion: MODEL_CATALOG_SCHEMA, checkedAt: now, degraded, vendors }, null, 2)}\n`, "utf8");
+      backupCorruptCatalogCache(path, now);
       renameSync(temp, path);
     } catch {
       try { rmSync(temp, { force: true }); } catch { /* cache failure must not block routing */ }

@@ -2,7 +2,7 @@
 
 ## 리뷰 독립성과 중립 broker
 
-dispatcher는 호출자의 실행 요청을 중립적으로 중계하며, 동일 호스트/벤더 호출 여부를 기계적으로 차단하지 않는다. 동일 벤더 호출 시 독립 리뷰 인정 여부는 caller(Madi 등)가 실제 기록된 영수증과 역할을 대조해 판정한다.
+dispatcher는 호출자의 실행 요청을 중립적으로 중계하며, 동일 호스트/벤더 호출 여부를 기계적으로 차단하지 않는다. 동일 벤더 호출 시 독립 리뷰 인정 여부는 호출자가 실제 기록된 영수증과 역할을 대조해 판정한다.
 
 Claude Code 부모에서 실행할 때 dispatcher는 parent session marker `CLAUDECODE`를 child
 환경 복사본에서 제거한다. 그렇지 않으면 Claude CLI 자체의 nested-session 보호가 정당한
@@ -29,8 +29,9 @@ node "$CLAUDE_PLUGIN_ROOT/scripts/dispatch.mjs" --vendor claude --operation text
 native plan workflow를 켜지 않고 기본적으로 `Read,Glob,Grep` + 셸(git 조회·`node` 실행)로 번역된다
 (`--no-host-shell`이면 셸이 빠지고 `--host-skills`이면 `Skill`이 더해진다). receipt의
 `requestedMode`·`effectiveMode`는 각각 plan/review로 보존된다. mode 생략은 아래 full-access
-default 호출이며 자동으로 plan/review가 되지 않는다. 즉 제한된 내장 도구 구성은 명시적
-`--mode plan|review`뿐이고, 내장 도구를 좁히려면 반드시 mode를 명시해야 한다.
+default 호출이며 자동으로 plan/review가 되지 않는다. Write·Edit를 빼는 읽기 전용 도구 제한은
+명시적 `--mode plan|review`뿐이고, 쓰기 모드(`--mode` 생략)에서 내장 도구를 파일 편집 7종
+(`Read,Edit,Write,Glob,Grep,Bash,PowerShell`)으로만 좁히려면 `--file-edit-tools`를 쓴다.
 
 PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내용은 dispatcher가
 바이트 그대로 stdin으로 전달하므로 `Get-Content | claude`를 조립하지 않는다.
@@ -40,6 +41,8 @@ PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내�
 - `--model`과 `--effort`는 필수다. 디스패처가 받는 effort는
   `low | medium | high | xhigh | max`다.
 - `--out`과 `--err`도 필수다. raw JSON·stderr가 증거 봉투의 backend output이 된다.
+- 기본 호출은 `--no-session-persistence`를 붙여 Claude CLI의 세션 기록을 남기지 않는다. `--keep-session`(claude 전용, 값 없는 불리언 플래그)을 주면 `--no-session-persistence`를 생략해 Claude CLI가 세션 기록(jsonl)을 남긴다. 다른 벤더에 주면 spawn 전에 exit 2로 거절되며, 격리 축이 아니므로 `hostIsolation`·`isolationNotice`는 바뀌지 않고 raw 영수증 `argv`에만 `--no-session-persistence` 유무가 반영된다.
+- 기본 호출은 `--tools=default`로 내장 도구 전체를 연다. `--file-edit-tools`(claude 전용, `--mode` 생략 전용, 값 없는 불리언 플래그)를 주면 `--tools=Read,Edit,Write,Glob,Grep,Bash,PowerShell`만 열어 웹 검색·서브에이전트·Notebook 도구를 뺀다. `--host-skills`와 함께 써도 `Skill`을 암묵 추가하지 않고 정확히 이 7개 도구만 허용하며, `--keep-session`과 병용할 수 있다. 다른 벤더나 `--mode plan`·`--mode review`에 주면 spawn 전에 exit 2로 거절된다. `hostIsolation.argv`(raw·portable 영수증)와 raw 영수증 `argv`에는 바뀐 `--tools=...` 항목만 반영되고 `hostIsolation.env`·`isolationNotice`는 바뀌지 않는다.
 - `SECOND_OPINION_RECEIPT=<JSONL 경로>`를 설정하면 요청 모델·실제 model family·token
   usage·cost·exit·duration·invoked 여부를 한 행으로 묶는다.
 - raw 영수증은 재현을 위한 `cwd`·출력 경로·process 식별자를 보존하므로 저장소 밖에 둔다.
@@ -50,7 +53,7 @@ PowerShell도 동일한 `node ... dispatch.mjs` argv를 사용한다. brief 내�
   완료된 dispatch는 설정된 각 sink에 append를 한 번씩 독립 시도한다. portable I/O 실패는
   경로 없는 고정 경고만 남기는 fail-open이며 다른 sink나 dispatch exit를 바꾸지 않는다.
   정규화 후 같은 경로 또는 이미 존재하는 같은 파일은 spawn 전 exit 2로 거부하지만, 이는
-  보안 경계가 아닌 평범한 오설정 방지다. 디스패처 자체의 exit 집합은 `0`·`2`·`3`·`4`·`124`(실패한 벤더 자식은 자기 코드, 예: `1`. Codex 오디오·영상 `app-server` 호출의 프로토콜 오류·turn 실패는 자식이 0이 아닌 코드로 끝나지 않았으면 `1`)이고,
+  보안 경계가 아닌 평범한 오설정 방지다. 디스패처 자체의 exit 집합은 `0`·`2`·`3`·`4`·`124`(실패한 벤더 자식은 자기 코드, 예: `1`)이고,
   자식이 exit 0으로 끝났고 결과 검증·`--expect-output` 검사도 통과한 호출에 한해 plan/review의
   변경 관측·관측 실패에는 각각 `5`·`6`이, `bypassPermissions`를 요청한 claude 호출의 실제 권한 모드가
   다르거나 확인되지 않으면 `7`이 추가된다.
@@ -77,18 +80,19 @@ exit를 `timeout`으로 기록한다. 자식의 하위 프로세스가 남을 �
 
 | 호출 | requested/effective | 권한 | cwd |
 |---|---|---|---|
-| mode 생략 | `default/default` | 모든 기본 도구 + 비대화형 실행 요청(host 설정이 막으면 적용되지 않을 수 있음) | caller가 준 실제 cwd |
+| mode 생략 | `default/default` | 모든 기본 도구(`--file-edit-tools` 지정 시 파일 편집 도구 7종만) + 비대화형 실행 요청(host 설정이 막으면 적용되지 않을 수 있음) | caller가 준 실제 cwd |
 | `--mode plan` | `plan/plan` | `Read,Glob,Grep` + git·시험 셸(`--no-host-shell`이면 셸 없음, `--host-skills`면 `Skill` 추가) | 같은 실제 cwd |
 | `--mode review` | `review/review` | `Read,Glob,Grep` + git·시험 셸(`--no-host-shell`이면 셸 없음, `--host-skills`면 `Skill` 추가) | 같은 실제 cwd |
 
 default Claude child는 기본 호출에서 `--safe-mode --disable-slash-commands
---dangerously-skip-permissions --tools=default`인 **full-access 호출**이다(`--host-skills`를 주면
-앞의 두 스위치는 빠진다). 기본 도구 전체(읽기·쓰기·편집·명령 실행)를 쓸 수 있고, headless라
+--dangerously-skip-permissions --tools=default`(`--file-edit-tools` 지정 시 `--tools=Read,Edit,Write,Glob,Grep,Bash,PowerShell`)인 **full-access 호출**이다(`--host-skills`를 주면
+앞의 두 스위치는 빠진다). 기본 도구 전체(`--file-edit-tools` 지정 시 파일 편집 도구 7종 `Read,Edit,Write,Glob,Grep,Bash,PowerShell`만)를 쓸 수 있고, headless라
 권한을 물을 수 없으므로 비대화형 실행을 요청한다. host 설정이 bypass를 막으면 요청이 적용되지 않을
 수 있다(아래 「호스트 설정이 권한 모드를 바꿀 때」). 따라서 brief에 파일
 경로와 저장소 조사 지시를 그대로 줄 수 있으며, 결과를 출력 텍스트에 실어 나를 필요가 없다.
 
-제한된 도구 구성은 명시적 `--mode plan|review`뿐이다. 두 mode는 기본적으로
+Write·Edit를 빼는 읽기 전용 도구 제한은 명시적 `--mode plan|review`뿐이다(쓰기 모드인 `--mode` 생략에서
+파일 편집 도구 7종으로만 좁히려면 `--file-edit-tools`를 쓴다). 두 mode는 기본적으로
 `--tools=Read,Glob,Grep,Bash,PowerShell`로 실제 project cwd를 탐색한다(`--no-host-shell`이면
 `--tools=Read,Glob,Grep`만, `--host-skills`이면 `Skill`이 더해진다). native plan workflow는 켜지 않고
 셸이 열린 호출에는 `--permission-mode bypassPermissions`를 붙여 셸 명령을 승인 대기 없이 실행하도록 요청한다.
@@ -131,7 +135,7 @@ full-access와 공존한다 — `claude --help`는 customization 비활성만 �
 `--host-skills` 갈래에서는 훅·문서 차단이 읽기 전용 mode뿐 아니라 **모든 mode에서 기본**이다.
 `--safe-mode`가 사라진 뒤에는 호스트 설정을 막는 것이 그 레버들밖에 없기 때문이다. 켠 plan/review 호출에는
 `--tools`에 `Skill`이 더해진다 — 스킬이 살아 있어도 그 도구가 없으면 부를 수단이 없다. mode를 생략한
-호출은 `--tools=default`라 `Skill`을 따로 더하지 않는다.
+호출은 `--tools=default`(`--file-edit-tools` 지정 시 정확히 7개 파일 편집 도구만 유지)라 `Skill`을 따로 더하지 않는다.
 
 `--host-mcp`는 `--host-skills`와 함께 호출자의 MCP 도구를 연다. plan/review에서 셸이 열려 있으면
 들어온 MCP 도구도 승인 없이 실행된다. 셸을 닫으려면 `--no-host-shell`, MCP를 닫으려면
@@ -157,7 +161,7 @@ full-access와 공존한다 — `claude --help`는 customization 비활성만 �
 - 같다 — 호출자에게 달라지는 것이 없다. `--out`은 결과 줄 한 줄과 줄바꿈으로 지금과 같은 형식이고,
   `--expect-output`·`--expect-output-file`은 검증된 JSON의 `result` 저자 본문만 검사한다. 앞뒤 공백을 뺀 한 줄이
   token과 정확히 같거나 백틱 한 쌍으로 감싼 token일 때만 센다. 문장 속 언급·부정문·목록·같은 줄의 다른 글자는
-  세지 않고 도구 결과·다시 흘러나온 입력·다른 JSON 필드도 제외한다. 표시가 없으면 exit 4이며 본문에 언급만 된 이름은
+  세지 않고 마크다운 인용(`>`) 줄과 펜스 코드블록(```` ``` ````·`~~~`) 안의 줄도 세지 않으며(인용 줄은 바깥 펜스를 열거나 닫지 않음), 도구 결과·다시 흘러나온 입력·다른 JSON 필드도 제외한다. 표시가 없으면 exit 4이며 본문에 언급만 된 이름은
   stderr의 `mentioned without marker line`으로 따로 알린다. exit·stderr·영수증 필드도 그대로다(단 `--mode`를
   생략하고 `--host-skills --host-hooks --host-mcp --host-docs`로 모든 호스트 격리 축을 연 호출은 별도
   `[dispatch] 격리 없음` stderr 줄과 `isolationNotice: "격리 없음"` 영수증 필드가 붙는다. raw 영수증의 `argv`와
@@ -189,11 +193,12 @@ nested Claude 호출은 풀 세션이다. 모델과 effort를 생략하지 말�
 
 ## 설치·복구
 
-- 확인: `claude --version` (Claude Code 2.1.323 기준)
-- 공식 native installer: Windows `irm https://claude.ai/install.ps1 | iex` (Claude Code 2.1.323 기준)
+Claude Code 2.1.323 기준:
+- 확인: `claude --version`
+- 공식 native installer: Windows `irm https://claude.ai/install.ps1 | iex`
 - native 기본 경로: `~/.local/bin/claude`
-- 업데이트: `claude update` (Claude Code 2.1.323 기준)
-- 인증: Pro·Max·Ultra·Team·Enterprise 또는 Console 계정 필요(Claude Code 2.1.323 기준)
+- 업데이트: `claude update`
+- 인증: Pro·Max·Ultra·Team·Enterprise 또는 Console 계정 필요
 
 native·npm·winget을 섞지 않는다. Windows에서 `.cmd`/`.bat`만 발견되고 native
 `claude.exe`가 없으면 dispatcher는 channel mixing으로 거부한다.

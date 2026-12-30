@@ -1,10 +1,10 @@
-// Vendor-ignorant model name splitting, ranking, and alias resolution.
 import { CliError } from "./constants.mjs";
 import { normalizeEffort, normalizeModelKey, stripModelDecoration, uniqueStrings } from "./model-catalog.mjs";
 
 export const MODEL_SHORTHAND_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max", "ultra"]);
 export const MODEL_EFFORT_TAILS = Object.freeze(["none", "low", "medium", "high", "xhigh", "max", "ultra"]);
 export const MODEL_VARIANT_TAILS = new Set([...MODEL_EFFORT_TAILS, "fast", "priority"]);
+export const MODEL_STAGE_TAILS = new Set(["preview", "exp", "experimental", "beta", "alpha", "rc"]);
 
 export function splitModelEffort(model, effort) {
   if (model === undefined || effort !== undefined) return { model, effort };
@@ -19,7 +19,13 @@ export function splitModelEffort(model, effort) {
 export function modelLineage(canonical) {
   const tokens = normalizeModelKey(String(canonical).replace(/^.*\//, "")).split(" ").filter(Boolean);
   const tail = [];
-  while (tokens.length > 1 && MODEL_VARIANT_TAILS.has(tokens.at(-1))) tail.unshift(tokens.pop());
+  const stage = [];
+  while (tokens.length > 1) {
+    const last = tokens.at(-1);
+    if (MODEL_VARIANT_TAILS.has(last)) tail.unshift(tokens.pop());
+    else if (MODEL_STAGE_TAILS.has(last)) stage.unshift(tokens.pop());
+    else break;
+  }
   if (tokens.length > 1 && /^(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/.test(tokens.at(-1))) tokens.pop();
   const line = [];
   const version = [];
@@ -28,7 +34,7 @@ export function modelLineage(canonical) {
     if (/^\d+$/.test(token)) version.push(Number(token));
     else line.push(token);
   }
-  return { line, version, tail };
+  return { line, version, tail, stage };
 }
 
 export function compareVersions(left, right) {
@@ -57,6 +63,10 @@ export function modelNameMatches(requested, available) {
   return firstSeparator >= 0 && candidate.slice(firstSeparator + 1).startsWith(`${alias} `);
 }
 
+export function isBareModelQuery(model) {
+  return /^[a-z]+$/i.test(stripModelDecoration(model));
+}
+
 export function createModelResolver({
   catalogVendors = [],
   optionalRoutingVendors = [],
@@ -67,12 +77,28 @@ export function createModelResolver({
   defaultModelByVendor = {},
   familySlugMatch = null,
   stripEffortTailVendors = [],
+  preferredFamilyPrefixes = [],
+  autoRouteExcludeBareByVendor = {},
   localResolverVendor = null,
+  localResolverVendors = localResolverVendor ? [localResolverVendor] : [],
   readLocalCatalog = null,
 } = {}) {
   const optionalSet = new Set(optionalRoutingVendors);
   const directOnlySet = new Set(directOnlyVendors);
   const stripTailSet = new Set(stripEffortTailVendors);
+  const preferredPrefixes = Array.isArray(preferredFamilyPrefixes)
+    ? preferredFamilyPrefixes
+      .filter((prefix) => typeof prefix === "string")
+      .map((prefix) => prefix.trim().toLowerCase())
+      .filter(Boolean)
+    : [];
+  const autoRouteExcludeBareSets = new Map(
+    Object.entries(autoRouteExcludeBareByVendor)
+      .filter(([, tokens]) => Array.isArray(tokens) && tokens.length > 0)
+      .map(([vendor, tokens]) => [vendor, new Set(tokens.map((token) => normalizeModelKey(token)).filter(Boolean))]),
+  );
+  const localResolverList = Array.isArray(localResolverVendors) ? localResolverVendors.filter(Boolean) : [];
+  const localResolverSet = new Set(localResolverList);
 
   function requestedRouteHint(model) {
     const source = stripModelDecoration(model).toLowerCase();
@@ -112,23 +138,51 @@ export function createModelResolver({
   function latestBareModel(vendor, requested, catalog) {
     const hint = requestedRouteHint(requested);
     if ((hint.vendor && hint.vendor !== vendor) || !/^[a-z]+$/.test(hint.model)) return null;
-    const exact = new Set(rankedCatalogMatches(requested, vendor, catalog).filter((match) => match.rank === 100).map((match) => match.model));
-    if (exact.size === 1) return null;
+    const exactMatches = rankedCatalogMatches(requested, vendor, catalog).filter((match) => match.rank === 100);
+    const exact = new Set(exactMatches.map((match) => match.model));
     const candidates = catalog
       .map((record) => ({ record, ...modelLineage(record.canonical) }))
       .filter((candidate) => candidate.line.includes(hint.model));
+    if (exact.size === 1) {
+      const only = exactMatches[0];
+      const onlyLineage = modelLineage(only.record.canonical);
+      const onlyKey = onlyLineage.line.join(" ");
+      const onlyTail = onlyLineage.tail.join(" ");
+      // A synthetic trailing-token alias must not hide a stage-tailed version of the same base line.
+      const hasStageSibling = normalizeModelKey(only.record.canonical) !== hint.model
+        && candidates.some((candidate) => candidate.record.canonical !== only.record.canonical
+          && candidate.stage.length > 0
+          && candidate.line.join(" ") === onlyKey
+          && candidate.tail.join(" ") === onlyTail);
+      if (!hasStageSibling) return null;
+    }
     if (candidates.length === 0) return null;
-    const newest = candidates.reduce((best, candidate) => compareVersions(candidate.version, best) > 0 ? candidate.version : best, candidates[0].version);
-    const current = candidates.filter((candidate) => compareVersions(candidate.version, newest) === 0);
-    const shortest = Math.min(...current.map((candidate) => candidate.line.length));
-    const lines = current.filter((candidate) => candidate.line.length === shortest);
-    if (new Set(lines.map((candidate) => candidate.line.join(" "))).size !== 1) return { model: undefined };
-    const plain = lines.filter((candidate) => candidate.tail.length === 0);
+    const shortest = Math.min(...candidates.map((candidate) => candidate.line.length));
+    const shortestLines = candidates.filter((candidate) => candidate.line.length === shortest);
+    let narrowedLines = shortestLines;
+    if (new Set(narrowedLines.map((candidate) => candidate.line.join(" "))).size !== 1) {
+      // Narrow multi-line ties using caller-configured prefixes before falling back to ambiguity.
+      if (preferredPrefixes.length > 0) {
+        const prefixMatches = shortestLines.filter((candidate) => {
+          const baseName = String(candidate.record.canonical).replace(/^.*\//, "").toLowerCase();
+          return preferredPrefixes.some((prefix) => baseName.startsWith(prefix));
+        });
+        if (prefixMatches.length > 0) narrowedLines = prefixMatches;
+      }
+      if (new Set(narrowedLines.map((candidate) => candidate.line.join(" "))).size !== 1) return { model: undefined };
+    }
     const stripTail = stripTailSet.has(vendor);
-    const chosen = stripTail || plain.length === 0 ? lines : plain;
-    const names = [...new Set(chosen.map((candidate) => stripTail ? withoutEffortTail(candidate.record.canonical) : candidate.record.canonical))];
+    const plain = narrowedLines.filter((candidate) => candidate.tail.length === 0);
+    // Prefer tailless base entries before comparing versions when effort is not stripped.
+    const pool = !stripTail && plain.length > 0 ? plain : narrowedLines;
+    const newest = pool.reduce((best, candidate) => compareVersions(candidate.version, best) > 0 ? candidate.version : best, pool[0].version);
+    const current = pool.filter((candidate) => compareVersions(candidate.version, newest) === 0);
+    // Stage tails share the base line for version comparison; prefer stable entries on ties.
+    const stable = current.filter((candidate) => candidate.stage.length === 0);
+    const preferred = stable.length > 0 ? stable : current;
+    const names = [...new Set(preferred.map((candidate) => stripTail ? withoutEffortTail(candidate.record.canonical) : candidate.record.canonical))];
     if (names.length !== 1) return { model: undefined };
-    return { model: names[0], efforts: uniqueStrings(chosen.flatMap((candidate) => candidate.record.efforts ?? [])).map(normalizeEffort) };
+    return { model: names[0], efforts: uniqueStrings(preferred.flatMap((candidate) => candidate.record.efforts ?? [])).map(normalizeEffort) };
   }
 
   function uniqueCatalogModel(vendor, model, catalog) {
@@ -156,10 +210,11 @@ export function createModelResolver({
     }
   }
 
-  function resolveLocalModelAlias(model, env = process.env) {
-    if (!model || !localResolverVendor || !readLocalCatalog) return model;
+  function resolveLocalModelAlias(model, env = process.env, vendor = undefined) {
+    const targetVendor = vendor === undefined ? (localResolverList[0] ?? null) : (localResolverSet.has(vendor) ? vendor : null);
+    if (!model || !targetVendor || !readLocalCatalog) return model;
     try {
-      return uniqueCatalogModel(localResolverVendor, model, readLocalCatalog(localResolverVendor, env));
+      return uniqueCatalogModel(targetVendor, model, readLocalCatalog(targetVendor, env));
     } catch {
       return model;
     }
@@ -191,8 +246,38 @@ export function createModelResolver({
           efforts: uniqueStrings(sameVendor.flatMap((match) => match.record.efforts ?? [])).map(normalizeEffort),
         };
       }
+      if (stripTailSet.has(onlyVendor) && models.length > 1 && sameVendor.every((match) => match.boundary === "variant")) {
+        const bases = [...new Set(sameVendor.map((match) => withoutEffortTail(match.model)))];
+        if (bases.length === 1) {
+          return {
+            vendor: onlyVendor,
+            model: bases[0],
+            efforts: uniqueStrings(sameVendor.flatMap((match) => match.record.efforts ?? [])).map(normalizeEffort),
+          };
+        }
+      }
     }
-    if (matches.length === 0) return null;
+    if (matches.length === 0) {
+      const hint = requestedRouteHint(model);
+      const bareFallback = [];
+      for (const vendor of routingVendors) {
+        if (hint.vendor && hint.vendor !== vendor) continue;
+        if (autoRouteExcludeBareSets.get(vendor)?.has(hint.model)) continue;
+        const latest = latestBareModel(vendor, model, catalogs[vendor].models);
+        if (latest !== null) bareFallback.push({ vendor, latest });
+      }
+      if (bareFallback.length === 1 && bareFallback[0].latest.model) {
+        return {
+          vendor: bareFallback[0].vendor,
+          model: bareFallback[0].latest.model,
+          efforts: bareFallback[0].latest.efforts,
+        };
+      }
+      if (bareFallback.length > 1) {
+        throw new CliError(`ambiguous model for automatic vendor routing: ${model} (${bareFallback.map((entry) => `${entry.vendor}:${entry.latest.model ?? model}`).join(", ")})`);
+      }
+      return null;
+    }
     throw new CliError(`ambiguous model for automatic vendor routing: ${model} (${matches.map((match) => `${match.vendor}:${match.model}`).join(", ")})`);
   }
 
@@ -225,4 +310,13 @@ export function createModelResolver({
     resolveModelRoute,
     resolveVendorForModel,
   };
+}
+
+export function resolveLatestBareModel(vendor, requested, catalog, { stripEffortTail = false, preferredFamilyPrefixes = [] } = {}) {
+  if (!isBareModelQuery(requested) || !Array.isArray(catalog) || catalog.length === 0) return null;
+  const resolver = createModelResolver({
+    stripEffortTailVendors: stripEffortTail ? [vendor] : [],
+    preferredFamilyPrefixes,
+  });
+  return resolver.latestBareModel(vendor, requested, catalog);
 }

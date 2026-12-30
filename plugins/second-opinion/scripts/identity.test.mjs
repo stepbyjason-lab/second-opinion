@@ -21,6 +21,13 @@ import {
 } from "./generation-dispatch.mjs";
 import { executeCli, resolveReceiptSinks, run, writeApiDispatchReceipts } from "./dispatch.mjs";
 import { VENDORS, buildVendorArgv } from "./vendor-policy.mjs";
+import { validateApiProviderSpec } from "./adapters/contract.mjs";
+import { DEFAULT_API_PROVIDER_REGISTRY } from "./adapters/api/registry.mjs";
+import { listGeminiModels, parseGeminiModelList } from "./adapters/api/protocols/gemini.mjs";
+import { listOpenAiModels, parseOpenAiModelList } from "./adapters/api/protocols/openai.mjs";
+import { isBareModelQuery, resolveLatestBareModel } from "./core/resolve.mjs";
+import { providerConfig, resolveApiModel } from "./generation/providers.mjs";
+import { MAX_MODEL_LIST_BYTES, fetchModelListJson } from "./generation/stream.mjs";
 import { formatProbeTable, runProviderProbe, validateProbeConfig } from "./provider-probe.mjs";
 
 const roots = [];
@@ -89,7 +96,7 @@ function successfulResult(model = "fixture/model") {
   };
 }
 
-test("R033-H18 existing four-vendor argv fixtures remain byte-identical", () => {
+test("existing four-vendor argv fixtures remain byte-identical", () => {
   const root = temporaryRoot("second-opinion-h18-argv-baseline");
   const brief = join(root, "brief.md");
   const image = join(root, "image.png");
@@ -216,7 +223,7 @@ test("C-1: only the requested provider is touched, endpoint egress is pinned, an
   assert.equal(mismatch.attempts, 1);
 });
 
-test("R033-H12 T-1/T-3 attributes silence, optional caller deadlines, legacy absorption, and explicit connection errors", async () => {
+test("T-1/T-3 attributes silence, optional caller deadlines, legacy absorption, and explicit connection errors", async () => {
   const delays = [];
   const immediateTimer = (callback, milliseconds) => {
     delays.push(milliseconds);
@@ -321,7 +328,7 @@ test("R033-H12 T-1/T-3 attributes silence, optional caller deadlines, legacy abs
   assert.equal(geminiInit.redirect, "error");
 });
 
-test("R033-H12 T-3 resets silence only for meaningful SSE payload and keeps live output until the cost cap", async () => {
+test("T-3 resets silence only for meaningful SSE payload and keeps live output until the cost cap", async () => {
   const encoder = new TextEncoder();
   const noOpTimer = () => ({ unref() {} });
   const streamFetch = (frames, clock) => async () => ({
@@ -374,7 +381,7 @@ test("R033-H12 T-3 resets silence only for meaningful SSE payload and keeps live
   assert.match(capped.remedy, /Split the work/);
 });
 
-test("R033-H12 T-3 rearms silence for meaningful non-streaming body chunks", async () => {
+test("T-3 rearms silence for meaningful non-streaming body chunks", async () => {
   const encoder = new TextEncoder();
   const clock = { value: 0 };
   const timers = [];
@@ -413,7 +420,7 @@ test("R033-H12 T-3 rearms silence for meaningful non-streaming body chunks", asy
   assert.ok(timers.includes(200_000), "whitespace must not move the last meaningful-payload deadline");
 });
 
-test("R033-H12 T-3 applies the same meaningful-output silence clock to subscription generation", async () => {
+test("T-3 applies the same meaningful-output silence clock to subscription generation", async () => {
   const root = temporaryRoot("second-opinion-h12-subscription-silence");
   const brief = join(root, "brief.md");
   writeFileSync(brief, "fixture", "utf8");
@@ -473,7 +480,7 @@ test("R033-H12 T-3 applies the same meaningful-output silence clock to subscript
   assert.match(silence.remedy, /silence_timeout_seconds/);
 });
 
-test("R033-H12 subscription uses stderr progress and resolves equal deadlines as silence", async () => {
+test("subscription uses stderr progress and resolves equal deadlines as silence", async () => {
   const root = temporaryRoot("second-opinion-h12-subscription-repair");
   const brief = join(root, "brief.md");
   writeFileSync(brief, "fixture", "utf8");
@@ -524,7 +531,7 @@ test("R033-H12 subscription uses stderr progress and resolves equal deadlines as
   assert.equal(tiedTimeoutKind, "silence");
 });
 
-test("R033-H12 subscription does not arm a silence timer after settlement", async () => {
+test("subscription does not arm a silence timer after settlement", async () => {
   const root = temporaryRoot("second-opinion-h12-settled-silence");
   const brief = join(root, "brief.md");
   writeFileSync(brief, "fixture", "utf8");
@@ -602,7 +609,7 @@ test("C-2: retry count, permanent classification, exponential waits, and Retry-A
   assert.deepEqual(cappedBackoff.receiptMeta.attemptLog.map((row) => row.waitedMs), [0, 2000, 4000, 8000, 16000, 32000, 60000]);
 });
 
-test("R033-H12 T-2 timeout remedies name controls that change the next runtime limit", async () => {
+test("T-2 timeout remedies name controls that change the next runtime limit", async () => {
   const immediateTimer = (callback, milliseconds) => {
     queueMicrotask(callback);
     return { unref() {}, milliseconds };
@@ -650,7 +657,7 @@ test("R033-H12 T-2 timeout remedies name controls that change the next runtime l
   assert.doesNotMatch(backstopError.remedy, /Increase timeout/);
 });
 
-test("R033-H12 T-5 full jitter varies across a sample and honors Retry-After intervals", async () => {
+test("T-5 full jitter varies across a sample and honors Retry-After intervals", async () => {
   const sampledWaits = [];
   for (let sample = 0; sample < 24; sample += 1) {
     let clock = 0;
@@ -720,7 +727,7 @@ test("R033-H12 T-5 full jitter varies across a sample and honors Retry-After int
   assert.equal(bounded.attempts, 4);
 });
 
-test("R033-H12 default repeated silence preserves vendor attribution across all six attempts", async () => {
+test("default repeated silence preserves vendor attribution across all six attempts", async () => {
   let clock = 0;
   let calls = 0;
   const timers = [];
@@ -755,7 +762,7 @@ test("R033-H12 default repeated silence preserves vendor attribution across all 
   assert.deepEqual(timers, Array.from({ length: 6 }, () => 600_000));
 });
 
-test("R033-H12 attempt timing charges payload-then-silence through the adapter-updated deadline", async () => {
+test("attempt timing charges payload-then-silence through the adapter-updated deadline", async () => {
   let httpClock = 0;
   let httpCalls = 0;
   const httpError = await rejected(() => dispatchGeneration(request({ max_retries: 5 }), {
@@ -804,7 +811,7 @@ test("R033-H12 attempt timing charges payload-then-silence through the adapter-u
   assert.equal(subscriptionError.failureActor, "dispatcher");
 });
 
-test("R033-H12 security clamps remote Retry-After to the accepted 3,600-second range", async () => {
+test("security clamps remote Retry-After to the accepted 3,600-second range", async () => {
   let calls = 0;
   const waits = [];
   const result = await dispatchGeneration(request({ max_retries: 1 }), {
@@ -917,7 +924,7 @@ test("H-6 distinguishes payload incompatibility and does not blame callers for 4
   assert.equal(payload.failureClass, "model-unavailable");
 });
 
-test("R033-H12 T-4 preserves Retry-After raw observations in failure responses and raw receipts", async () => {
+test("T-4 preserves Retry-After raw observations in failure responses and raw receipts", async () => {
   const invoke = async (label, fetch, overrides = {}) => {
     const root = temporaryRoot(`second-opinion-h12-retry-after-${label}`);
     const requestPath = join(root, "request.json");
@@ -966,7 +973,7 @@ test("R033-H12 T-4 preserves Retry-After raw observations in failure responses a
   assert.deepEqual(unobserved.receipt.retryAfter, { observed: false, value: null });
 });
 
-test("R033-H12 T-1 keeps a confirmed success when its env_file disappears afterward", async () => {
+test("T-1 keeps a confirmed success when its env_file disappears afterward", async () => {
   const root = temporaryRoot("second-opinion-h12-success-env");
   const envFile = join(root, "provider.env");
   const requestPath = join(root, "request.json");
@@ -991,7 +998,7 @@ test("R033-H12 T-1 keeps a confirmed success when its env_file disappears afterw
   assert.equal(rows(raw)[0].exit, 0);
 });
 
-test("R033-H12 T-1 keeps the generation failureClass vocabulary at the 0.9.9 set", () => {
+test("T-1 keeps the generation failureClass vocabulary at the 0.9.9 set", () => {
   const source = readFileSync(fileURLToPath(new URL("./generation-dispatch.mjs", import.meta.url)), "utf8");
   const vocabulary = [...source.matchAll(/failureClass\s*[:=]\s*["']([^"']+)["']/g)]
     .map((match) => match[1])
@@ -1117,7 +1124,7 @@ test("H-6 contamination map permanently covers six boundaries by three shapes pl
   }
 });
 
-test("R033-H24 Gemini thought parts never reach the answer or the stream", async (t) => {
+test("Gemini thought parts never reach the answer or the stream", async (t) => {
   const reasoning = "Goal: correct the OCR. Background sign SPICY TUNA -> EXCLUDE.";
   const answer = "#글쓰기";
   const gemini = (overrides = {}) => request({ provider: "gemini", timeout_seconds: 3600, ...overrides });
@@ -1348,13 +1355,26 @@ test("H-1/H-2 receipts place requested and executed evidence side by side", asyn
   assert.deepEqual(cliRow.argv, JSON.parse(stdout.value()).argv);
   assert.equal(cliRow.promptBytes, 0, "dry-run transmits no prompt bytes");
   const apiRow = rows(apiRaw)[0];
+  const apiPortableRow = rows(apiPortable)[0];
+  const cliPortableRow = rows(cliPortable)[0];
+  const apiOnlyKeys = new Set(["retryAfter", "requestedModel"]);
   assert.deepEqual(
-    Object.keys(apiRow).filter((key) => key !== "retryAfter").sort(),
+    Object.keys(apiRow).filter((key) => !apiOnlyKeys.has(key)).sort(),
     Object.keys(cliRow).filter((key) => key !== "isolationNotice").sort(),
-    "the API-only Retry-After observation must not change CLI receipt schemas",
+    "API-only fields must not change CLI receipt schemas",
   );
   assert.equal(cliRow.isolationNotice, "격리 없음");
   assert.equal(Object.hasOwn(cliRow, "retryAfter"), false);
+  assert.equal(Object.hasOwn(cliRow, "requestedModel"), false);
+  assert.equal(Object.hasOwn(cliRow, "reportedModel"), true);
+  assert.equal(cliRow.reportedModel, null);
+  assert.equal(Object.hasOwn(cliPortableRow, "requestedModel"), false);
+  assert.equal(Object.hasOwn(cliPortableRow, "reportedModel"), true);
+  assert.equal(cliPortableRow.reportedModel, null);
+  assert.equal(apiRow.requestedModel, "fixture/model");
+  assert.equal(apiRow.reportedModel, "fixture/model");
+  assert.equal(apiPortableRow.requestedModel, "fixture/model");
+  assert.equal(apiPortableRow.reportedModel, "fixture/model");
   assert.deepEqual(apiRow.retryAfter, { observed: false, value: null });
   assert.equal(apiRow.executable, null);
   assert.equal(apiRow.argv, null);
@@ -1367,7 +1387,7 @@ test("H-2 argv evidence is measured and credential-redacted in every observable 
   const brief = join(root, "brief.md");
   const raw = join(root, "raw.jsonl");
   const portable = join(root, "portable.jsonl");
-  const sentinel = "R033_H11_ARGV_SECRET_8f5d6c4b";
+  const sentinel = "ARGV_SENTINEL_SECRET_8f5d6c4b";
   writeFileSync(brief, "fixture", "utf8");
   const stdout = memoryWriter();
   const stderr = memoryWriter();
@@ -1697,7 +1717,7 @@ test("GLOBAL-1/H-5 C-7 subprocess CLI receipts preserve the repository-owned 0.9
   const configPath = join(home, ".second-opinion", "config.json");
   const brief = join(root, "brief.md");
   const current = fileURLToPath(new URL("./dispatch.mjs", import.meta.url));
-  const lensId = "r033-h10-subprocess-lens";
+  const lensId = "api-subprocess-test-lens";
   const fixtures = [
     { vendor: "codex", extra: ["--model", "fixture-codex-model", "--effort", "high"], useConfig: true },
     { vendor: "agy", extra: ["--model", "Gemini 3.5 Flash (High)"], useConfig: false },
@@ -1839,7 +1859,7 @@ test("H-9 probe reports each configured provider through request-json without ca
 
 test("GLOBAL-2 env_file credentials are redacted from API receipt sinks", async () => {
   const root = temporaryRoot("second-opinion-env-file-secret");
-  const sentinel = "R033_SENTINEL_ENV_FILE_SECRET_4b1a763e";
+  const sentinel = "TEST_SENTINEL_ENV_FILE_SECRET_4b1a763e";
   const envFile = join(root, "provider.env");
   const requestPath = join(root, "request.json");
   const responsePath = join(root, "response.json");
@@ -1872,7 +1892,7 @@ test("GLOBAL-2 env_file credentials are redacted from API receipt sinks", async 
 
 test("GLOBAL-2: runtime sentinel is absent from stderr, raw, portable, response, out, and err", async () => {
   const root = temporaryRoot("second-opinion-secret");
-  const sentinel = "R033_SENTINEL_API_SECRET_71f0b69c";
+  const sentinel = "TEST_SENTINEL_API_SECRET_71f0b69c";
   const requestPath = join(root, "request.json");
   const responsePath = join(root, "response.json");
   const raw = join(root, "raw.jsonl");
@@ -1902,5 +1922,1149 @@ test("GLOBAL-2: runtime sentinel is absent from stderr, raw, portable, response,
   });
   for (const sink of [stderr.value(), readFileSync(raw, "utf8"), readFileSync(portable, "utf8"), readFileSync(responsePath, "utf8"), readFileSync(out, "utf8"), readFileSync(err, "utf8")]) {
     assert.equal(sink.includes(sentinel), false);
+  }
+});
+
+test("gemini allows only the exact gemini-4-helium -> gemini-helium pair and records both model names", async () => {
+  const root = temporaryRoot("second-opinion-api-model-helium-alias");
+
+  for (const stream of [false, true]) {
+    const label = stream ? "stream" : "nonstream";
+    const requestPath = join(root, `req-${label}.json`);
+    const responsePath = join(root, `res-${label}.json`);
+    const raw = join(root, `raw-${label}.jsonl`);
+    const portable = join(root, `portable-${label}.jsonl`);
+    writeFileSync(requestPath, JSON.stringify(request({
+      provider: "gemini",
+      model: "gemini-4-helium",
+      stream,
+    })), "utf8");
+
+    const exit = await executeGenerationCli(["--request-json", requestPath, "--response-json", responsePath], {
+      env: {
+        GEMINI_API_KEY: "fixture-gemini-key",
+        SECOND_OPINION_RECEIPT: raw,
+        SECOND_OPINION_PORTABLE_RECEIPT: portable,
+      },
+      stdout: memoryWriter().stream,
+      stderr: memoryWriter().stream,
+      fetch: async () => stream
+        ? sseResponse([
+          {
+            modelVersion: "gemini-helium",
+            candidates: [{ content: { parts: [{ text: "ok-" }] } }],
+          },
+          {
+            candidates: [{ content: { parts: [{ text: "stream" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2, totalTokenCount: 7 },
+          },
+        ])
+        : jsonResponse({
+          modelVersion: "gemini-helium",
+          candidates: [{ content: { parts: [{ text: "ok-nonstream" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 2, totalTokenCount: 7 },
+        }),
+    });
+
+    assert.equal(exit, 0, label);
+    const body = JSON.parse(readFileSync(responsePath, "utf8"));
+    assert.equal(body.text, stream ? "ok-stream" : "ok-nonstream");
+    assert.equal(body.model, "gemini-4-helium");
+    assert.equal(body.model_reported, "observed");
+    assert.equal(body.requested_model, "gemini-4-helium");
+    assert.equal(body.reported_model, "gemini-helium");
+    for (const row of [rows(raw)[0], rows(portable)[0]]) {
+      assert.equal(row.modelReported, "observed", label);
+      assert.equal(row.requestedModel, "gemini-4-helium", label);
+      assert.equal(row.reportedModel, "gemini-helium", label);
+    }
+  }
+});
+
+test("rejects reverse, prefix/substring, other-model, null, other-provider, and prototype-key mismatches with both names recorded", async () => {
+  const root = temporaryRoot("second-opinion-api-model-mismatches");
+  const cases = [
+    { label: "reverse", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "gemini-helium", reported: "gemini-4-helium" },
+    { label: "prefix-exp", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "gemini-4-helium", reported: "gemini-helium-exp" },
+    { label: "prefix-preview", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "gemini-4-helium", reported: "gemini-helium-preview" },
+    { label: "prefix-suffixed", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "gemini-4-helium", reported: "gemini-4-helium-2" },
+    { label: "other-model", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "gemini-4-hydrogen", reported: "gemini-hydrogen" },
+    { label: "null-reported", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "gemini-4-helium", reported: null },
+    { label: "other-nvidia", provider: "nvidia_nim", envKey: "NVIDIA_NIM_API_KEY", requested: "gemini-4-helium", reported: "gemini-helium" },
+    { label: "other-openrouter", provider: "openrouter", envKey: "OPENROUTER_API_KEY", requested: "gemini-4-helium", reported: "gemini-helium" },
+    { label: "other-mistral", provider: "mistral", envKey: "MISTRAL_API_KEY", requested: "gemini-4-helium", reported: "gemini-helium" },
+    { label: "other-zhipu", provider: "zhipu", envKey: "ZHIPU_API_KEY", requested: "gemini-4-helium", reported: "gemini-helium" },
+    { label: "proto-key", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "__proto__", reported: "gemini-helium" },
+    { label: "constructor-key", provider: "gemini", envKey: "GEMINI_API_KEY", requested: "constructor", reported: "gemini-helium" },
+  ];
+
+  for (const item of cases) {
+    const requestPath = join(root, `req-${item.label}.json`);
+    const responsePath = join(root, `res-${item.label}.json`);
+    const raw = join(root, `raw-${item.label}.jsonl`);
+    const portable = join(root, `portable-${item.label}.jsonl`);
+    writeFileSync(requestPath, JSON.stringify(request({
+      provider: item.provider,
+      model: item.requested,
+    })), "utf8");
+
+    const exit = await executeGenerationCli(["--request-json", requestPath, "--response-json", responsePath], {
+      env: {
+        [item.envKey]: "fixture-key",
+        SECOND_OPINION_RECEIPT: raw,
+        SECOND_OPINION_PORTABLE_RECEIPT: portable,
+      },
+      stderr: memoryWriter().stream,
+      fetch: async () => item.provider === "gemini"
+        ? jsonResponse({
+          ...(item.reported === null ? {} : { modelVersion: item.reported }),
+          candidates: [{ content: { parts: [{ text: "answer" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1, totalTokenCount: 3 },
+        })
+        : jsonResponse({
+          ...(item.reported === null ? {} : { model: item.reported }),
+          choices: [{ message: { content: "answer" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+        }),
+    });
+
+    assert.equal(exit, 4, item.label);
+    const body = JSON.parse(readFileSync(responsePath, "utf8"));
+    assert.equal(body.error, "model_mismatch", item.label);
+    assert.equal(body.failureClass, "vendor-error", item.label);
+    assert.equal(body.failureActor, "vendor", item.label);
+    assert.equal(body.requested_model, item.requested, item.label);
+    assert.equal(body.reported_model, item.reported, item.label);
+    for (const row of [rows(raw)[0], rows(portable)[0]]) {
+      assert.equal(row.modelReported, "none", item.label);
+      assert.equal(row.requestedModel, item.requested, item.label);
+      assert.equal(row.reportedModel, item.reported, item.label);
+      assert.equal(row.exit, 4, item.label);
+    }
+  }
+});
+
+test("validateApiProviderSpec validates acceptedReportedModels strictly", () => {
+  const base = {
+    name: "fixture-api",
+    kind: "openai",
+    credentialEnvName: "FIXTURE_KEY",
+    modelEnvName: "FIXTURE_MODEL",
+    baseUrlEnvName: "FIXTURE_BASE",
+    defaultBaseUrl: "https://example.invalid/v1",
+    invoke: async () => ({}),
+  };
+
+  assert.equal(validateApiProviderSpec({ ...base }).name, "fixture-api");
+  assert.equal(validateApiProviderSpec({ ...base, acceptedReportedModels: null }).name, "fixture-api");
+  assert.equal(validateApiProviderSpec({ ...base, acceptedReportedModels: { a: ["b"] } }).name, "fixture-api");
+  const nullProto = Object.create(null);
+  nullProto.a = ["b"];
+  assert.equal(validateApiProviderSpec({ ...base, acceptedReportedModels: nullProto }).name, "fixture-api");
+
+  for (const invalid of [
+    ["a"],
+    "a",
+    42,
+    new Date(),
+    { "": ["b"] },
+    { "   ": ["b"] },
+    { a: [] },
+    { a: [""] },
+    { a: ["   "] },
+    { a: [123] },
+    { a: "b" },
+  ]) {
+    assert.throws(() => validateApiProviderSpec({ ...base, acceptedReportedModels: invalid }), TypeError);
+  }
+});
+
+test("redacts secrets embedded in a mismatched reportedModel across every failure exit", async () => {
+  const root = temporaryRoot("second-opinion-api-model-redact-reported");
+  const sentinel = "TEST_SECRET_REPORTED_MODEL_9a7c2e1f";
+  const fakeReported = `gemini-helium-${sentinel}-beta`;
+  const requestPath = join(root, "request.json");
+  const responsePath = join(root, "response.json");
+  const raw = join(root, "raw.jsonl");
+  const portable = join(root, "portable.jsonl");
+  const stderr = memoryWriter();
+  writeFileSync(requestPath, JSON.stringify(request({
+    provider: "gemini",
+    model: "gemini-4-helium",
+  })), "utf8");
+
+  const thrown = await rejected(() => dispatchGeneration(request({
+    provider: "gemini",
+    model: "gemini-4-helium",
+  }), {
+    env: { GEMINI_API_KEY: sentinel },
+    fetch: async () => jsonResponse({
+      modelVersion: fakeReported,
+      candidates: [{ content: { parts: [{ text: "answer" }] }, finishReason: "STOP" }],
+    }),
+  }));
+  assert.equal(thrown.code, "model_mismatch");
+  assert.equal(thrown.reportedModel.includes(sentinel), false);
+  assert.equal(thrown.reportedModel.includes("[REDACTED]"), true);
+
+  const exit = await executeGenerationCli(["--request-json", requestPath, "--response-json", responsePath], {
+    env: {
+      GEMINI_API_KEY: sentinel,
+      SECOND_OPINION_RECEIPT: raw,
+      SECOND_OPINION_PORTABLE_RECEIPT: portable,
+    },
+    stderr: stderr.stream,
+    fetch: async () => jsonResponse({
+      modelVersion: fakeReported,
+      candidates: [{ content: { parts: [{ text: "answer" }] }, finishReason: "STOP" }],
+    }),
+  });
+  assert.equal(exit, 4);
+
+  const responseText = readFileSync(responsePath, "utf8");
+  const rawText = readFileSync(raw, "utf8");
+  const portableText = readFileSync(portable, "utf8");
+  for (const sink of [responseText, rawText, portableText, stderr.value()]) {
+    assert.equal(sink.includes(sentinel), false);
+  }
+  assert.equal(JSON.parse(responseText).reported_model, "gemini-helium-[REDACTED]-beta");
+  assert.equal(rows(raw)[0].reportedModel, "gemini-helium-[REDACTED]-beta");
+  assert.equal(rows(portable)[0].reportedModel, "gemini-helium-[REDACTED]-beta");
+});
+
+test("isBareModelQuery and resolveLatestBareModel share latest-version selection without special cases", () => {
+  for (const bare of ["helium", "HYDROGEN", "flash", "\x1b[32msol\x1b[0m", "  opus  "]) {
+    assert.equal(isBareModelQuery(bare), true, bare);
+  }
+  for (const nonBare of [
+    "gemini-helium", "gemini-4-helium", "gemini-3.8-flash", "qwen/qwen3.5-397b-a17b",
+    "sol@ultra", "Opus 5", "", "   ", null, undefined, "123",
+  ]) {
+    assert.equal(isBareModelQuery(nonBare), false, String(nonBare));
+  }
+  const cat = (ids) => ids.map((id) => ({ canonical: id, aliases: [id], efforts: [] }));
+  assert.equal(resolveLatestBareModel("gemini", "helium", cat(["gemini-helium", "gemini-4-helium"]))?.model, "gemini-4-helium");
+  assert.equal(resolveLatestBareModel("gemini", "helium", cat(["gemini-helium", "gemini-4-helium", "gemini-5-helium"]))?.model, "gemini-5-helium");
+  assert.equal(resolveLatestBareModel("gemini", "hydrogen", cat(["gemini-hydrogen", "gemini-4-hydrogen"]))?.model, "gemini-4-hydrogen");
+  assert.equal(resolveLatestBareModel("gemini", "flash", cat(["gemini-3.5-flash", "gemini-3.8-flash"]))?.model, "gemini-3.8-flash");
+  assert.equal(resolveLatestBareModel("openrouter", "helium", cat(["google/gemini-helium", "google/gemini-4-helium"]))?.model, "google/gemini-4-helium");
+  assert.equal(resolveLatestBareModel("gemini", "gemini-helium", cat(["gemini-helium", "gemini-4-helium"])), null);
+  assert.deepEqual(resolveLatestBareModel("gemini", "gpt", cat(["gpt-6-sol", "gpt-6-luna"])), { model: undefined });
+  assert.equal(resolveLatestBareModel("gemini", "flash", cat(["gemini-3.8-flash", "gemini-3.9-flash-image"]))?.model, "gemini-3.8-flash");
+  assert.equal(resolveLatestBareModel("openrouter", "luna", cat(["openai/gpt-6-luna", "openai/gpt-6.1-luna-pro"]))?.model, "openai/gpt-6-luna");
+  assert.equal(resolveLatestBareModel("gemini", "pro", cat(["gemini-2.5-pro", "gemini-3.1-pro-preview"]))?.model, "gemini-3.1-pro-preview");
+  assert.equal(resolveLatestBareModel("gemini", "pro", cat(["gemini-3.1-pro", "gemini-3.1-pro-preview"]))?.model, "gemini-3.1-pro");
+  assert.equal(resolveLatestBareModel("grok", "grok", cat(["grok-4.7", "grok-4.8-fast"]))?.model, "grok-4.7");
+  assert.equal(resolveLatestBareModel("gemini", "flash", cat(["gemini-3.8-flash-tts", "gemini-3.9-flash-preview"]))?.model, "gemini-3.9-flash-preview");
+  assert.deepEqual(resolveLatestBareModel("gemini", "flash", cat(["gemini-3.8-flash-tts", "gemini-3.9-flash-image"])), { model: undefined });
+  assert.deepEqual(resolveLatestBareModel("gemini", "pro", cat(["gemini-3.1-pro-preview", "gemini-3.1-pro-exp"])), { model: undefined });
+  assert.equal(resolveLatestBareModel("gemini", "pro", cat(["gemini-3.1-pro", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools"]))?.model, "gemini-3.1-pro");
+  assert.equal(resolveLatestBareModel("gemini", "pro", cat(["gemini-2.5-pro", "gemini-3.1-pro-preview", "gemini-3.1-pro-preview-customtools"]))?.model, "gemini-3.1-pro-preview");
+  assert.equal(resolveLatestBareModel("gemini", "flash", cat(["gemini-3.8-flash", "gemini-3.9-flash-image", "gemini-3.9-flash-image-preview"]))?.model, "gemini-3.8-flash");
+  assert.deepEqual(resolveLatestBareModel("openrouter", "luna", cat(["openai/gpt-6.1-luna-pro", "openai/gpt-6.2-luna-mini"])), { model: undefined });
+  assert.equal(resolveLatestBareModel("gemini", "flash", cat(["gemini-3.8-flash-preview", "gemini-3.9-flash-preview"]))?.model, "gemini-3.9-flash-preview");
+  assert.equal(resolveLatestBareModel("agy", "helium", cat(["gemini-helium-high", "gemini-3.9-helium-image-high"]), { stripEffortTail: true })?.model, "gemini-helium");
+});
+
+test("validateApiProviderSpec validates listModels and registry wires listModels per provider", () => {
+  const base = {
+    name: "fixture-api",
+    kind: "openai",
+    credentialEnvName: "FIXTURE_KEY",
+    modelEnvName: "FIXTURE_MODEL",
+    baseUrlEnvName: "FIXTURE_BASE",
+    defaultBaseUrl: "https://example.invalid/v1",
+    invoke: async () => ({}),
+  };
+  assert.equal(validateApiProviderSpec({ ...base }).name, "fixture-api");
+  assert.equal(validateApiProviderSpec({ ...base, listModels: null }).name, "fixture-api");
+  assert.equal(validateApiProviderSpec({ ...base, listModels: async () => [] }).name, "fixture-api");
+  for (const invalid of ["fn", 123, {}, []]) {
+    assert.throws(() => validateApiProviderSpec({ ...base, listModels: invalid }), TypeError);
+  }
+  assert.equal(DEFAULT_API_PROVIDER_REGISTRY.get("gemini").listModels, listGeminiModels);
+  for (const name of ["openrouter", "nvidia_nim", "mistral", "zhipu"]) {
+    assert.equal(DEFAULT_API_PROVIDER_REGISTRY.get(name).listModels, listOpenAiModels, name);
+  }
+  assert.equal(DEFAULT_API_PROVIDER_REGISTRY.get("github_models").listModels, null);
+});
+
+test("listGeminiModels and listOpenAiModels enforce headers, pagination, filtering, and response limits", async () => {
+  const geminiUrls = [];
+  const geminiHeaders = [];
+  const geminiList = await listGeminiModels(
+    { baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "secret-gem-key" },
+    {
+      fetch: async (url, init) => {
+        geminiUrls.push(String(url));
+        geminiHeaders.push({ headers: init.headers, redirect: init.redirect });
+        if (!String(url).includes("pageToken=")) {
+          return jsonResponse({
+            models: [
+              { name: "models/gemini-helium", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/embedding-001", supportedGenerationMethods: ["embedContent"] },
+              { name: "models/bad id", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/ctrl\nid", supportedGenerationMethods: ["generateContent"] },
+            ],
+            nextPageToken: "page/2",
+          });
+        }
+        return jsonResponse({
+          models: [
+            { name: "models/gemini-4-helium", supportedGenerationMethods: ["generateContent", "countTokens"] },
+            { name: "models/gemini-4-helium", supportedGenerationMethods: ["generateContent"] },
+          ],
+        });
+      },
+    },
+  );
+  assert.deepEqual(geminiList.map((entry) => entry.canonical), ["gemini-helium", "gemini-4-helium"]);
+  assert.deepEqual(geminiUrls, [
+    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+    "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&pageToken=page%2F2",
+  ]);
+  for (const call of geminiHeaders) {
+    assert.equal(call.headers["x-goog-api-key"], "secret-gem-key");
+    assert.equal(call.redirect, "error");
+  }
+  assert.equal(geminiUrls.join(" ").includes("secret-gem-key"), false);
+
+  let pageCalls = 0;
+  await listGeminiModels(
+    { baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "k" },
+    {
+      fetch: async () => {
+        pageCalls += 1;
+        return jsonResponse({
+          models: [{ name: `models/gemini-${pageCalls}-helium`, supportedGenerationMethods: ["generateContent"] }],
+          nextPageToken: `tok-${pageCalls}`,
+        });
+      },
+    },
+  );
+  assert.equal(pageCalls, 10, "pagination stops at 10 pages");
+  assert.throws(() => parseGeminiModelList({}), /invalid model list/);
+
+  let openAiInit;
+  let openAiUrl;
+  const openAiList = await listOpenAiModels(
+    { baseUrl: "https://openrouter.ai/api/v1", apiKey: "secret-oa-key" },
+    {
+      fetch: async (url, init) => {
+        openAiUrl = String(url);
+        openAiInit = init;
+        return jsonResponse({
+          data: [
+            { id: "google/gemini-4-helium" },
+            { id: "google/gemini-4-helium" },
+            { id: "bad model" },
+            { id: "ctrl\x07id" },
+            { id: "" },
+          ],
+        });
+      },
+    },
+  );
+  assert.equal(openAiUrl, "https://openrouter.ai/api/v1/models");
+  assert.equal(openAiInit.headers.Authorization, "Bearer secret-oa-key");
+  assert.equal(openAiInit.redirect, "error");
+  assert.equal(openAiUrl.includes("secret-oa-key"), false);
+  assert.deepEqual(openAiList.map((entry) => entry.canonical), ["google/gemini-4-helium"]);
+  assert.throws(() => parseOpenAiModelList({}), /invalid model list/);
+
+  const bigChunk = new Uint8Array(MAX_MODEL_LIST_BYTES + 10);
+  await assert.rejects(
+    () => fetchModelListJson("https://example.invalid/models", {}, {
+      fetch: async () => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(bigChunk);
+          controller.close();
+        },
+      }), { status: 200 }),
+    }),
+    (err) => err.code === "oversized_response",
+  );
+  await assert.rejects(
+    () => fetchModelListJson("https://example.invalid/models", { request: { callerDeadlineMs: 100 } }, {
+      now: () => 100,
+      fetch: async () => { throw new Error("must not call fetch when deadline exhausted"); },
+    }),
+    (err) => err.code === "connect_timeout",
+  );
+});
+
+test("dynamic API model resolution handles bare names, exact passthrough, OpenAI preparePayload, cache fallback, and mismatches", async () => {
+  const root = temporaryRoot("second-opinion-api-model-dynamic-api");
+  const geminiSecret = "GEMINI_SECRET_TEST_NO_CACHE_7f3a1b";
+  const cachePath = join(root, "api-catalog.json");
+
+  // 1) Bare names resolve via live GET /models, update disk cache without secrets, and record 3 names.
+  for (const [label, requested, liveIds, expectedResolved, reported, expectedExit] of [
+    ["helium-pair", "helium", ["gemini-helium", "gemini-4-helium"], "gemini-4-helium", "gemini-helium", 0],
+    ["hydrogen", "hydrogen", ["gemini-hydrogen", "gemini-4-hydrogen"], "gemini-4-hydrogen", "gemini-4-hydrogen", 0],
+    ["flash", "flash", ["gemini-3.5-flash", "gemini-3.8-flash"], "gemini-3.8-flash", "gemini-3.8-flash", 0],
+    ["future-helium", "helium", ["gemini-4-helium", "gemini-5-helium"], "gemini-5-helium", "gemini-5-helium", 0],
+    ["mismatch-helium-hydrogen", "helium", ["gemini-helium", "gemini-4-helium"], "gemini-4-helium", "gemini-4-hydrogen", 4],
+    ["mismatch-helium-flash", "helium", ["gemini-helium", "gemini-4-helium"], "gemini-4-helium", "gemini-3.8-flash", 4],
+    ["mismatch-hydrogen-unversioned", "hydrogen", ["gemini-hydrogen", "gemini-4-hydrogen"], "gemini-4-hydrogen", "gemini-hydrogen", 4],
+    ["mismatch-null", "helium", ["gemini-helium", "gemini-4-helium"], "gemini-4-helium", null, 4],
+  ]) {
+    const reqPath = join(root, `req-${label}.json`);
+    const resPath = join(root, `res-${label}.json`);
+    const raw = join(root, `raw-${label}.jsonl`);
+    const portable = join(root, `portable-${label}.jsonl`);
+    const perCaseCache = join(root, `cache-${label}.json`);
+    const seenUrls = [];
+    writeFileSync(reqPath, JSON.stringify(request({ provider: "gemini", model: requested })), "utf8");
+    const exit = await executeGenerationCli(["--request-json", reqPath, "--response-json", resPath], {
+      env: { GEMINI_API_KEY: geminiSecret, SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable },
+      apiCatalogCachePath: perCaseCache,
+      stderr: memoryWriter().stream,
+      fetch: async (url, init) => {
+        seenUrls.push(`${init?.method ?? "GET"} ${url}`);
+        if (init?.method === "GET") {
+          return jsonResponse({
+            models: liveIds.map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ["generateContent"] })),
+          });
+        }
+        return jsonResponse({
+          ...(reported === null ? {} : { modelVersion: reported }),
+          candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 1, totalTokenCount: 3 },
+        });
+      },
+    });
+    assert.equal(exit, expectedExit, label);
+    assert.ok(seenUrls[0].startsWith("GET ") && seenUrls[0].includes("/models?pageSize=200"), label);
+    assert.ok(seenUrls[1].startsWith("POST ") && seenUrls[1].includes(`/models/${encodeURIComponent(expectedResolved)}:generateContent`), label);
+    const body = JSON.parse(readFileSync(resPath, "utf8"));
+    assert.equal(body.requested_model, requested, label);
+    assert.equal(body.model, expectedResolved, label);
+    assert.equal(body.reported_model, reported, label);
+    for (const row of [rows(raw)[0], rows(portable)[0]]) {
+      assert.equal(row.modelRequested, requested, label);
+      assert.equal(row.requestedModel, requested, label);
+      assert.equal(row.model, expectedResolved, label);
+      assert.equal(row.reportedModel, reported, label);
+      assert.equal(row.modelReported, expectedExit === 0 ? "observed" : "none", label);
+    }
+    const cacheText = readFileSync(perCaseCache, "utf8");
+    assert.equal(cacheText.includes(geminiSecret), false, `${label}: cache must not contain secrets`);
+    assert.equal(JSON.parse(cacheText).schemaVersion, 1, label);
+  }
+
+  // 2) Exact full names skip /models completely (0 GET calls) and forward unchanged.
+  for (const exactModel of ["gemini-helium", "gemini-4-helium", "gemini-3.8-flash"]) {
+    const reqPath = join(root, `exact-${exactModel}.json`);
+    const resPath = join(root, `exact-res-${exactModel}.json`);
+    const methods = [];
+    writeFileSync(reqPath, JSON.stringify(request({ provider: "gemini", model: exactModel })), "utf8");
+    const exit = await executeGenerationCli(["--request-json", reqPath, "--response-json", resPath], {
+      env: { GEMINI_API_KEY: geminiSecret },
+      apiCatalogCachePath: cachePath,
+      stderr: memoryWriter().stream,
+      fetch: async (url, init) => {
+        methods.push(`${init?.method ?? "GET"} ${url}`);
+        return jsonResponse({
+          modelVersion: exactModel,
+          candidates: [{ content: { parts: [{ text: "exact-ok" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+        });
+      },
+    });
+    assert.equal(exit, 0, exactModel);
+    assert.equal(methods.length, 1, `${exactModel}: must not query /models`);
+    assert.ok(methods[0].includes(`/models/${encodeURIComponent(exactModel)}:generateContent`), exactModel);
+  }
+  assert.equal(existsSync(cachePath), false, "exact full model calls must not create disk cache");
+
+  // 3) Reverse exact name gemini-helium -> gemini-4-helium is rejected without /models lookup.
+  {
+    const reqPath = join(root, "exact-rev.json");
+    const resPath = join(root, "exact-rev-res.json");
+    const methods = [];
+    writeFileSync(reqPath, JSON.stringify(request({ provider: "gemini", model: "gemini-helium" })), "utf8");
+    const exit = await executeGenerationCli(["--request-json", reqPath, "--response-json", resPath], {
+      env: { GEMINI_API_KEY: geminiSecret },
+      stderr: memoryWriter().stream,
+      fetch: async (_url, init) => {
+        methods.push(init?.method ?? "GET");
+        return jsonResponse({
+          modelVersion: "gemini-4-helium",
+          candidates: [{ content: { parts: [{ text: "nope" }] }, finishReason: "STOP" }],
+        });
+      },
+    });
+    assert.equal(exit, 4);
+    assert.deepEqual(methods, ["POST"]);
+    const body = JSON.parse(readFileSync(resPath, "utf8"));
+    assert.equal(body.error, "model_mismatch");
+    assert.equal(body.requested_model, "gemini-helium");
+    assert.equal(body.model, "gemini-helium");
+    assert.equal(body.reported_model, "gemini-4-helium");
+  }
+
+  // 4) OpenAI-compatible provider passes the resolved model into preparePayload (and nvidia_nim exact ID disables thinking).
+  {
+    const { createApiProviderRegistry } = await import("./adapters/api/registry.mjs");
+    const { createProviderRegistry } = await import("./generation/provider-registry.mjs");
+    const nimDef = DEFAULT_API_PROVIDER_REGISTRY.get("nvidia_nim");
+    const seenPrepareModels = [];
+    const customRegistry = createProviderRegistry({
+      apiRegistry: createApiProviderRegistry([{
+        name: "nvidia_nim",
+        kind: nimDef.kind,
+        credentialEnvName: nimDef.credentialEnvName,
+        modelEnvName: nimDef.modelEnvName,
+        baseUrlEnvName: nimDef.baseUrlEnvName,
+        defaultBaseUrl: nimDef.defaultBaseUrl,
+        listModels: nimDef.listModels,
+        preparePayload(payload, config) {
+          seenPrepareModels.push(config.model);
+          return config.model === "qwen/qwen-3.5-397b-a17b"
+            ? { ...payload, chat_template_kwargs: { enable_thinking: false } }
+            : nimDef.preparePayload(payload, config);
+        },
+        invoke: nimDef.invoke,
+      }]),
+    });
+    let capturedPayload = null;
+    const result = await dispatchGeneration(request({ provider: "nvidia_nim", model: "qwen" }), {
+      env: { NVIDIA_NIM_API_KEY: "nim-secret" },
+      providerRegistry: customRegistry,
+      apiModelCatalogs: { nvidia_nim: ["qwen/qwen-2.5-397b-a17b", "qwen/qwen-3.5-397b-a17b"] },
+      fetch: async (_url, init) => {
+        capturedPayload = JSON.parse(init.body);
+        return jsonResponse({
+          model: "qwen/qwen-3.5-397b-a17b",
+          choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      },
+    });
+    assert.deepEqual(seenPrepareModels, ["qwen/qwen-3.5-397b-a17b"]);
+    assert.equal(capturedPayload.model, "qwen/qwen-3.5-397b-a17b");
+    assert.deepEqual(capturedPayload.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(result.requested_model, "qwen");
+    assert.equal(result.model, "qwen/qwen-3.5-397b-a17b");
+
+    let exactNimPayload = null;
+    const exactNimMethods = [];
+    const exactNimResult = await dispatchGeneration(request({ provider: "nvidia_nim", model: "qwen/qwen3.5-397b-a17b" }), {
+      env: { NVIDIA_NIM_API_KEY: "nim-secret" },
+      fetch: async (_url, init) => {
+        exactNimMethods.push(init?.method ?? "GET");
+        exactNimPayload = JSON.parse(init.body);
+        return jsonResponse({
+          model: "qwen/qwen3.5-397b-a17b",
+          choices: [{ message: { content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      },
+    });
+    assert.deepEqual(exactNimMethods, ["POST"]);
+    assert.deepEqual(exactNimPayload.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(exactNimResult.model, "qwen/qwen3.5-397b-a17b");
+  }
+
+  // 5) Cache fallback on live failure + empty list, corrupt cache ignored -> passthrough with warning.
+  {
+    const fallbackCache = join(root, "fallback-cache.json");
+    writeFileSync(fallbackCache, JSON.stringify({
+      schemaVersion: 1,
+      providers: {
+        "gemini@https://generativelanguage.googleapis.com/v1beta": {
+          checkedAt: Date.now(),
+          models: [{ canonical: "gemini-4-helium", aliases: ["gemini-4-helium"], efforts: [] }],
+        },
+      },
+    }), "utf8");
+    const stderrFallback = memoryWriter();
+    let seenPostUrl = null;
+    const cachedResult = await dispatchGeneration(request({ provider: "gemini", model: "helium" }), {
+      env: { GEMINI_API_KEY: geminiSecret },
+      apiCatalogCachePath: fallbackCache,
+      stderr: stderrFallback.stream,
+      fetch: async (url, init) => {
+        if (init?.method === "GET") return new Response("boom", { status: 500 });
+        seenPostUrl = String(url);
+        return jsonResponse({
+          modelVersion: "gemini-helium",
+          candidates: [{ content: { parts: [{ text: "from-cache" }] }, finishReason: "STOP" }],
+        });
+      },
+    });
+    assert.equal(cachedResult.model, "gemini-4-helium");
+    assert.ok(seenPostUrl.includes("/models/gemini-4-helium:generateContent"));
+    assert.match(stderrFallback.value(), /using cached catalog/);
+    assert.equal(stderrFallback.value().includes(geminiSecret), false);
+
+    const corruptCache = join(root, "corrupt-cache.json");
+    writeFileSync(corruptCache, "{bad json", "utf8");
+    const stderrPassthrough = memoryWriter();
+    let passthroughUrl = null;
+    const passthrough = await dispatchGeneration(request({ provider: "gemini", model: "helium" }), {
+      env: { GEMINI_API_KEY: geminiSecret },
+      apiCatalogCachePath: corruptCache,
+      stderr: stderrPassthrough.stream,
+      fetch: async (url, init) => {
+        if (init?.method === "GET") return jsonResponse({ models: [] });
+        passthroughUrl = String(url);
+        return jsonResponse({
+          modelVersion: "helium",
+          candidates: [{ content: { parts: [{ text: "raw" }] }, finishReason: "STOP" }],
+        });
+      },
+    });
+    assert.equal(passthrough.model, "helium");
+    assert.ok(passthroughUrl.includes("/models/helium:generateContent"));
+    assert.match(stderrPassthrough.value(), /forwarding "helium" unchanged/);
+  }
+
+  // 6) Failure redacts secrets inside resolvedModel and reportedModel across thrown error, response JSON, and receipts.
+  {
+    const secret = "TEST_RESOLVED_SECRET_9d8e7f";
+    const reqPath = join(root, "redact-both-req.json");
+    const resPath = join(root, "redact-both-res.json");
+    const raw = join(root, "redact-both-raw.jsonl");
+    const portable = join(root, "redact-both-portable.jsonl");
+    const stderr = memoryWriter();
+    writeFileSync(reqPath, JSON.stringify(request({ provider: "gemini", model: `exact-${secret}` })), "utf8");
+    const exit = await executeGenerationCli(["--request-json", reqPath, "--response-json", resPath], {
+      env: { GEMINI_API_KEY: secret, SECOND_OPINION_RECEIPT: raw, SECOND_OPINION_PORTABLE_RECEIPT: portable },
+      stderr: stderr.stream,
+      fetch: async () => jsonResponse({
+        modelVersion: `other-${secret}`,
+        candidates: [{ content: { parts: [{ text: "x" }] }, finishReason: "STOP" }],
+      }),
+    });
+    assert.equal(exit, 4);
+    for (const text of [readFileSync(resPath, "utf8"), readFileSync(raw, "utf8"), readFileSync(portable, "utf8"), stderr.value()]) {
+      assert.equal(text.includes(secret), false);
+    }
+    const parsedBody = JSON.parse(readFileSync(resPath, "utf8"));
+    assert.equal(parsedBody.model, "exact-[REDACTED]");
+    assert.equal(parsedBody.reported_model, "other-[REDACTED]");
+    for (const row of [rows(raw)[0], rows(portable)[0]]) {
+      assert.equal(row.modelRequested, "exact-[REDACTED]");
+      assert.equal(row.model, "exact-[REDACTED]");
+      assert.equal(row.reportedModel, "other-[REDACTED]");
+    }
+  }
+});
+
+test("resolveApiModel redacts alpha-only secret passed as request.model across stderr, response, and receipts", async () => {
+  const root = temporaryRoot("second-opinion-api-model-f1-redact");
+  const secret = "AlphaOnlySecretSentinel";
+  assert.equal(isBareModelQuery(secret), true);
+
+  for (const [label, listHandler, expectedWarning] of [
+    [
+      "catalog-miss",
+      () => jsonResponse({
+        models: [{ name: "models/gemini-4-helium", supportedGenerationMethods: ["generateContent"] }],
+      }),
+      /no catalog match for bare model "\[REDACTED\]"/,
+    ],
+    [
+      "lookup-500-no-cache",
+      () => new Response("catalog boom", { status: 500 }),
+      /model catalog unavailable .* forwarding "\[REDACTED\]" unchanged/,
+    ],
+  ]) {
+    const reqPath = join(root, `req-${label}.json`);
+    const resPath = join(root, `res-${label}.json`);
+    const raw = join(root, `raw-${label}.jsonl`);
+    const portable = join(root, `portable-${label}.jsonl`);
+    const cachePath = join(root, `missing-cache-${label}.json`);
+    const stderr = memoryWriter();
+    writeFileSync(reqPath, JSON.stringify(request({ provider: "gemini", model: secret })), "utf8");
+
+    const exit = await executeGenerationCli(["--request-json", reqPath, "--response-json", resPath], {
+      env: {
+        GEMINI_API_KEY: secret,
+        SECOND_OPINION_RECEIPT: raw,
+        SECOND_OPINION_PORTABLE_RECEIPT: portable,
+      },
+      apiCatalogCachePath: cachePath,
+      stderr: stderr.stream,
+      fetch: async (_url, init) => {
+        if (init?.method === "GET") return listHandler();
+        return jsonResponse({
+          modelVersion: "gemini-4-helium",
+          candidates: [{ content: { parts: [{ text: "answer" }] }, finishReason: "STOP" }],
+        });
+      },
+    });
+
+    assert.equal(exit, 4, label);
+    const stderrText = stderr.value();
+    const responseText = readFileSync(resPath, "utf8");
+    const rawText = readFileSync(raw, "utf8");
+    const portableText = readFileSync(portable, "utf8");
+    for (const [sinkName, text] of [
+      ["stderr", stderrText],
+      ["response.json", responseText],
+      ["raw receipt", rawText],
+      ["portable receipt", portableText],
+    ]) {
+      assert.equal(text.includes(secret), false, `${label}: ${sinkName} leaked secret`);
+    }
+    assert.match(stderrText, expectedWarning, label);
+    const body = JSON.parse(responseText);
+    assert.equal(body.requested_model, "[REDACTED]", label);
+    assert.equal(body.model, "[REDACTED]", label);
+    for (const row of [rows(raw)[0], rows(portable)[0]]) {
+      assert.equal(row.modelRequested, "[REDACTED]", label);
+      assert.equal(row.model, "[REDACTED]", label);
+    }
+  }
+
+  // Direct resolveApiModel call without deps.secretValues still redacts config.apiKey.
+  const directStderr = memoryWriter();
+  const config = providerConfig("gemini", secret, { GEMINI_API_KEY: secret });
+  const directResolved = await resolveApiModel(config, secret, {
+    stderr: directStderr.stream,
+    fetch: async () => new Response("boom", { status: 500 }),
+  });
+  assert.equal(directResolved.resolutionSource, "passthrough");
+  assert.equal(directStderr.value().includes(secret), false);
+  assert.match(directStderr.value(), /forwarding "\[REDACTED\]" unchanged/);
+});
+
+test("resolveApiModel forwards ambiguous tail-only bare names unchanged with a warning", async () => {
+  for (const [provider, envKey, requested, catalog] of [
+    ["gemini", "GEMINI_API_KEY", "flash", ["gemini-3.8-flash-tts", "gemini-3.9-flash-image"]],
+    ["openrouter", "OPENROUTER_API_KEY", "luna", ["openai/gpt-6.1-luna-pro", "openai/gpt-6.2-luna-mini"]],
+  ]) {
+    const stderr = memoryWriter();
+    const config = providerConfig(provider, requested, { [envKey]: "fixture-key" });
+    const resolved = await resolveApiModel(config, requested, {
+      stderr: stderr.stream,
+      apiModelCatalogs: { [provider]: catalog },
+    });
+    assert.equal(resolved.resolvedModel, requested, `${provider}:${requested}`);
+    assert.equal(resolved.resolutionSource, "passthrough", `${provider}:${requested}`);
+    assert.match(stderr.value(), new RegExp(`ambiguous bare model "${requested}" for provider ${provider}; forwarding unchanged`));
+  }
+});
+
+test("validateApiProviderSpec validates preferredFamilyPrefixes and only gemini sets it", () => {
+  const base = {
+    name: "fixture-prefix-api",
+    kind: "openai",
+    credentialEnvName: "FIXTURE_KEY",
+    modelEnvName: "FIXTURE_MODEL",
+    baseUrlEnvName: "FIXTURE_BASE",
+    defaultBaseUrl: "https://example.invalid/v1",
+    invoke: async () => ({}),
+  };
+  assert.equal(validateApiProviderSpec({ ...base }).name, "fixture-prefix-api");
+  assert.equal(validateApiProviderSpec({ ...base, preferredFamilyPrefixes: null }).name, "fixture-prefix-api");
+  assert.deepEqual(validateApiProviderSpec({ ...base, preferredFamilyPrefixes: ["gemini-"] }).preferredFamilyPrefixes, ["gemini-"]);
+  for (const invalid of ["gemini-", [], [""], ["   "], [" gemini-"], ["gemini- "], [123]]) {
+    assert.throws(() => validateApiProviderSpec({ ...base, preferredFamilyPrefixes: invalid }), TypeError);
+  }
+  const geminiPrefixes = DEFAULT_API_PROVIDER_REGISTRY.get("gemini").preferredFamilyPrefixes;
+  assert.deepEqual(geminiPrefixes, ["gemini-"]);
+  assert.equal(Object.isFrozen(geminiPrefixes), true);
+  for (const name of ["openrouter", "nvidia_nim", "mistral", "zhipu", "github_models"]) {
+    const prefixes = DEFAULT_API_PROVIDER_REGISTRY.get(name).preferredFamilyPrefixes;
+    assert.deepEqual(prefixes, [], name);
+    assert.equal(Object.isFrozen(prefixes), true, name);
+  }
+});
+
+test("preferredFamilyPrefixes narrows ambiguous bare ties without affecting other queries or providers", async () => {
+  const cat = (ids) => ids.map((id) => ({ canonical: id, aliases: [id], efforts: [] }));
+  const geminiList = [
+    "gemini-2.5-pro",
+    "gemini-3.1-pro-preview",
+    "lyria-3-pro-preview",
+    "lyria-3.5",
+    "lyria-4",
+    "lyria-3-clip-preview",
+    "gemma-4-26b-a4b-it",
+    "gemma-4-31b-it",
+    "gemini-3.8-flash",
+    "gemini-4-helium",
+    "gemini-4-hydrogen",
+  ];
+  const geminiOpts = { preferredFamilyPrefixes: ["gemini-"] };
+
+  assert.deepEqual(resolveLatestBareModel("gemini", "pro", cat(geminiList)), { model: undefined });
+  assert.equal(resolveLatestBareModel("gemini", "pro", cat(geminiList), geminiOpts)?.model, "gemini-3.1-pro-preview");
+  assert.equal(
+    resolveLatestBareModel("gemini", "pro", cat([...geminiList, "gemini-3.1-pro"]), geminiOpts)?.model,
+    "gemini-3.1-pro",
+  );
+  // Equal shortest line length (3 tokens) keeps multiple gemini- lines so ambiguity is preserved.
+  const multiGeminiLines = ["gemini-3-alpha-pro", "gemini-3-beta-pro", "lyria-3-delta-pro"];
+  assert.deepEqual(resolveLatestBareModel("gemini", "pro", cat(multiGeminiLines), geminiOpts), { model: undefined });
+  // Equal shortest line length (2 tokens) keeps preview vs exp tie after narrowing.
+  const multiGeminiStages = ["gemini-3.1-pro-preview", "gemini-3.1-pro-exp", "lyria-3-pro-preview"];
+  assert.deepEqual(resolveLatestBareModel("gemini", "pro", cat(multiGeminiStages), geminiOpts), { model: undefined });
+  // Namespaced IDs strip the prefix before matching preferredFamilyPrefixes.
+  assert.equal(
+    resolveLatestBareModel(
+      "gemini",
+      "pro",
+      cat(["google/gemini-2.5-pro", "google/gemini-3.1-pro-preview", "google/lyria-3-pro-preview"]),
+      geminiOpts,
+    )?.model,
+    "google/gemini-3.1-pro-preview",
+  );
+  // Uppercase configured prefix still normalizes case-insensitively.
+  assert.equal(
+    resolveLatestBareModel("gemini", "pro", cat(geminiList), { preferredFamilyPrefixes: ["GEMINI-"] })?.model,
+    "gemini-3.1-pro-preview",
+  );
+
+  // Exact IDs, non-prefixed families, and unambiguous queries stay unchanged.
+  assert.equal(resolveLatestBareModel("gemini", "lyria-3-pro-preview", cat(geminiList), geminiOpts), null);
+  assert.deepEqual(
+    resolveLatestBareModel("gemini", "lyria", cat(geminiList), geminiOpts),
+    resolveLatestBareModel("gemini", "lyria", cat(geminiList)),
+  );
+  assert.equal(resolveLatestBareModel("gemini", "lyria", cat(geminiList), geminiOpts)?.model, "lyria-4");
+  const gemmaNoPrefix = resolveLatestBareModel("gemini", "gemma", cat(geminiList));
+  const gemmaWithPrefix = resolveLatestBareModel("gemini", "gemma", cat(geminiList), geminiOpts);
+  assert.deepEqual(gemmaWithPrefix, gemmaNoPrefix);
+  assert.equal(gemmaWithPrefix?.model, "gemma-4-31b-it");
+  assert.equal(resolveLatestBareModel("gemini", "flash", cat(geminiList), geminiOpts)?.model, "gemini-3.8-flash");
+  assert.equal(resolveLatestBareModel("gemini", "helium", cat(geminiList), geminiOpts)?.model, "gemini-4-helium");
+  assert.equal(resolveLatestBareModel("gemini", "hydrogen", cat(geminiList), geminiOpts)?.model, "gemini-4-hydrogen");
+  assert.equal(resolveLatestBareModel("gemini", "luna", cat(geminiList), geminiOpts), null);
+
+  // Other providers keep empty preferredFamilyPrefixes and remain ambiguous on pro.
+  const otherList = ["gemini-2.5-pro", "gemini-3.1-pro-preview", "lyria-3-pro-preview"];
+  assert.deepEqual(resolveLatestBareModel("openrouter", "pro", cat(otherList)), { model: undefined });
+  {
+    const stderr = memoryWriter();
+    const orConfig = providerConfig("openrouter", "pro", { OPENROUTER_API_KEY: "fixture-key" });
+    const orResolved = await resolveApiModel(orConfig, "pro", {
+      stderr: stderr.stream,
+      apiModelCatalogs: { openrouter: otherList },
+    });
+    assert.equal(orResolved.resolvedModel, "pro");
+    assert.equal(orResolved.resolutionSource, "passthrough");
+    assert.match(stderr.value(), /ambiguous bare model "pro" for provider openrouter; forwarding unchanged/);
+  }
+
+  // resolveApiModel passes gemini's preferredFamilyPrefixes through and warns when still ambiguous or missing.
+  {
+    const ambStderr = memoryWriter();
+    const ambConfig = providerConfig("gemini", "pro", { GEMINI_API_KEY: "fixture-key" });
+    const ambResolved = await resolveApiModel(ambConfig, "pro", {
+      stderr: ambStderr.stream,
+      apiModelCatalogs: { gemini: multiGeminiLines },
+    });
+    assert.equal(ambResolved.resolvedModel, "pro");
+    assert.equal(ambResolved.resolutionSource, "passthrough");
+    assert.match(ambStderr.value(), /ambiguous bare model "pro" for provider gemini; forwarding unchanged/);
+
+    let fetchCalls = 0;
+    const exactConfig = providerConfig("gemini", "lyria-3-pro-preview", { GEMINI_API_KEY: "fixture-key" });
+    const exactResolved = await resolveApiModel(exactConfig, "lyria-3-pro-preview", {
+      fetch: async () => { fetchCalls += 1; throw new Error("should not fetch"); },
+    });
+    assert.equal(fetchCalls, 0);
+    assert.equal(exactResolved.resolvedModel, "lyria-3-pro-preview");
+    assert.equal(exactResolved.resolutionSource, "exact");
+
+    const lunaStderr = memoryWriter();
+    const lunaConfig = providerConfig("gemini", "luna", { GEMINI_API_KEY: "fixture-key" });
+    const lunaResolved = await resolveApiModel(lunaConfig, "luna", {
+      stderr: lunaStderr.stream,
+      apiModelCatalogs: { gemini: geminiList },
+    });
+    assert.equal(lunaResolved.resolvedModel, "luna");
+    assert.equal(lunaResolved.resolutionSource, "passthrough");
+    assert.match(lunaStderr.value(), /no catalog match for bare model "luna" on provider gemini; forwarding unchanged/);
+  }
+
+  // dispatchGeneration resolves bare pro on gemini via live /models and skips /models for full ID.
+  {
+    const seen = [];
+    const proResult = await dispatchGeneration(
+      { schema_version: 1, operation: "generate", provider: "gemini", model: "pro", user: "hi", stream: false },
+      {
+        env: { GEMINI_API_KEY: "fixture-key" },
+        stderr: memoryWriter().stream,
+        fetch: async (url, init) => {
+          seen.push(`${init?.method ?? "GET"} ${url}`);
+          if (init?.method === "GET") {
+            return jsonResponse({
+              models: geminiList.map((id) => ({ name: `models/${id}`, supportedGenerationMethods: ["generateContent"] })),
+            });
+          }
+          return jsonResponse({
+            modelVersion: "gemini-3.1-pro-preview",
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+          });
+        },
+      },
+    );
+    assert.equal(seen.length, 2);
+    assert.ok(seen[0].startsWith("GET ") && seen[0].includes("/models?pageSize=200"));
+    assert.ok(seen[1].startsWith("POST ") && seen[1].includes("/models/gemini-3.1-pro-preview:generateContent"));
+    assert.equal(proResult.requested_model, "pro");
+    assert.equal(proResult.model, "gemini-3.1-pro-preview");
+    assert.equal(proResult.reported_model, "gemini-3.1-pro-preview");
+
+    const exactSeen = [];
+    const exactResult = await dispatchGeneration(
+      { schema_version: 1, operation: "generate", provider: "gemini", model: "lyria-3-pro-preview", user: "hi", stream: false },
+      {
+        env: { GEMINI_API_KEY: "fixture-key" },
+        stderr: memoryWriter().stream,
+        fetch: async (url, init) => {
+          exactSeen.push(`${init?.method ?? "GET"} ${url}`);
+          return jsonResponse({
+            modelVersion: "lyria-3-pro-preview",
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+          });
+        },
+      },
+    );
+    assert.equal(exactSeen.length, 1);
+    assert.ok(exactSeen[0].startsWith("POST ") && exactSeen[0].includes("/models/lyria-3-pro-preview:generateContent"));
+    assert.equal(exactResult.requested_model, "lyria-3-pro-preview");
+    assert.equal(exactResult.model, "lyria-3-pro-preview");
+  }
+});
+
+test("gemini HTTP 429 classifies RPD/RPM/unknown as rate-limited without touching other providers", async () => {
+  const root = temporaryRoot("second-opinion-api-model-gemini-429");
+  const secret = "GEMINI_429_SECRET_SENTINEL_8831ab";
+  const cases = [
+    {
+      label: "gemini-rpd-google-json",
+      provider: "gemini",
+      envKey: "GEMINI_API_KEY",
+      maxRetries: 2,
+      body: JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message: `You exceeded your current quota, please check your plan and billing details. ${secret}`,
+          details: [{
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            violations: [{
+              quotaMetric: "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+              quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+              description: `Generate content requests per day limit exceeded on Free Tier. ${secret}`,
+            }],
+          }],
+        },
+      }),
+      expectedCode: "rate_limited",
+      expectedClass: "rate-limited",
+      expectedActor: "vendor",
+      expectedRetryable: false,
+      expectedAttempts: 1,
+      expectedRemedyMatch: /daily quota limit \(RPD\)/i,
+    },
+    {
+      label: "gemini-rpm-google-json",
+      provider: "gemini",
+      envKey: "GEMINI_API_KEY",
+      maxRetries: 1,
+      body: JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message: `You exceeded your current quota, please check your plan and billing details. ${secret}`,
+          details: [{
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            violations: [{
+              quotaMetric: "generativelanguage.googleapis.com/generate_content_free_tier_requests",
+              quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+              description: `Generate content requests per minute limit exceeded. ${secret}`,
+            }],
+          }],
+        },
+      }),
+      expectedCode: "rate_limited",
+      expectedClass: "rate-limited",
+      expectedActor: "vendor",
+      expectedRetryable: true,
+      expectedAttempts: 2,
+      expectedRemedyMatch: /per-minute rate limit \(RPM\)/i,
+    },
+    {
+      label: "gemini-unknown-quota-exceeded",
+      provider: "gemini",
+      envKey: "GEMINI_API_KEY",
+      maxRetries: 1,
+      body: JSON.stringify({
+        error: {
+          code: 429,
+          status: "RESOURCE_EXHAUSTED",
+          message: `You exceeded your current quota, please check your plan and billing details. ${secret}`,
+        },
+      }),
+      expectedCode: "rate_limited",
+      expectedClass: "rate-limited",
+      expectedActor: "vendor",
+      expectedRetryable: true,
+      expectedAttempts: 2,
+      expectedRemedyMatch: /rate limit \(HTTP 429\)/i,
+    },
+    {
+      label: "gemini-rpd-and-rpm-prefers-rpd",
+      provider: "gemini",
+      envKey: "GEMINI_API_KEY",
+      maxRetries: 2,
+      body: JSON.stringify({
+        error: {
+          status: "RESOURCE_EXHAUSTED",
+          message: `requests per minute and requests per day exceeded ${secret}`,
+          details: [{
+            violations: [
+              { quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier" },
+              { quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" },
+            ],
+          }],
+        },
+      }),
+      expectedCode: "rate_limited",
+      expectedClass: "rate-limited",
+      expectedActor: "vendor",
+      expectedRetryable: false,
+      expectedAttempts: 1,
+      expectedRemedyMatch: /daily quota limit \(RPD\)/i,
+    },
+    {
+      label: "gemini-truncated-rpd-fallback",
+      provider: "gemini",
+      envKey: "GEMINI_API_KEY",
+      maxRetries: 2,
+      body: `{"error":{"status":"RESOURCE_EXHAUSTED","message":"requests per day exceeded ${secret}`,
+      expectedCode: "rate_limited",
+      expectedClass: "rate-limited",
+      expectedActor: "vendor",
+      expectedRetryable: false,
+      expectedAttempts: 1,
+      expectedRemedyMatch: /daily quota limit \(RPD\)/i,
+    },
+    {
+      label: "gemini-non-json-unknown-fallback",
+      provider: "gemini",
+      envKey: "GEMINI_API_KEY",
+      maxRetries: 1,
+      body: `upstream throttled ${secret}`,
+      expectedCode: "rate_limited",
+      expectedClass: "rate-limited",
+      expectedActor: "vendor",
+      expectedRetryable: true,
+      expectedAttempts: 2,
+      expectedRemedyMatch: /rate limit \(HTTP 429\)/i,
+    },
+    ...["openrouter", "nvidia_nim", "mistral", "zhipu"].map((provider) => ({
+      label: `${provider}-exceeded-current-quota-stays-billing`,
+      provider,
+      envKey: `${provider.toUpperCase()}_API_KEY`,
+      maxRetries: 2,
+      body: JSON.stringify({
+        error: {
+          status: "RESOURCE_EXHAUSTED",
+          message: `You exceeded your current quota, please check your plan and billing details. ${secret}`,
+        },
+      }),
+      expectedCode: "billing_required",
+      expectedClass: "auth-failed",
+      expectedActor: "user",
+      expectedRetryable: false,
+      expectedAttempts: 1,
+      expectedRemedyMatch: /insufficient balance or credits/i,
+    })),
+  ];
+
+  for (const item of cases) {
+    const reqPath = join(root, `req-${item.label}.json`);
+    const resPath = join(root, `res-${item.label}.json`);
+    const raw = join(root, `raw-${item.label}.jsonl`);
+    const portable = join(root, `portable-${item.label}.jsonl`);
+    const stderr = memoryWriter();
+    let calls = 0;
+    writeFileSync(reqPath, JSON.stringify(request({
+      provider: item.provider,
+      model: "fixture-model",
+      max_retries: item.maxRetries,
+    })), "utf8");
+    const exit = await executeGenerationCli(["--request-json", reqPath, "--response-json", resPath], {
+      env: {
+        [item.envKey]: secret,
+        SECOND_OPINION_RECEIPT: raw,
+        SECOND_OPINION_PORTABLE_RECEIPT: portable,
+      },
+      sleep: async () => {},
+      stderr: stderr.stream,
+      fetch: async () => {
+        calls += 1;
+        return new Response(item.body, {
+          status: 429,
+          headers: { "content-type": "application/json", "retry-after": "1" },
+        });
+      },
+    });
+    assert.equal(exit, 4, item.label);
+    assert.equal(calls, item.expectedAttempts, `${item.label}: fetch call count`);
+    const responseText = readFileSync(resPath, "utf8");
+    const rawText = readFileSync(raw, "utf8");
+    const portableText = readFileSync(portable, "utf8");
+    const stderrText = stderr.value();
+    const resJson = JSON.parse(responseText);
+    assert.equal(resJson.error, item.expectedCode, `${item.label}: error code`);
+    assert.equal(resJson.failureClass, item.expectedClass, `${item.label}: failureClass`);
+    assert.equal(resJson.failureActor, item.expectedActor, `${item.label}: failureActor`);
+    assert.equal(resJson.statusCode, 429, `${item.label}: statusCode`);
+    assert.equal(resJson.attempts, item.expectedAttempts, `${item.label}: attempts`);
+    assert.match(resJson.remedy, item.expectedRemedyMatch, `${item.label}: remedy`);
+    let directCalls = 0;
+    let thrown;
+    await assert.rejects(
+      dispatchGeneration(request({
+        provider: item.provider,
+        model: "fixture-model",
+        max_retries: item.maxRetries,
+      }), {
+        env: { [item.envKey]: secret },
+        sleep: async () => {},
+        stderr: memoryWriter().stream,
+        fetch: async () => {
+          directCalls += 1;
+          return new Response(item.body, {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "1" },
+          });
+        },
+      }),
+      (error) => { thrown = error; return true; },
+    );
+    assert.equal(directCalls, item.expectedAttempts, `${item.label}: direct fetch call count`);
+    assert.equal(thrown.code, item.expectedCode, `${item.label}: thrown code`);
+    assert.equal(thrown.failureClass, item.expectedClass, `${item.label}: thrown failureClass`);
+    assert.equal(thrown.failureActor, item.expectedActor, `${item.label}: thrown failureActor`);
+    assert.equal(thrown.retryable, item.expectedRetryable, `${item.label}: thrown retryable`);
+    assert.equal(thrown.attempts, item.expectedAttempts, `${item.label}: thrown attempts`);
+    for (const [sinkName, text] of [
+      ["response.json", responseText],
+      ["raw receipt", rawText],
+      ["portable receipt", portableText],
+      ["stderr", stderrText],
+    ]) {
+      assert.equal(text.includes(secret), false, `${item.label}: ${sinkName} leaked secret`);
+      assert.equal(text.includes("Generate content requests per day"), false, `${item.label}: ${sinkName} leaked raw body`);
+      assert.equal(text.includes("upstream throttled"), false, `${item.label}: ${sinkName} leaked non-JSON body`);
+    }
+    for (const row of [rows(raw)[0], rows(portable)[0]]) {
+      assert.equal(row.failureClass, item.expectedClass, `${item.label}: receipt failureClass`);
+      assert.equal(row.failureActor, item.expectedActor, `${item.label}: receipt failureActor`);
+      assert.equal(row.attempts, item.expectedAttempts, `${item.label}: receipt attempts`);
+    }
   }
 });

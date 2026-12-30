@@ -7,6 +7,8 @@ import {
 } from "./errors.mjs";
 
 export const MAX_ACCEPTED_RESPONSE_BYTES = 16 * 1024 * 1024;
+export const MAX_MODEL_LIST_BYTES = 4 * 1024 * 1024;
+export const MODEL_LIST_TIMEOUT_MS = 10_000;
 
 function timeoutSignal(milliseconds, deps = {}) {
   const controller = new AbortController();
@@ -242,8 +244,94 @@ async function readJsonResponse(response, request, deps) {
 }
 
 
+async function fetchModelListJson(url, { headers = {}, request = null, timeoutMs = MODEL_LIST_TIMEOUT_MS, maxBytes = MAX_MODEL_LIST_BYTES } = {}, deps = {}) {
+  const fetchImpl = deps.fetch ?? globalThis.fetch;
+  if (typeof fetchImpl !== "function") {
+    throw new GenerationDispatchError("fetch is unavailable", { code: "adapter_unsupported" });
+  }
+  let budgetMs = timeoutMs;
+  if (request?.timing) {
+    budgetMs = Math.min(budgetMs, timeoutBoundary(request, deps, "connect", false).milliseconds);
+  } else if (request && request.callerDeadlineMs !== undefined && request.callerDeadlineMs !== null) {
+    budgetMs = Math.min(budgetMs, remainingMilliseconds(request, deps));
+  }
+  if (budgetMs <= 0) {
+    throw new GenerationDispatchError("model list request timed out", { code: "connect_timeout" });
+  }
+  const timer = timeoutSignal(budgetMs, deps);
+  let abortListener = null;
+  const aborted = new Promise((_, reject) => {
+    abortListener = () => reject(new GenerationDispatchError("model list request timed out", { code: "connect_timeout" }));
+    if (timer.signal.aborted) abortListener();
+    else timer.signal.addEventListener("abort", abortListener, { once: true });
+  });
+  let reader = null;
+  let cancelNeeded = false;
+  try {
+    let response;
+    try {
+      response = await Promise.race([
+        fetchImpl(url, { method: "GET", headers, signal: timer.signal, redirect: "error" }),
+        aborted,
+      ]);
+    } catch (error) {
+      if (error instanceof GenerationDispatchError) throw error;
+      if (error?.name === "AbortError" && timer.expired()) {
+        throw new GenerationDispatchError("model list request timed out", { code: "connect_timeout" });
+      }
+      throw new GenerationDispatchError(`model list network error: ${error?.name ?? "unknown"}`, { code: "network_error" });
+    }
+    if (!response?.ok) {
+      throw new GenerationDispatchError(`model list HTTP ${response?.status ?? "error"}`, {
+        statusCode: Number.isInteger(response?.status) ? response.status : null,
+        code: "http_error",
+      });
+    }
+    let text;
+    if (response.body?.getReader) {
+      reader = response.body.getReader();
+      const chunks = [];
+      let total = 0;
+      for (;;) {
+        const part = await Promise.race([reader.read(), aborted]);
+        if (part?.done) break;
+        const value = Buffer.isBuffer(part?.value) ? part.value : Buffer.from(part?.value ?? []);
+        total += value.length;
+        if (total > maxBytes) {
+          cancelNeeded = true;
+          throw new GenerationDispatchError("model list response exceeds byte limit", { code: "oversized_response" });
+        }
+        chunks.push(value);
+      }
+      text = Buffer.concat(chunks, total).toString("utf8");
+    } else if (typeof response.text === "function") {
+      text = String(await Promise.race([response.text(), aborted]));
+      if (Buffer.byteLength(text, "utf8") > maxBytes) {
+        throw new GenerationDispatchError("model list response exceeds byte limit", { code: "oversized_response" });
+      }
+    } else {
+      throw new GenerationDispatchError("model list response body is unavailable", { code: "invalid_response" });
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new GenerationDispatchError("invalid model list JSON", { code: "invalid_response" });
+    }
+  } finally {
+    if (abortListener) timer.signal.removeEventListener("abort", abortListener);
+    timer.clear();
+    if (cancelNeeded && reader) {
+      try {
+        const pending = reader.cancel();
+        if (pending && typeof pending.catch === "function") pending.catch(() => {});
+      } catch { /* ignore reader cancel errors */ }
+    }
+  }
+}
+
 export {
   consumeSse,
+  fetchModelListJson,
   isTransportHeartbeat,
   readJsonResponse,
   readStreamChunk,

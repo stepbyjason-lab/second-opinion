@@ -1,13 +1,8 @@
-// Vendor-ignorant CLI argument parser driven by adapter/operation registries and hooks.
 import { statSync } from "node:fs";
 import { MAX_EXPECT_OUTPUTS, MAX_EXPECT_TOTAL, MAX_FREE_STRING } from "../portable-receipt.mjs";
 import { DEFAULT_ADAPTER_REGISTRY } from "../adapters/registry.mjs";
+import { expandImageOutputPaths, originalImageBackupPath } from "../adapters/contract.mjs";
 import { DEFAULT_OPERATION_REGISTRY } from "../operations/registry.mjs";
-import {
-  expandImageOutputPaths,
-  originalImageBackupPath,
-  validateImageGenerateOptions as defaultValidateImageGenerateOptions,
-} from "../operations/image-generate.mjs";
 import {
   CliError,
   DISPATCH_MODES,
@@ -24,14 +19,19 @@ import { splitModelEffort } from "./resolve.mjs";
 export const SINGLE_OPTIONS = new Set([
   "--vendor", "--operation", "--brief", "--cwd", "--model", "--effort", "--mode", "--timeout",
   "--out", "--err", "--lens-id", "--expect-output-file", "--expect-total",
-  "--aspect-ratio", "--background", "--image-out", "--count", "--dry-run",
+  "--aspect-ratio", "--background", "--image-out", "--count", "--no-image-enhance", "--dry-run",
   "--host-hooks", "--no-host-hooks", "--host-docs", "--no-host-docs",
   "--host-mcp", "--no-host-mcp", "--host-skills", "--host-shell", "--no-host-shell",
+  "--keep-session",
+  "--file-edit-tools",
 ]);
 
 export const BOOLEAN_OPTIONS = new Set([
+  "--no-image-enhance",
   "--dry-run", "--host-hooks", "--no-host-hooks", "--host-docs", "--no-host-docs",
   "--host-mcp", "--no-host-mcp", "--host-skills", "--host-shell", "--no-host-shell",
+  "--keep-session",
+  "--file-edit-tools",
 ]);
 
 export const HELP_FLAGS = new Set(["--help", "-h", "help"]);
@@ -57,6 +57,29 @@ function formatVendorList(names) {
   return `${names.slice(0, -1).join(", ")}, or ${names.at(-1)}`;
 }
 
+export function validateKeepSession({ keepSession, adapter, registry }) {
+  if (keepSession !== undefined && typeof keepSession !== "boolean") {
+    throw new CliError("keepSession must be a boolean");
+  }
+  if (keepSession === true && !adapter?.invocation?.supportsKeepSession) {
+    const allowed = registry.list().filter((item) => item.invocation?.supportsKeepSession).map((item) => item.name);
+    throw new CliError(`--keep-session is supported only for ${formatVendorList(allowed)}`);
+  }
+}
+
+export function validateFileEditTools({ fileEditTools, mode, adapter, registry }) {
+  if (fileEditTools !== undefined && typeof fileEditTools !== "boolean") {
+    throw new CliError("fileEditTools must be a boolean");
+  }
+  if (fileEditTools === true && !adapter?.invocation?.supportsFileEditTools) {
+    const allowed = registry.list().filter((item) => item.invocation?.supportsFileEditTools).map((item) => item.name);
+    throw new CliError(`--file-edit-tools is supported only for ${formatVendorList(allowed)}`);
+  }
+  if (fileEditTools === true && mode !== "default") {
+    throw new CliError("--file-edit-tools cannot be used with --mode plan or --mode review (omit --mode)");
+  }
+}
+
 function defaultValidateHostIsolation({ vendor, mode, hostHooks, hostDocs, hostMcp, hostSkills, hostShell, adapter, registry }) {
   const adapters = registry.list();
   const vendorsForFlag = (flag) => adapters.filter((item) => item.isolation?.supportedFlags?.has?.(flag)).map((item) => item.name);
@@ -68,7 +91,8 @@ function defaultValidateHostIsolation({ vendor, mode, hostHooks, hostDocs, hostM
     throw new CliError("--host-shell/--no-host-shell requires --mode plan or --mode review");
   }
   if ((hostHooks !== undefined || hostDocs !== undefined) && !supports("hooks") && !supports("docs")) {
-    throw new CliError(`--host-hooks/--no-host-hooks and --host-docs/--no-host-docs are supported only for ${formatVendorList(vendorsForFlag("hooks"))}`);
+    const hint = adapter?.isolation?.unsupportedHostFlagHint;
+    throw new CliError(`--host-hooks/--no-host-hooks and --host-docs/--no-host-docs are supported only for ${formatVendorList(vendorsForFlag("hooks"))}${hint ? `. ${hint}` : ""}`);
   }
   if (hostMcp !== undefined && !supports("mcp")) {
     throw new CliError(`--host-mcp/--no-host-mcp is supported only for ${formatVendorList(vendorsForFlag("mcp"))}`);
@@ -131,7 +155,7 @@ export function createCliParser(hooks = {}) {
         winningMatches,
       });
     },
-    validateImageGenerateOptions = defaultValidateImageGenerateOptions,
+    validateImageGenerateOptions = null,
     validateVendorRequirements = ({ vendor, operation, model, effort, out, err, mode, adapter }) => {
       adapter?.validation?.validateCliRequirements?.({ vendor, operation, model, effort, out, err, mode });
     },
@@ -193,7 +217,7 @@ export function createCliParser(hooks = {}) {
       route = preRoute.route;
     } else if (pinnedVendor) {
       const adapter = registry.get(pinnedVendor);
-      const resolvedModel = deps.registry && adapter?.catalogMode === "direct-only"
+      const resolvedModel = adapter?.catalogMode === "direct-only"
         ? model
         : resolveVendorModelAlias(pinnedVendor, model, deps);
       route = { vendor: pinnedVendor, model: resolvedModel, efforts: [] };
@@ -234,6 +258,7 @@ export function createCliParser(hooks = {}) {
     const imageOut = raw["image-out"] === undefined ? undefined : absoluteFrom(startCwd, raw["image-out"]);
     const aspectRatio = raw["aspect-ratio"];
     const background = raw.background;
+    const imageEnhance = raw["no-image-enhance"] === true ? false : undefined;
 
     let count;
     if (raw.count !== undefined) {
@@ -264,27 +289,28 @@ export function createCliParser(hooks = {}) {
       validateEffort({ vendor, effort, route, adapter, registry });
     }
 
-    if (operation !== "image-generate") {
+    const op = operationRegistry.get(operation);
+    if (op && op.allowsImageFlags === false) {
       const misplaced = [
         aspectRatio !== undefined ? "--aspect-ratio" : null,
         background !== undefined ? "--background" : null,
         imageOut !== undefined ? "--image-out" : null,
         count !== undefined ? "--count" : null,
+        imageEnhance === false ? "--no-image-enhance" : null,
       ].filter(Boolean);
       if (misplaced.length > 0) {
         throw new CliError(`${misplaced.join(", ")} require${misplaced.length === 1 ? "s" : ""} --operation image-generate (current: ${operation})`);
       }
     }
 
-    const op = operationRegistry.get(operation);
     if (op?.isAnalyze) {
       if (inputs.length === 0) throw new CliError(`${operation} requires at least one --input`);
       for (const input of inputs) assertRegularFile(input, "input");
       validateAnalyzeInputs({ vendor, operation, model, inputs }, deps, adapter);
-    } else if (operation === "image-generate") {
-      validateImageGenerateOptions({ vendor, operation, aspectRatio, background, imageOut, count, inputs });
-    } else if (op && !op.isAnalyze && op.name !== "text") {
-      op.validateOptions({ vendor, operation, mode, model, effort, inputs, aspectRatio, background, imageOut, count });
+    } else if (op && op.allowsImageFlags === true && typeof validateImageGenerateOptions === "function") {
+      validateImageGenerateOptions({ vendor, operation, aspectRatio, background, imageOut, count, inputs }, { adapter, registry, deps });
+    } else if (op && typeof op.validateOptions === "function") {
+      op.validateOptions({ vendor, operation, mode, model, effort, inputs, aspectRatio, background, imageOut, count }, { adapter, registry, deps });
     } else if (inputs.length > 0) {
       throw new CliError("--input is supported only for image-analyze, media-analyze, or image-generate");
     }
@@ -324,6 +350,14 @@ export function createCliParser(hooks = {}) {
     const hostShellSwitch = hostIsolationSwitch(raw, "host-shell", "no-host-shell");
     const hostShell = hostShellSwitch === undefined ? undefined : (hostShellSwitch === "allowed" ? "open" : "closed");
     validateHostIsolation({ vendor, mode, hostHooks, hostDocs, hostMcp, hostSkills, hostShell, adapter, registry });
+    const keepSession = raw["keep-session"] === true ? true : undefined;
+    if (keepSession === true) {
+      validateKeepSession({ keepSession, adapter, registry });
+    }
+    const fileEditTools = raw["file-edit-tools"] === true ? true : undefined;
+    if (fileEditTools === true) {
+      validateFileEditTools({ fileEditTools, mode, adapter, registry });
+    }
 
     const timeout = raw.timeout === undefined ? 3600 : Number(raw.timeout);
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > 3600) {
@@ -347,9 +381,12 @@ export function createCliParser(hooks = {}) {
       ...(background !== undefined ? { background } : {}),
       ...(imageOut !== undefined ? { imageOut } : {}),
       ...(count !== undefined ? { count } : {}),
+      ...(imageEnhance === false ? { imageEnhance: false } : {}),
       expectOutputFile, expectOutput, ...(expectOutputs.length ? { expectOutputs } : {}), expectedTotal, lensId,
       dryRun: raw.dryRun ?? false,
       hostHooks, hostDocs, hostMcp, hostSkills, hostShell,
+      ...(keepSession === true ? { keepSession: true } : {}),
+      ...(fileEditTools === true ? { fileEditTools: true } : {}),
     };
   };
 }

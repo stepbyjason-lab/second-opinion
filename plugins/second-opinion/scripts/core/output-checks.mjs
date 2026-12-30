@@ -21,14 +21,8 @@ export function parseExpectOutputToken(value, sourceLabel = "--expect-output", i
   return value;
 }
 
-// One token per line, because the producer is a composer writing an array and the
-// consumer was a human retyping it — that retyping is what this flag removes, so
-// the format has to survive whatever wrote the file. A Windows producer adds a BOM
-// and CRLF, and an editor leaves trailing spaces; all three would otherwise die in
-// the "no whitespace" check in cli-parser.mjs with the file looking correct to the caller.
-// Trimming each line makes "ignore blank lines" a special case of one rule rather
-// than a second rule. Zero tokens is refused rather than treated as "no check
-// requested": the caller named a file, so an empty one is a mistake, not a choice.
+// One UTF-8 token per line (optional BOM, LF/CRLF, edges trimmed, blank lines ignored).
+// An empty file is refused rather than treated as no check requested.
 export function loadExpectOutputFile(filePath) {
   assertRegularFile(filePath, "--expect-output-file");
   let text;
@@ -42,26 +36,58 @@ export function loadExpectOutputFile(filePath) {
   return tokens;
 }
 
-// 저자 본문 텍스트만 이 검사기에 넣는다(JSON 래퍼나 도구 기록은 넣지 않는다).
-// 후보 1줄과 언급 꼬리만 유지해 아주 긴 줄이 들어와도 메모리가 무한정 늘어나지 않는다.
+// Feed only author answer text here (never JSON envelopes or tool records).
+// Retains only one candidate line, mention tail, and O(1) quote/fence state to keep memory bounded on long lines.
 export function createOutputMarkerCheck(tokens = []) {
   const list = Array.isArray(tokens) ? tokens : [];
   const matched = list.map(() => false);
   const mentioned = list.map(() => false);
   const maxToken = Math.max(0, ...list.map((token) => token.length));
   let mentionTail = "";
+  let fence = null;
   let line = "";
   let trailingSpace = false;
   let invalidLine = false;
-  const endLine = () => {
-    if (!invalidLine) {
-      for (let i = 0; i < list.length; i += 1) {
-        if (line === list[i] || line === `\`${list[i]}\``) matched[i] = true;
-      }
-    }
+  let leadPhase = "lead";
+  let leadAsciiSpaces = 0;
+  // Tabs and non-ASCII leading whitespace do not count as CommonMark fence indentation.
+  let seenOtherLeadSpace = false;
+  let openChar = "";
+  let runLen = 0;
+  let seenExtraBacktick = false;
+  let hasTrailingNonSpace = false;
+  const resetLine = () => {
     line = "";
     trailingSpace = false;
     invalidLine = false;
+    leadPhase = "lead";
+    leadAsciiSpaces = 0;
+    seenOtherLeadSpace = false;
+    openChar = "";
+    runLen = 0;
+    seenExtraBacktick = false;
+    hasTrailingNonSpace = false;
+  };
+  const endLine = () => {
+    if (leadPhase !== "quote") {
+      if (fence === null) {
+        const opensFence = (leadPhase === "fence-run" && runLen >= 3)
+          || (leadPhase === "fence-info" && (openChar === "~" || !seenExtraBacktick));
+        if (opensFence) {
+          fence = { char: openChar, len: runLen };
+        } else if (!invalidLine) {
+          for (let i = 0; i < list.length; i += 1) {
+            if (line === list[i] || line === `\`${list[i]}\``) matched[i] = true;
+          }
+        }
+      } else {
+        const closesFence = openChar === fence.char
+          && runLen >= fence.len
+          && (leadPhase === "fence-run" || (leadPhase === "fence-close" && !hasTrailingNonSpace));
+        if (closesFence) fence = null;
+      }
+    }
+    resetLine();
   };
   return {
     matched,
@@ -75,12 +101,53 @@ export function createOutputMarkerCheck(tokens = []) {
       mentionTail = maxToken > 1 ? combined.slice(-(maxToken - 1)) : "";
       for (const char of text) {
         if (char === "\n") { endLine(); continue; }
+        // Advance quote/fence state even after invalidLine is set so long info strings still track fences.
+        if (leadPhase === "lead") {
+          if (char === " ") {
+            leadAsciiSpaces += 1;
+          } else if (/\s/u.test(char)) {
+            seenOtherLeadSpace = true;
+          } else if (char === ">") {
+            leadPhase = "quote";
+          } else if ((char === "`" || char === "~") && leadAsciiSpaces <= 3 && !seenOtherLeadSpace) {
+            leadPhase = "fence-run";
+            openChar = char;
+            runLen = 1;
+          } else {
+            leadPhase = "body";
+          }
+        } else if (leadPhase === "fence-run") {
+          if (char === openChar) {
+            runLen += 1;
+          } else if (fence === null) {
+            if (runLen >= 3) {
+              leadPhase = "fence-info";
+              seenExtraBacktick = false;
+            } else {
+              leadPhase = "body";
+            }
+          } else if (openChar === fence.char && runLen >= fence.len) {
+            leadPhase = "fence-close";
+            hasTrailingNonSpace = !/\s/u.test(char);
+          } else {
+            leadPhase = "body";
+          }
+        } else if (leadPhase === "fence-info") {
+          if (openChar === "`" && char === "`") seenExtraBacktick = true;
+        } else if (leadPhase === "fence-close") {
+          if (!/\s/u.test(char)) hasTrailingNonSpace = true;
+        }
         if (invalidLine) continue;
         if (/\s/u.test(char)) { if (line) trailingSpace = true; continue; }
         if (trailingSpace || line.length >= maxToken + 2) { invalidLine = true; continue; }
         line += char;
       }
     },
-    end: endLine,
+    end() {
+      endLine();
+      // Reset cross-line fence and mention state so sequential calls sharing one checker stay isolated.
+      fence = null;
+      mentionTail = "";
+    },
   };
 }

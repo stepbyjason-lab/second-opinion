@@ -18,6 +18,7 @@ export const MIN_TIMEOUT_SECONDS = 1;
 export const MAX_TIMEOUT_SECONDS = 3600;
 export const DISPATCH_MODES = Object.freeze(["default", "plan", "review"]);
 export const NO_ISOLATION_NOTICE = "격리 없음";
+export const PORTABLE_UNCLASSIFIED_REMEDY = "Inspect the configured --err file or process stderr; no diagnosis was inferred.";
 
 export const MODEL_CATALOG_FILENAME = "model-catalog-v1.json";
 export const MODEL_CATALOG_SCHEMA = 1;

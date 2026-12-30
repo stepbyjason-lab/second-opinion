@@ -16,6 +16,9 @@ export function createAnalyzeOperation(name) {
       if (options.aspectRatio !== undefined || options.background !== undefined || options.imageOut !== undefined || options.count !== undefined) {
         throw new CliError("image generation options require --operation image-generate");
       }
+      if (options.imageEnhance === false) {
+        throw new CliError("--no-image-enhance requires --operation image-generate");
+      }
     },
   });
 }

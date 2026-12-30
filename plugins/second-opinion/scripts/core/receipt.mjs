@@ -1,8 +1,16 @@
 import { appendFileSync, closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { appendPortableReceipt, buildPortableReceipt, MAX_FREE_STRING, preparePortableUsage } from "../portable-receipt.mjs";
-import { DISPATCH_MODES } from "./constants.mjs";
+import {
+  appendPortableReceipt,
+  buildPortableReceipt,
+  FAILURE_ACTORS,
+  FAILURE_CLASSES,
+  MAX_FREE_STRING,
+  preparePortableUsage,
+} from "../portable-receipt.mjs";
+import { DISPATCH_MODES, PORTABLE_UNCLASSIFIED_REMEDY } from "./constants.mjs";
 import { resolveReceiptSinksFromEnv } from "./io-guards.mjs";
+import { redactSecrets, sanitizeDiagnosticText } from "./redact.mjs";
 
 export function resolveReceiptSinks(env = process.env, configPath) {
   return resolveReceiptSinksFromEnv(env, configPath);
@@ -15,9 +23,7 @@ export function credentialValues(env) {
 }
 
 export function redactEvidenceValue(value, env) {
-  let result = String(value);
-  for (const secret of credentialValues(env)) result = result.split(secret).join("[REDACTED]");
-  return result;
+  return redactSecrets(value, credentialValues(env));
 }
 
 export function redactArgv(argv, env) {
@@ -26,6 +32,21 @@ export function redactArgv(argv, env) {
 
 export function redactNullable(value, env) {
   return value === null || value === undefined ? null : redactEvidenceValue(value, env);
+}
+
+const EXCERPT_SPACE_RUN = /[\s\x00-\x1f\x7f-\x9f]+/g;
+const EXCERPT_MARK = " [...] ";
+
+// Redact before the 1024-code-point cap so a cut secret cannot leave fragments, then
+// collapse whitespace and control characters (including C1) to single spaces. Callers
+// must pass the full un-truncated text; capped captures use a fixed notice instead.
+export function answerExcerpt(value, env) {
+  const redacted = redactSecrets(value ?? "", credentialValues(env));
+  const text = [...redacted.replace(EXCERPT_SPACE_RUN, " ").trim()];
+  if (text.length <= MAX_FREE_STRING) return text.join("");
+  const headRoom = Math.floor((MAX_FREE_STRING - EXCERPT_MARK.length) / 2);
+  const tailRoom = MAX_FREE_STRING - EXCERPT_MARK.length - headRoom;
+  return `${text.slice(0, headRoom).join("")}${EXCERPT_MARK}${text.slice(-tailRoom).join("")}`;
 }
 
 export function portableVocabulary(value, maximum) {
@@ -56,6 +77,12 @@ export function appendRawReceipt(target, record) {
     }
   }
   appendFileSync(target, `${separator}${JSON.stringify(record)}\n`);
+}
+
+export function singleReportedModel(vendorUsage) {
+  const models = vendorUsage?.actualModels;
+  if (!Array.isArray(models) || models.length !== 1) return null;
+  return typeof models[0] === "string" && models[0].trim() ? models[0].trim() : null;
 }
 
 export function receiptEvidence(options, invoked, vendorUsage, env = {}) {
@@ -101,9 +128,12 @@ export function writeApiDispatchReceipts(stderr, options, exit, startedAt, env =
     return Number.isFinite(waitedMs) ? Math.max(0, waitedMs) : 0;
   });
   const evidence = receiptEvidence(options, invoked, null, env);
+  const modelRequested = redactNullable(options.requestedModel ?? options.model, env);
+  const modelResolved = redactNullable(options.model, env);
+  const reportedModel = redactNullable(options.reportedModel ?? null, env);
   const resolvedSinks = sinks ?? resolveReceiptSinks(env);
   try {
-    stderr.write(`[dispatch] provider=${options.provider} op=generate model=${redactNullable(options.model, env) ?? "-"} exit=${exit} duration=${durationSec.toFixed(3)}s attempts=${options.attempts}\n`);
+    stderr.write(`[dispatch] provider=${options.provider} op=generate model=${modelResolved ?? "-"} exit=${exit} duration=${durationSec.toFixed(3)}s attempts=${options.attempts}\n`);
   } catch { /* summary delivery never changes generation */ }
   try {
     const target = resolvedSinks.receipt;
@@ -118,8 +148,10 @@ export function writeApiDispatchReceipts(stderr, options, exit, startedAt, env =
         requestedMode: "default",
         effectiveMode: "default",
         inputProfile: "none",
-        modelRequested: redactNullable(options.model, env),
-        model: redactNullable(options.model, env),
+        modelRequested,
+        model: modelResolved,
+        requestedModel: modelRequested,
+        reportedModel,
         effort: null,
         ...evidence,
         lensId: options.lensId ?? null,
@@ -154,6 +186,11 @@ export function writeApiDispatchReceipts(stderr, options, exit, startedAt, env =
     const target = resolvedSinks.portableReceipt;
     if (!target) return;
     const prepared = preparePortableUsage(apiPortableUsage(options.usage), options.usage ? "ok" : (exit === 0 ? "not-reported" : "vendor-reported-error"));
+    const apiEvidence = {
+      ...evidence,
+      requestedModel: portableVocabulary(modelRequested, MAX_FREE_STRING),
+      reportedModel: portableVocabulary(reportedModel, MAX_FREE_STRING),
+    };
     const record = buildPortableReceipt(
       new Date().toISOString(),
       null,
@@ -161,8 +198,8 @@ export function writeApiDispatchReceipts(stderr, options, exit, startedAt, env =
       "default",
       "default",
       "none",
-      portableVocabulary(redactNullable(options.model, env), MAX_FREE_STRING),
-      portableVocabulary(redactNullable(options.model, env), MAX_FREE_STRING),
+      portableVocabulary(modelRequested, MAX_FREE_STRING),
+      portableVocabulary(modelResolved, MAX_FREE_STRING),
       null,
       exit,
       durationSec,
@@ -182,7 +219,7 @@ export function writeApiDispatchReceipts(stderr, options, exit, startedAt, env =
       options.failureClass ?? null,
       options.failureActor ?? null,
       options.remedy ?? null,
-      evidence,
+      apiEvidence,
       null,
       null,
     );
@@ -217,6 +254,20 @@ export function writeCliDispatchReceipts(context, sinks, stderr) {
     : { argv: [], env: [] };
   const resolved = { ...options, hostIsolation };
 
+  const resolveFailureFields = (opts, code, targetEnv) => {
+    if (code === 0) return { failureClass: null, failureActor: null, rawRemedy: null, portableRemedy: null };
+    const failureClass = FAILURE_CLASSES.has(opts.failureClass) ? opts.failureClass : "unclassified";
+    const failureActor = FAILURE_ACTORS.has(opts.failureActor) ? opts.failureActor : "caller";
+    const secrets = credentialValues(targetEnv);
+    const portableFallback = PORTABLE_UNCLASSIFIED_REMEDY;
+    const rawFallback = opts.err
+      ? `Inspect --err (${opts.err}); no diagnosis was inferred.`
+      : "No --err file was specified; inspect process stderr; no diagnosis was inferred.";
+    const rawRemedy = sanitizeDiagnosticText(opts.remedy ?? rawFallback, secrets, MAX_FREE_STRING) || portableFallback;
+    const portableRemedy = sanitizeDiagnosticText(opts.portableRemedy ?? opts.remedy ?? portableFallback, secrets, MAX_FREE_STRING) || portableFallback;
+    return { failureClass, failureActor, rawRemedy, portableRemedy };
+  };
+
   const writeRaw = (targetStderr, opts, code, start, didInvoke, checkStatus, targetEnv, obs, targetSinks) => {
     const duration = ((Date.now() - start) / 1000).toFixed(3);
     const rawMode = opts.mode === undefined ? "default" : opts.mode;
@@ -225,8 +276,10 @@ export function writeCliDispatchReceipts(context, sinks, stderr) {
     let inputProfile = "invalid";
     try { effectiveMode = resolveEffectiveMode({ ...opts, mode: rawMode }); } catch { /* Validation errors still need an explicit invalid mode. */ }
     try { inputProfile = resolveInputProfile({ ...opts, mode: rawMode }); } catch { /* Validation errors still need an explicit invalid profile. */ }
+    const failure = resolveFailureFields(opts, code, targetEnv);
     const mediaSuffix = opts.mediaInspection?.disclosure ? ` media=${JSON.stringify(opts.mediaInspection.disclosure)}` : "";
-    targetStderr.write(`[dispatch] vendor=${opts.vendor} op=${opts.operation} mode=${requestedMode}/${effectiveMode} model=${redactNullable(opts.model, targetEnv) ?? "-"} exit=${code} duration=${duration}s${mediaSuffix}\n`);
+    const failureSuffix = code !== 0 ? ` class=${failure.failureClass} actor=${failure.failureActor} remedy=${failure.rawRemedy}` : "";
+    targetStderr.write(`[dispatch] vendor=${opts.vendor} op=${opts.operation} mode=${requestedMode}/${effectiveMode} model=${redactNullable(opts.model, targetEnv) ?? "-"} exit=${code} duration=${duration}s${mediaSuffix}${failureSuffix}\n`);
     if (opts.isolationNotice) {
       targetStderr.write(`[dispatch] ${opts.isolationNotice}\n`);
     }
@@ -250,6 +303,7 @@ export function writeCliDispatchReceipts(context, sinks, stderr) {
         inputProfile,
         modelRequested: redactNullable(opts.modelRequested ?? opts.model, targetEnv),
         model: redactNullable(opts.model, targetEnv),
+        reportedModel: redactNullable(opts.reportedModel ?? singleReportedModel(vendorUsage.usage), targetEnv),
         effort: redactNullable(opts.effort, targetEnv),
         ...evidence,
         lensId: opts.lensId ?? null,
@@ -275,14 +329,15 @@ export function writeCliDispatchReceipts(context, sinks, stderr) {
         ...(opts.isolationNotice ? { isolationNotice: opts.isolationNotice } : {}),
         ...(opts.operation === "image-generate" ? {
           imageGenerate: opts.imageGenerate ?? (defaultImageGenerateReceipt ? defaultImageGenerateReceipt(opts) : undefined),
+          ...(opts.imageEnhanceMeta ? { imageEnhance: opts.imageEnhanceMeta } : {}),
         } : {}),
         attempts: opts.cliAttempts ?? (didInvoke ? 1 : 0),
         attemptWaitsMs: opts.cliAttemptWaitsMs ?? (didInvoke ? [0] : []),
         successfulAttempt: opts.cliSuccessfulAttempt !== undefined ? opts.cliSuccessfulAttempt : (didInvoke && code === 0 ? 1 : null),
         completionTokenLimit: opts.completionTokenLimit ?? { requested: null, status: "not-applicable-cli" },
-        failureClass: null,
-        failureActor: null,
-        remedy: null,
+        failureClass: failure.failureClass,
+        failureActor: failure.failureActor,
+        remedy: failure.rawRemedy,
       });
     } catch { /* Receipt recording must not affect dispatch. */ }
   };
@@ -301,7 +356,11 @@ export function writeCliDispatchReceipts(context, sinks, stderr) {
       let observedUsage = { usage: null, status: "read-failed" };
       try { observedUsage = collectUsage(opts, didInvoke, targetEnv, obs); } catch { /* degraded below */ }
       const preparedUsage = preparePortableUsage(observedUsage.usage, observedUsage.status);
-      const evidence = receiptEvidence(opts, didInvoke, observedUsage.usage, targetEnv);
+      const evidence = {
+        ...receiptEvidence(opts, didInvoke, observedUsage.usage, targetEnv),
+        reportedModel: portableVocabulary(redactNullable(opts.reportedModel ?? singleReportedModel(observedUsage.usage), targetEnv), MAX_FREE_STRING),
+      };
+      const failure = resolveFailureFields(opts, code, targetEnv);
       const record = buildPortableReceipt(
         new Date().toISOString(),
         opts.vendor,
@@ -327,9 +386,9 @@ export function writeCliDispatchReceipts(context, sinks, stderr) {
         opts.cliSuccessfulAttempt !== undefined ? opts.cliSuccessfulAttempt : (didInvoke && code === 0 ? 1 : null),
         opts.cliAttemptWaitsMs ?? (didInvoke ? [0] : []),
         opts.completionTokenLimit ?? { requested: null, status: "not-applicable-cli" },
-        null,
-        null,
-        null,
+        failure.failureClass,
+        failure.failureActor,
+        failure.portableRemedy,
         evidence,
         opts.outputChecks ?? null,
         opts.expectedTotal ?? null,
@@ -342,6 +401,7 @@ export function writeCliDispatchReceipts(context, sinks, stderr) {
         opts.vendorDenial ?? null,
         opts.mediaInspection ?? null,
         opts.isolationNotice ?? null,
+        opts.operation === "image-generate" && opts.imageEnhanceMeta ? opts.imageEnhanceMeta : null,
       );
       appendPortableReceipt(target, record);
     } catch {

@@ -10,13 +10,10 @@ import {
 import { createDirectInferenceDetector } from "./core/enforcement.mjs";
 import { applyForcedIsolationEnv, resolveExecutableFromSpec } from "./core/executable.mjs";
 import {
-  IMAGE_GENERATE_VENDORS,
-  VENDOR_IMAGE_ASPECT_RATIOS,
-  VENDOR_IMAGE_MAX_INPUTS,
   expandImageOutputPaths,
   hasImageGenerateControls,
   originalImageBackupPath,
-} from "./operations/image-generate.mjs";
+} from "./adapters/contract.mjs";
 import { OPERATIONS, isAnalyzeOperation } from "./operations/registry.mjs";
 import {
   AGY_NATIVE_READONLY_PROFILE,
@@ -47,6 +44,24 @@ import {
   grokNeedsHarnessIsolation,
 } from "./adapters/grok.mjs";
 import { DEFAULT_ADAPTER_REGISTRY, VENDORS } from "./adapters/registry.mjs";
+
+const IMAGE_GENERATE_VENDORS = Object.freeze(
+  DEFAULT_ADAPTER_REGISTRY.list().filter((adapter) => adapter.imageGenerate).map((adapter) => adapter.name),
+);
+const VENDOR_IMAGE_ASPECT_RATIOS = Object.freeze(
+  Object.fromEntries(
+    DEFAULT_ADAPTER_REGISTRY.list()
+      .filter((adapter) => adapter.imageGenerate)
+      .map((adapter) => [adapter.name, adapter.imageGenerate.aspectRatios]),
+  ),
+);
+const VENDOR_IMAGE_MAX_INPUTS = Object.freeze(
+  Object.fromEntries(
+    DEFAULT_ADAPTER_REGISTRY.list()
+      .filter((adapter) => adapter.imageGenerate)
+      .map((adapter) => [adapter.name, adapter.imageGenerate.maxInputs]),
+  ),
+);
 
 export {
   AGY_NATIVE_READONLY_PROFILE,
